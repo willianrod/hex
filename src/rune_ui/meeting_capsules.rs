@@ -139,6 +139,8 @@ struct PillModel {
     /// The call-ended prompt shows instead of the pill until Keep recording,
     /// or until another panel capsule replaces it.
     call_ended: bool,
+    /// Stop was requested and capture is still closing.
+    stopping: bool,
     /// The recording the pill shows now.
     shown: Option<String>,
     /// Where this recording was last shown, kept through transcription for its
@@ -163,6 +165,7 @@ impl PillModel {
                     warning: None,
                 });
                 self.call_ended = false;
+                self.stopping = false;
             }
             ControllerEvent::Retitled { title } => {
                 if let Some(recording) = &mut self.recording {
@@ -188,10 +191,11 @@ impl PillModel {
             | ControllerEvent::Failed { .. } => {
                 self.recording = None;
                 self.call_ended = false;
+                self.stopping = false;
             }
+            ControllerEvent::Stopping => self.stopping = true,
             ControllerEvent::OfferWithdrawn(_)
             | ControllerEvent::ReminderWithdrawn { .. }
-            | ControllerEvent::Stopping
             | ControllerEvent::Chapters(_)
             | ControllerEvent::ImportFailed { .. }
             | ControllerEvent::TranscriptEditFailed { .. }
@@ -202,6 +206,16 @@ impl PillModel {
 
     fn keep_recording(&mut self) {
         self.call_ended = false;
+        self.stopping = false;
+    }
+
+    /// Whether the recording `id` is still closing after Stop.
+    fn stopping(&self, id: &str) -> bool {
+        self.stopping
+            && self
+                .recording
+                .as_ref()
+                .is_some_and(|recording| recording.id == id)
     }
 
     /// The recording the pill shows with the indicator setting `indicator`.
@@ -538,6 +552,19 @@ fn float_on_xwayland(capsule: &OverlayHandle<Capsule>) {
 static MEETING_CAPSULES: std::sync::OnceLock<(OverlayHandle<Capsule>, OverlayHandle<Capsule>)> =
     std::sync::OnceLock::new();
 
+/// Whether the meeting capsule overlay — including the research card attached
+/// to it — is excluded from screen sharing and Hex captures by default.
+fn capsule_exclude_from_capture() -> bool {
+    #[cfg(hex_capture)]
+    {
+        !crate::capture_host::own_windows_recorded()
+    }
+    #[cfg(not(hex_capture))]
+    {
+        true
+    }
+}
+
 /// Follows `capture.show_overlays_in_recordings` on the meeting capsule overlays.
 #[cfg(hex_capture)]
 pub(crate) fn show_in_recordings(shown: bool) {
@@ -652,24 +679,36 @@ impl Pill {
 
     /// While recording `id`: each second, reconciles the pill (the elapsed
     /// time, the indicator setting) and, while it shows, reads the in-call
-    /// transcript here rather than on the main thread.
+    /// transcript here rather than on the main thread. Research setup, manifest
+    /// metadata reads, and requests run only while its lab is on and the
+    /// recording is not stopping; turning the lab off tears the controller
+    /// down and clears the card.
     fn tick(&self, id: String) {
         let pill = self.clone();
         std::thread::spawn(move || {
             let mut reader = meeting::TranscriptReader::default();
             let mut radar_session = meeting::radar::RadarSession::new();
-            let controller = meeting::research::Controller::new(
-                std::sync::Arc::new(meeting::research::opencode::OpenCodeAgent::new()),
-                research::card_callback(pill.handle.clone()),
-            );
-            research::install(&pill.handle, controller.clone());
-            if let Ok((entries, _)) = reader.read_shared(&id) {
-                controller.prime(&id, &entries);
-            }
+            let mut controller: Option<meeting::research::Controller> = None;
+            let mut installed = false;
             while pill.records(&id) {
                 std::thread::sleep(Duration::from_secs(1));
                 if pill.reconcile().as_ref() != Some(&id) {
                     continue;
+                }
+                let lab_on = crate::labs::meeting_research();
+                let stopping = pill.lock().stopping(&id);
+                if !lab_on || stopping {
+                    if let Some(current) = &controller {
+                        if stopping {
+                            current.halt();
+                        } else if installed {
+                            current.lab_off();
+                        }
+                    }
+                    if installed {
+                        research::uninstall(&pill.handle);
+                        installed = false;
+                    }
                 }
                 let (entries, changed) = match reader.read_shared(&id) {
                     Ok(read) => read,
@@ -678,20 +717,36 @@ impl Pill {
                         continue;
                     }
                 };
-                let title = pill
-                    .lock()
-                    .recording
-                    .as_ref()
-                    .map(|recording| recording.title.clone())
-                    .unwrap_or_default();
-                let metadata = meeting::research::meeting_metadata(&id, &title);
-                controller.observe(
-                    &id,
-                    &entries,
-                    &metadata,
-                    crate::labs::meeting_research(),
-                    Instant::now(),
-                );
+                if lab_on && !stopping {
+                    let mut fresh = false;
+                    if controller.is_none() {
+                        let current = meeting::research::Controller::new(
+                            std::sync::Arc::new(meeting::research::opencode::OpenCodeAgent::new()),
+                            research::card_callback(pill.handle.clone()),
+                        );
+                        current.prime(&id, &entries);
+                        controller = Some(current);
+                        fresh = true;
+                    }
+                    if !installed
+                        && let Some(current) = &controller
+                    {
+                        research::install(&pill.handle, current.clone());
+                        installed = true;
+                    }
+                    if !fresh
+                        && let Some(current) = &controller
+                    {
+                        let title = pill
+                            .lock()
+                            .recording
+                            .as_ref()
+                            .map(|recording| recording.title.clone())
+                            .unwrap_or_default();
+                        let metadata = meeting::research::meeting_metadata(&id, &title);
+                        current.observe(&id, &entries, &metadata, true, Instant::now());
+                    }
+                }
                 let radar_update = radar_session.observe(&id, &entries, changed);
                 if !changed && radar_update.is_none() {
                     continue;
@@ -725,7 +780,12 @@ impl Pill {
                     }
                 });
             }
-            controller.stop();
+            if installed {
+                research::uninstall(&pill.handle);
+            }
+            if let Some(controller) = controller {
+                controller.halt();
+            }
         });
     }
 }
@@ -756,16 +816,7 @@ impl MeetingCapsules {
                 // lines, a finished meeting's summary): a screen share or a
                 // recording of the screen leaves them out, as far as the OS can.
                 .options(rune::OverlayOptions {
-                    exclude_from_capture: {
-                        #[cfg(hex_capture)]
-                        {
-                            !crate::capture_host::own_windows_recorded()
-                        }
-                        #[cfg(not(hex_capture))]
-                        {
-                            true
-                        }
-                    },
+                    exclude_from_capture: capsule_exclude_from_capture(),
                     ..Default::default()
                 })
                 // Hidden meeting capsules hold no GPU surface, swapchain, or HWND
@@ -2731,6 +2782,20 @@ mod tests {
         assert!(model.pill(true).is_none());
         model.keep_recording();
         assert!(model.pill(true).is_none());
+    }
+
+    #[test]
+    fn stopping_marks_the_model_stopping_until_a_new_recording_starts() {
+        let mut model = PillModel::default();
+        let now = Instant::now();
+        model.apply(&started("m"), now);
+        assert!(!model.stopping("m"));
+        model.apply(&ControllerEvent::Stopping, now);
+        assert!(model.stopping("m"));
+        assert!(!model.stopping("other"));
+        model.apply(&started("m2"), now);
+        assert!(!model.stopping("m"));
+        assert!(!model.stopping("m2"));
     }
 
     #[test]

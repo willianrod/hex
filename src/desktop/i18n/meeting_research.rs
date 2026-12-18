@@ -7,7 +7,8 @@ pub(super) const TRANSLATIONS: &[(&str, [&str; 6])] = &[
     ("Meeting research", ["Badanie spotkań", "会议研究", "会議リサーチ", "Meeting-Recherche", "Investigación de reuniones", "Дослідження зустрічей"]),
     ("Ask your running OpenCode agent a question during a meeting with a spoken phrase, and read a read-only answer card beside the recording capsule", ["Zadaj uruchomionemu agentowi OpenCode pytanie podczas spotkania wypowiedzianą frazą i czytaj kartę odpowiedzi tylko do odczytu obok kapsuły nagrywania", "在会议中用一句语音短语向正在运行的 OpenCode 智能体提问，并在录制胶囊旁查看只读回答卡片", "会議中に音声フレーズで実行中の OpenCode エージェントに質問し、録音カプセルの横に読み取り専用の回答カードを表示します", "Stelle deinem laufenden OpenCode-Agenten während eines Meetings per gesprochener Phrase eine Frage und lies die schreibgeschützte Antwortkarte neben der Aufnahme-Kapsel", "Haz una pregunta a tu agente OpenCode en ejecución durante una reunión con una frase hablada y lee una tarjeta de respuesta de solo lectura junto a la cápsula de grabación", "Задайте запитання запущеному агенту OpenCode під час зустрічі голосовою фразою й читайте картку відповіді лише для читання поруч із капсулою запису"]),
     ("Researching…", ["Badanie…", "研究中…", "リサーチ中…", "Recherche läuft…", "Investigando…", "Дослідження…"]),
-    ("Checking the meeting and connected tools…", ["Sprawdzanie spotkania i połączonych narzędzi…", "正在检查会议和已连接工具…", "会議と接続済みツールを確認中…", "Meeting und verbundene Tools werden geprüft…", "Revisando la reunión y las herramientas conectadas…", "Перевіряю зустріч і підключені інструменти…"]),
+    ("Research", ["Badanie", "研究", "リサーチ", "Recherche", "Investigación", "Дослідження"]),
+    ("Checking the meeting and workspace…", ["Sprawdzanie spotkania i obszaru roboczego…", "正在检查会议和工作区…", "会議とワークスペースを確認中…", "Meeting und Arbeitsbereich werden geprüft…", "Revisando la reunión y el espacio de trabajo…", "Перевіряю зустріч і робочий простір…"]),
     ("Update OpenCode 2 to use meeting research", ["Zaktualizuj OpenCode 2, aby korzystać z badania spotkań", "更新 OpenCode 2 以使用会议研究", "会議リサーチを使うには OpenCode 2 を更新してください", "Aktualisiere OpenCode 2, um die Meeting-Recherche zu nutzen", "Actualiza OpenCode 2 para usar la investigación de reuniones", "Оновіть OpenCode 2, щоб користуватися дослідженням зустрічей"]),
     ("Couldn't start the research session", ["Nie udało się rozpocząć sesji badania", "无法启动研究会话", "リサーチセッションを開始できませんでした", "Die Recherche-Sitzung konnte nicht gestartet werden", "No se pudo iniciar la sesión de investigación", "Не вдалося запустити сеанс дослідження"]),
     ("The research workspace isn't available", ["Obszar roboczy badania jest niedostępny", "研究工作区不可用", "リサーチ作業領域を利用できません", "Der Recherche-Arbeitsbereich ist nicht verfügbar", "El espacio de trabajo de investigación no está disponible", "Робоча область дослідження недоступна"]),
@@ -25,9 +26,10 @@ pub(super) const FRENCH: &[(&str, &str)] = &[
         "Pose ta question à ton agent OpenCode en cours d’exécution pendant une réunion avec une phrase parlée et lis une carte de réponse en lecture seule à côté de la capsule d’enregistrement",
     ),
     ("Researching…", "Recherche…"),
+    ("Research", "Recherche"),
     (
-        "Checking the meeting and connected tools…",
-        "Vérification de la réunion et des outils connectés…",
+        "Checking the meeting and workspace…",
+        "Vérification de la réunion et de l’espace de travail…",
     ),
     (
         "Update OpenCode 2 to use meeting research",
@@ -67,9 +69,10 @@ pub(super) const PORTUGUESE: &[(&str, &str)] = &[
         "Faça uma pergunta ao seu agente OpenCode em execução durante uma reunião com uma frase falada e leia um cartão de resposta somente leitura ao lado da cápsula de gravação",
     ),
     ("Researching…", "Pesquisando…"),
+    ("Research", "Pesquisa"),
     (
-        "Checking the meeting and connected tools…",
-        "Verificando a reunião e as ferramentas conectadas…",
+        "Checking the meeting and workspace…",
+        "Verificando a reunião e a área de trabalho…",
     ),
     (
         "Update OpenCode 2 to use meeting research",
@@ -109,9 +112,10 @@ pub(super) const RUSSIAN: &[(&str, &str)] = &[
         "Задайте вопрос запущенному агенту OpenCode во время встречи голосовой фразой и читайте карточку ответа только для чтения рядом с капсулой записи",
     ),
     ("Researching…", "Исследую…"),
+    ("Research", "Исследование"),
     (
-        "Checking the meeting and connected tools…",
-        "Проверяю встречу и подключённые инструменты…",
+        "Checking the meeting and workspace…",
+        "Проверяю встречу и рабочую область…",
     ),
     (
         "Update OpenCode 2 to use meeting research",
@@ -151,9 +155,10 @@ pub(super) const HUNGARIAN: &[(&str, &str)] = &[
         "Tegyél fel kérdést a futó OpenCode-ügynöknek egy megbeszélés alatt kimondott kifejezéssel, és olvasd a csak olvasható válaszkártyát a felvétel-kapszula mellett",
     ),
     ("Researching…", "Kutatok…"),
+    ("Research", "Kutatás"),
     (
-        "Checking the meeting and connected tools…",
-        "A megbeszélés és a csatlakoztatott eszközök ellenőrzése…",
+        "Checking the meeting and workspace…",
+        "A megbeszélés és a munkaterület ellenőrzése…",
     ),
     (
         "Update OpenCode 2 to use meeting research",
@@ -193,9 +198,10 @@ pub(super) const TURKISH: &[(&str, &str)] = &[
         "Bir toplantı sırasında konuşulan bir ifadeyle çalışan OpenCode ajanınıza soru sorun ve kayıt kapsülünün yanındaki salt okunur yanıt kartını okuyun",
     ),
     ("Researching…", "Araştırılıyor…"),
+    ("Research", "Araştırma"),
     (
-        "Checking the meeting and connected tools…",
-        "Toplantı ve bağlı araçlar denetleniyor…",
+        "Checking the meeting and workspace…",
+        "Toplantı ve çalışma alanı denetleniyor…",
     ),
     (
         "Update OpenCode 2 to use meeting research",

@@ -1,5 +1,4 @@
 use std::collections::VecDeque;
-use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
@@ -92,7 +91,9 @@ enum Ask {
 struct FakeAgent {
     create_results: Mutex<VecDeque<Result<String, Failure>>>,
     behaviors: Mutex<VecDeque<Ask>>,
-    created: Mutex<Vec<(String, Option<PathBuf>)>>,
+    created: Mutex<Vec<String>>,
+    create_deadlines: Mutex<Vec<Deadline>>,
+    ask_deadlines: Mutex<Vec<Deadline>>,
     asks: Mutex<Vec<(String, String)>>,
     interrupted: Mutex<Vec<String>>,
 }
@@ -108,12 +109,20 @@ impl FakeAgent {
         self
     }
 
-    fn created(&self) -> Vec<(String, Option<PathBuf>)> {
+    fn created(&self) -> Vec<String> {
         self.created.lock().unwrap().clone()
     }
 
     fn asks(&self) -> Vec<(String, String)> {
         self.asks.lock().unwrap().clone()
+    }
+
+    fn create_deadlines(&self) -> Vec<Deadline> {
+        self.create_deadlines.lock().unwrap().clone()
+    }
+
+    fn ask_deadlines(&self) -> Vec<Deadline> {
+        self.ask_deadlines.lock().unwrap().clone()
     }
 
     fn interrupted(&self) -> Vec<String> {
@@ -125,13 +134,11 @@ impl Agent for FakeAgent {
     fn create_session(
         &self,
         title: &str,
-        workspace: Option<&Path>,
+        deadline: Deadline,
         _cancelled: &AtomicBool,
     ) -> Result<String, Failure> {
-        self.created
-            .lock()
-            .unwrap()
-            .push((title.to_owned(), workspace.map(Path::to_path_buf)));
+        self.created.lock().unwrap().push(title.to_owned());
+        self.create_deadlines.lock().unwrap().push(deadline);
         self.create_results
             .lock()
             .unwrap()
@@ -143,9 +150,10 @@ impl Agent for FakeAgent {
         &self,
         session: &str,
         prompt: &str,
-        _timeout: Duration,
+        deadline: Deadline,
         cancelled: &AtomicBool,
     ) -> Result<String, Failure> {
+        self.ask_deadlines.lock().unwrap().push(deadline);
         self.asks
             .lock()
             .unwrap()
@@ -195,15 +203,17 @@ fn phrase_matches_word_aligned_and_takes_trailing_words_as_question() {
             "Let me take a look, at the billing decision!",
             DEFAULT_PHRASE
         ),
-        Some(Some("at the billing decision!".into()))
+        Some(Trigger {
+            question: Some("at the billing decision!".into())
+        })
     );
     assert_eq!(
         trigger_in_text("so let me take a look.", DEFAULT_PHRASE),
-        Some(None)
+        Some(Trigger { question: None })
     );
     assert_eq!(
         trigger_in_text("Let me take a look", DEFAULT_PHRASE),
-        Some(None)
+        Some(Trigger { question: None })
     );
     for text in [
         "let me take a looker at this",
@@ -275,6 +285,87 @@ fn detector_reads_only_new_microphone_text_and_honors_cooldown() {
 }
 
 #[test]
+fn detector_extension_does_not_retrigger_and_detects_a_spanning_phrase() {
+    let mut detector = Detector::new();
+    let t0 = Instant::now();
+    let initial = vec![mic(0, 1_000, "hello let me take a")];
+    assert_eq!(detector.observe("m", &initial, DEFAULT_PHRASE, t0), None);
+
+    let extended = vec![mic(0, 2_000, "hello let me take a look at pricing")];
+    let trigger = detector
+        .observe("m", &extended, DEFAULT_PHRASE, t0 + Duration::from_millis(100))
+        .expect("a phrase spanning the extension triggers");
+    assert_eq!(trigger.question.as_deref(), Some("at pricing"));
+
+    // Extending or revising the tail after the phrase was consumed never
+    // rescans and retriggers it, even well past the cooldown.
+    let revised = vec![mic(0, 3_000, "hello let me take a look at pricing and billing")];
+    assert_eq!(
+        detector.observe(
+            "m",
+            &revised,
+            DEFAULT_PHRASE,
+            t0 + TRIGGER_COOLDOWN + Duration::from_secs(5)
+        ),
+        None
+    );
+    let prefixed = vec![mic(
+        0,
+        3_000,
+        "well hello let me take a look at pricing and billing",
+    )];
+    assert_eq!(
+        detector.observe(
+            "m",
+            &prefixed,
+            DEFAULT_PHRASE,
+            t0 + TRIGGER_COOLDOWN + Duration::from_secs(6)
+        ),
+        None
+    );
+}
+
+#[test]
+fn detector_cooldown_keys_the_normalized_phrase_and_question() {
+    let mut detector = Detector::new();
+    let t0 = Instant::now();
+    let seed = vec![mic(0, 1_000, "prime")];
+    assert_eq!(detector.observe("m", &seed, DEFAULT_PHRASE, t0), None);
+
+    let mut entries = vec![
+        mic(0, 1_000, "prime"),
+        mic(
+            1_000,
+            2_000,
+            "so um let me take a look at the billing decision",
+        ),
+    ];
+    let trigger = detector
+        .observe("m", &entries, DEFAULT_PHRASE, t0 + Duration::from_millis(100))
+        .expect("first trigger");
+    assert_eq!(trigger.question.as_deref(), Some("at the billing decision"));
+
+    // Different surrounding words and punctuation but the same normalized
+    // phrase/question are the repeated recognition the cooldown holds.
+    entries.push(mic(
+        2_000,
+        3_000,
+        "Okay, let me take a look at the billing decision.",
+    ));
+    assert_eq!(
+        detector.observe("m", &entries, DEFAULT_PHRASE, t0 + Duration::from_secs(1)),
+        None
+    );
+
+    // A genuinely different trailing question is a new request.
+    entries.push(mic(3_000, 4_000, "let me take a look at the launch date"));
+    let trigger = detector
+        .observe("m", &entries, DEFAULT_PHRASE, t0 + Duration::from_secs(2))
+        .expect("different question triggers");
+    assert_eq!(trigger.question.as_deref(), Some("at the launch date"));
+}
+
+#[test]
 fn prompt_carries_metadata_bounded_transcript_focus_and_language() {
     let old_start = 1_000;
     let old_end = old_start + 500;
@@ -294,8 +385,8 @@ fn prompt_carries_metadata_bounded_transcript_focus_and_language() {
         "Attendees: Dana, River",
         "Question from the user: What about pricing?",
         "Answer in the same language as the meeting transcript (en).",
+        "Use only read-only local workspace tools and read-only web tools",
         "Never send messages",
-        "hex meetings search",
         "Question: <the question you are answering>",
         "earlier context line",
         "[FOCUS]",
@@ -306,7 +397,15 @@ fn prompt_carries_metadata_bounded_transcript_focus_and_language() {
             "missing {expected:?} in {prompt}"
         );
     }
-    assert!(!prompt.contains("very old discussion"));
+    for absent in [
+        "hex meetings search",
+        "hex mcp",
+        "connected tools",
+        "Sources:",
+        "very old discussion",
+    ] {
+        assert!(!prompt.contains(absent), "unexpected {absent:?} in {prompt}");
+    }
     assert!(
         prompt.contains("You: earlier context line")
             || prompt.contains("Them: earlier context line")
@@ -337,6 +436,22 @@ fn prompt_carries_metadata_bounded_transcript_focus_and_language() {
         Some("What did we decide about pricing?")
     );
     assert_eq!(answer, "We chose the annual plan.");
+    for raw in [
+        "**Question:** What did we decide about pricing?\nWe chose the annual plan.",
+        "**Question:** **What did we decide about pricing?**\nWe chose the annual plan.",
+        "**Question**: \"What did we decide about pricing?\"\nWe chose the annual plan.",
+        "### Question: What did we decide about pricing?\nWe chose the annual plan.",
+        "> Question: What did we decide about pricing?\nWe chose the annual plan.",
+    ] {
+        assert_eq!(
+            context::parse_reply(raw),
+            (
+                Some("What did we decide about pricing?".to_owned()),
+                "We chose the annual plan.".to_owned()
+            ),
+            "{raw}"
+        );
+    }
     assert_eq!(
         context::parse_reply("No header here."),
         (None, "No header here.".to_owned())
@@ -385,7 +500,14 @@ fn controller_creates_one_session_reuses_it_and_shows_answers() {
     );
     assert_eq!(
         agent.created(),
-        vec![("Hex research · Design sync".to_owned(), None)]
+        vec!["Hex research · Design sync".to_owned()]
+    );
+    let create_deadlines = agent.create_deadlines();
+    let ask_deadlines = agent.ask_deadlines();
+    assert_eq!(create_deadlines.len(), 1);
+    assert_eq!(
+        create_deadlines[0], ask_deadlines[0],
+        "session creation and answer share one overall deadline"
     );
     let first = agent.asks();
     assert_eq!(first.len(), 1);
@@ -680,6 +802,135 @@ fn create_failure_and_meeting_change_and_stop_clear_the_card() {
         .expect("new meeting answer");
     assert_eq!(completed.unwrap().question.as_deref(), Some("ready"));
     assert_eq!(agent.asks()[0].0, "ses_next");
+}
+
+#[test]
+fn lab_off_cancels_an_in_flight_request_and_clears_the_card() {
+    let _lab = LabGuard::enable();
+    let cards = Cards::default();
+    let sink = cards.clone();
+    let agent = Arc::new(FakeAgent::default().with_asks([Ask::WaitCancel]));
+    let controller = Controller::new(agent.clone(), Arc::new(move |card| sink.push(card)));
+    let meta = metadata();
+    let t0 = Instant::now();
+    let entries = vec![mic(0, 1_000, "let me take a look")];
+    controller.prime("m", &[]);
+    assert!(controller.observe("m", &entries, &meta, true, t0));
+    let started = Instant::now();
+    while agent.asks().is_empty() && started.elapsed() < Duration::from_secs(1) {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert_eq!(agent.asks().len(), 1);
+
+    assert!(!controller.observe("m", &entries, &meta, false, t0 + Duration::from_secs(1)));
+    assert_eq!(
+        cards
+            .wait_for(Duration::from_secs(2), |card| card.is_none())
+            .expect("the card clears when the lab turns off"),
+        None
+    );
+    let started = Instant::now();
+    while !agent.interrupted().contains(&"ses_test".to_owned())
+        && started.elapsed() < Duration::from_secs(1)
+    {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert!(agent.interrupted().contains(&"ses_test".to_owned()));
+    std::thread::sleep(Duration::from_millis(20));
+    assert_eq!(
+        cards.all().last(),
+        Some(&None),
+        "a cancelled worker leaves no failure card"
+    );
+}
+
+#[test]
+fn app_quit_cancels_work_and_best_effort_interrupts_the_remote_session() {
+    let _lab = LabGuard::enable();
+    let cards = Cards::default();
+    let sink = cards.clone();
+    let agent = Arc::new(FakeAgent::default().with_asks([Ask::WaitCancel]));
+    let controller = Controller::new(agent.clone(), Arc::new(move |card| sink.push(card)));
+    let meta = metadata();
+    let t0 = Instant::now();
+    let entries = vec![mic(0, 1_000, "let me take a look")];
+    controller.prime("m", &[]);
+    assert!(controller.observe("m", &entries, &meta, true, t0));
+    let started = Instant::now();
+    while agent.asks().is_empty() && started.elapsed() < Duration::from_secs(1) {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert_eq!(agent.asks().len(), 1);
+    assert_eq!(
+        controller
+            .inner
+            .lock()
+            .active
+            .as_ref()
+            .map(|active| active.cancel.load(Ordering::Acquire)),
+        Some(false)
+    );
+
+    cancel_all();
+    assert_eq!(
+        controller
+            .inner
+            .lock()
+            .active
+            .as_ref()
+            .map(|active| active.cancel.load(Ordering::Acquire)),
+        Some(true)
+    );
+    let started = Instant::now();
+    while !agent.interrupted().contains(&"ses_test".to_owned())
+        && started.elapsed() < Duration::from_secs(1)
+    {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert!(
+        agent.interrupted().contains(&"ses_test".to_owned()),
+        "quit interrupts the remote research session, not only the local token"
+    );
+}
+
+#[test]
+fn lab_off_and_meeting_change_invalidate_late_finish_results() {
+    let _lab = LabGuard::enable();
+    for branch in ["lab_off", "meeting_change"] {
+        let cards = Cards::default();
+        let sink = cards.clone();
+        let agent = Arc::new(FakeAgent::default().with_asks([Ask::WaitCancel]));
+        let controller = Controller::new(agent, Arc::new(move |card| sink.push(card)));
+        let meta = metadata();
+        let t0 = Instant::now();
+        let entries = vec![mic(0, 1_000, "let me take a look at old")];
+        controller.prime("m", &[]);
+        assert!(controller.observe("m", &entries, &meta, true, t0));
+        let generation = controller.inner.lock().generation;
+        if branch == "lab_off" {
+            assert!(!controller.observe("m", &entries, &meta, false, t0));
+        } else {
+            assert!(!controller.observe("other", &entries, &meta, true, t0));
+        }
+        assert_ne!(
+            controller.inner.lock().generation,
+            generation,
+            "{branch}: old generation invalidated"
+        );
+        let before = cards.all();
+        controller
+            .inner
+            .finish(generation, "m", "ses_test", Ok("Question: stale\nStale answer."));
+        assert_eq!(
+            cards.all(),
+            before,
+            "{branch}: a late worker must not repaint the card"
+        );
+        assert!(
+            controller.inner.lock().card.is_none(),
+            "{branch}: stale card must stay cleared"
+        );
+    }
 }
 
 #[test]

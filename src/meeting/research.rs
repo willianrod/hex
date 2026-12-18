@@ -2,22 +2,22 @@
 //! one read-only research request in a per-meeting OpenCode session and shows
 //! the answer on a research card beside the recording capsule.
 //!
-//! The detector is deterministic: it scans only newly appended microphone
-//! entries, matches the phrase on word boundaries ignoring case and
+//! The detector is deterministic: it scans only newly completed microphone
+//! speech, matches the phrase on word boundaries ignoring case and
 //! punctuation, applies a cooldown, and treats trailing words in the same
 //! utterance as the explicit question. The controller owns the per-meeting
 //! session, cancels any in-flight request when a new trigger replaces it, and
 //! clears the card on close, meeting stop, lab off, and quit. Nothing here
 //! logs transcript text, questions, answers, or source links.
 
-use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant};
 
-use super::{MeetingManifest, MeetingSource, Speakers, TranscriptEntry};
+use super::{MeetingManifest, Speakers, TranscriptEntry};
 
 mod context;
+mod detector;
 pub mod opencode;
 
 #[cfg(test)]
@@ -41,7 +41,8 @@ pub(crate) fn set_test_lab(on: bool) {
     }
 }
 
-pub use context::{DEFAULT_PHRASE, build_prompt, trigger_in_text};
+pub use context::{DEFAULT_PHRASE, build_prompt, meeting_metadata, trigger_in_text};
+pub use detector::Detector;
 
 /// Minimum wait before a repeated microphone recognition of the phrase can
 /// start another research request.
@@ -50,6 +51,42 @@ pub const TRIGGER_COOLDOWN: Duration = Duration::from_secs(3);
 /// Overall deadline for one research request (session creation plus agent
 /// answer).
 pub const REQUEST_TIMEOUT: Duration = Duration::from_secs(120);
+
+/// Best-effort remote interrupt wait when Hex quits.
+const QUIT_INTERRUPT_BUDGET: Duration = Duration::from_secs(2);
+
+/// One absolute deadline shared by every stage of a research request.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Deadline {
+    at: Instant,
+}
+
+impl Deadline {
+    pub fn after(timeout: Duration) -> Self {
+        Self {
+            at: Instant::now() + timeout,
+        }
+    }
+
+    pub fn remaining(self) -> Duration {
+        self.at.saturating_duration_since(Instant::now())
+    }
+
+    pub fn expired(self) -> bool {
+        self.remaining().is_zero()
+    }
+
+    pub(super) fn capped(self, budget: Duration) -> Self {
+        Self {
+            at: self.at.min(Instant::now() + budget),
+        }
+    }
+}
+
+/// Whether a research request at this cancel token must stop now.
+pub(super) fn cancelled(cancel: &AtomicBool) -> bool {
+    cancel.load(Ordering::Acquire) || !lab_enabled() || crate::desktop::process_exit::quitting()
+}
 
 /// A friendly failure class the card renders in the interface language.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -63,22 +100,6 @@ pub enum Failure {
     TimedOut,
     SessionLost,
     Cancelled,
-}
-
-impl Failure {
-    pub const fn label(self) -> &'static str {
-        match self {
-            Self::NotRunning => "OpenCode isn't running",
-            Self::Outdated => "Update OpenCode 2 to use meeting research",
-            Self::SessionFailed => "Couldn't start the research session",
-            Self::WorkspaceUnavailable => "The research workspace isn't available",
-            Self::ModelFailed => "The research model couldn't answer",
-            Self::EmptyAnswer => "The research agent returned no answer",
-            Self::TimedOut => "Research took too long and stopped",
-            Self::SessionLost => "The research session disappeared",
-            Self::Cancelled => "Research was cancelled",
-        }
-    }
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -132,124 +153,11 @@ impl MeetingMetadata {
     }
 }
 
-fn manifest_metadata(meeting_id: &str) -> Option<MeetingMetadata> {
-    if meeting_id.is_empty() || meeting_id.contains('/') || meeting_id.contains('\\') {
-        return None;
-    }
-    let root = crate::meeting::root().ok()?;
-    context::metadata_from_manifest_file(&root.join(meeting_id).join("manifest.json"))
-}
-
 /// A detected research trigger: the explicit trailing question when one was
 /// spoken in the same utterance.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Trigger {
     pub question: Option<String>,
-}
-
-/// Deterministic microphone transcript matcher for the spoken trigger
-/// phrase. It only evaluates newly appended microphone entries and never
-/// re-reads old lines after a reset.
-pub struct Detector {
-    meeting_id: Option<String>,
-    cursor_end_ms: u64,
-    cursor_tail: String,
-    initialized: bool,
-    last_fired: Option<(String, Instant)>,
-}
-
-impl Default for Detector {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-impl Detector {
-    pub fn new() -> Self {
-        Self {
-            meeting_id: None,
-            cursor_end_ms: 0,
-            cursor_tail: String::new(),
-            initialized: false,
-            last_fired: None,
-        }
-    }
-
-    pub fn reset(&mut self) {
-        *self = Self::new();
-    }
-
-    /// Records the current transcript edge without matching it, so attaching
-    /// mid-meeting or turning the lab on never replays old speech.
-    pub fn prime(&mut self, meeting_id: &str, entries: &[TranscriptEntry]) {
-        self.reset();
-        self.meeting_id = Some(meeting_id.to_owned());
-        self.advance(entries);
-        self.initialized = true;
-    }
-
-    /// Observes `entries` at `now`; returns one trigger for newly appended
-    /// microphone speech, respecting the cooldown.
-    pub fn observe(
-        &mut self,
-        meeting_id: &str,
-        entries: &[TranscriptEntry],
-        phrase: &str,
-        now: Instant,
-    ) -> Option<Trigger> {
-        if self.meeting_id.as_deref() != Some(meeting_id) {
-            self.prime(meeting_id, entries);
-            return None;
-        }
-        if !self.initialized {
-            self.advance(entries);
-            self.initialized = true;
-            return None;
-        }
-        let previous_end = self.cursor_end_ms;
-        let previous_tail = self.cursor_tail.clone();
-        let fresh: Vec<&TranscriptEntry> = entries
-            .iter()
-            .filter(|entry| {
-                entry.source == MeetingSource::Microphone
-                    && (entry.end_ms > previous_end
-                        || (entry.end_ms == previous_end
-                            && previous_end > 0
-                            && entry.text != previous_tail))
-            })
-            .collect();
-        self.advance(entries);
-        for entry in fresh {
-            let Some(question) = trigger_in_text(&entry.text, phrase) else {
-                continue;
-            };
-            let key = crate::dictation::voice_prompt::words(&entry.text)
-                .into_iter()
-                .map(|word| word.key)
-                .collect::<Vec<_>>()
-                .join(" ");
-            if self.last_fired.as_ref().is_some_and(|(last_key, last)| {
-                *last_key == key && now.saturating_duration_since(*last) < TRIGGER_COOLDOWN
-            }) {
-                continue;
-            }
-            self.last_fired = Some((key, now));
-            return Some(Trigger { question });
-        }
-        None
-    }
-
-    fn advance(&mut self, entries: &[TranscriptEntry]) {
-        if let Some(last) = entries
-            .iter()
-            .rev()
-            .find(|entry| entry.source == MeetingSource::Microphone)
-            && last.end_ms >= self.cursor_end_ms
-        {
-            self.cursor_end_ms = last.end_ms;
-            self.cursor_tail.clone_from(&last.text);
-        }
-    }
 }
 
 /// The agent port the controller drives: one per-meeting OpenCode session,
@@ -258,7 +166,7 @@ pub trait Agent: Send + Sync {
     fn create_session(
         &self,
         title: &str,
-        workspace: Option<&Path>,
+        deadline: Deadline,
         cancelled: &AtomicBool,
     ) -> Result<String, Failure>;
 
@@ -266,34 +174,52 @@ pub trait Agent: Send + Sync {
         &self,
         session: &str,
         prompt: &str,
-        timeout: Duration,
+        deadline: Deadline,
         cancelled: &AtomicBool,
     ) -> Result<String, Failure>;
 
     fn interrupt(&self, session: &str);
 }
 
-struct Active {
-    generation: u64,
-    cancel: Arc<AtomicBool>,
+struct ActiveRequest {
+    agent: Arc<dyn Agent>,
+    cancel: AtomicBool,
+    session: Mutex<Option<String>>,
+}
+
+impl ActiveRequest {
+    fn session(&self) -> Option<String> {
+        self.session
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone()
+    }
+
+    fn set_session(&self, session: &str) {
+        *self
+            .session
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(session.to_owned());
+    }
 }
 
 #[derive(Default)]
 struct State {
     meeting_id: Option<String>,
     detector: Detector,
-    phrase: String,
     session: Option<String>,
-    active: Option<Active>,
+    active: Option<Arc<ActiveRequest>>,
     card: Option<Card>,
     generation: u64,
-    workspace: Option<PathBuf>,
 }
 
 struct ControllerInner {
     agent: Arc<dyn Agent>,
     on_card: Arc<dyn Fn(Option<Card>) + Send + Sync>,
     state: Mutex<State>,
+    /// Set when the owning recording begins stopping, so no later tick of the
+    /// same controller can prime or trigger again.
+    halted: AtomicBool,
     /// Serializes lazy session creation so concurrent triggers for one
     /// meeting still reuse a single research session.
     session_create: Mutex<()>,
@@ -310,10 +236,27 @@ impl ControllerInner {
         (self.on_card)(card);
     }
 
-    fn finish(&self, generation: u64, session: &str, result: Result<&str, Failure>) {
+    /// Cancels and forgets the active request, invalidating any late result.
+    /// Returns the remote session to interrupt when one may be running.
+    fn cancel_active(state: &mut State) -> Option<(Arc<dyn Agent>, String)> {
+        state.generation = state.generation.wrapping_add(1);
+        let active = state.active.take()?;
+        active.cancel.store(true, Ordering::Release);
+        active
+            .session()
+            .map(|session| (Arc::clone(&active.agent), session))
+    }
+
+    fn finish(
+        &self,
+        generation: u64,
+        meeting_id: &str,
+        session: &str,
+        result: Result<&str, Failure>,
+    ) {
         let notify = {
             let mut state = self.lock();
-            if state.generation != generation {
+            if state.generation != generation || state.meeting_id.as_deref() != Some(meeting_id) {
                 return;
             }
             state.active = None;
@@ -353,10 +296,10 @@ impl ControllerInner {
 struct Plan {
     generation: u64,
     meeting_id: String,
-    cancel: Arc<AtomicBool>,
+    request: Arc<ActiveRequest>,
+    deadline: Deadline,
     prompt: String,
     title: String,
-    previous_session: Option<String>,
     card: Card,
 }
 
@@ -374,18 +317,11 @@ impl Controller {
             inner: Arc::new(ControllerInner {
                 agent,
                 on_card,
-                state: Mutex::new(State {
-                    phrase: DEFAULT_PHRASE.to_owned(),
-                    ..State::default()
-                }),
+                state: Mutex::new(State::default()),
+                halted: AtomicBool::new(false),
                 session_create: Mutex::new(()),
             }),
         }
-    }
-
-    /// Sets the trigger phrase for subsequent observations.
-    pub fn set_phrase(&self, phrase: &str) {
-        self.inner.lock().phrase = phrase.to_owned();
     }
 
     /// Records the current transcript edge without triggering.
@@ -407,43 +343,37 @@ impl Controller {
         lab_on: bool,
         now: Instant,
     ) -> bool {
-        let mut silent_old: Option<(Arc<AtomicBool>, Option<String>)> = None;
+        if self.inner.halted.load(Ordering::Acquire) {
+            return false;
+        }
+        let mut interrupt: Option<(Arc<dyn Agent>, String)> = None;
         let mut notify_clear = false;
+        let mut previous_session = None;
         let plan = {
             let mut state = self.inner.lock();
             if !lab_on {
                 state.detector.reset();
-                if let Some(active) = state.active.take() {
-                    active.cancel.store(true, Ordering::Release);
-                    silent_old = Some((active.cancel, state.session.clone()));
-                }
-                if state.card.take().is_some() {
-                    notify_clear = true;
-                }
+                interrupt = ControllerInner::cancel_active(&mut state);
+                notify_clear = state.card.take().is_some();
                 None
             } else {
                 if state.meeting_id.as_deref() != Some(meeting_id) {
-                    if let Some(active) = state.active.take() {
-                        active.cancel.store(true, Ordering::Release);
-                        silent_old = Some((active.cancel, state.session.clone()));
-                    }
+                    interrupt = ControllerInner::cancel_active(&mut state);
                     state.meeting_id = Some(meeting_id.to_owned());
                     state.session = None;
                     state.detector.reset();
-                    if state.card.take().is_some() {
-                        notify_clear = true;
-                    }
+                    notify_clear = state.card.take().is_some();
                 }
-                let phrase = state.phrase.clone();
-                let trigger = state.detector.observe(meeting_id, entries, &phrase, now);
+                let trigger = state
+                    .detector
+                    .observe(meeting_id, entries, DEFAULT_PHRASE, now);
                 trigger.map(|trigger| {
-                    let previous_session = state.active.take().and_then(|active| {
+                    if let Some(active) = state.active.take() {
                         active.cancel.store(true, Ordering::Release);
-                        state.session.clone()
-                    });
+                        previous_session = active.session().or_else(|| state.session.clone());
+                    }
                     state.generation = state.generation.wrapping_add(1);
                     let generation = state.generation;
-                    let cancel = Arc::new(AtomicBool::new(false));
                     let explicit = trigger
                         .question
                         .as_deref()
@@ -453,28 +383,27 @@ impl Controller {
                     let card = Card::working(explicit.clone());
                     let prompt = build_prompt(metadata, entries, explicit.as_deref());
                     let title = research_title(&metadata.title);
-                    state.active = Some(Active {
-                        generation,
-                        cancel: Arc::clone(&cancel),
+                    let request = Arc::new(ActiveRequest {
+                        agent: Arc::clone(&self.inner.agent),
+                        cancel: AtomicBool::new(false),
+                        session: Mutex::new(state.session.clone()),
                     });
+                    state.active = Some(Arc::clone(&request));
                     state.card = Some(card.clone());
                     Plan {
                         generation,
                         meeting_id: meeting_id.to_owned(),
-                        cancel,
+                        request,
+                        deadline: Deadline::after(REQUEST_TIMEOUT),
                         prompt,
                         title,
-                        previous_session,
                         card,
                     }
                 })
             }
         };
-        if let Some((cancel, session)) = silent_old {
-            cancel.store(true, Ordering::Release);
-            if let Some(session) = session {
-                self.interrupt_async(session);
-            }
+        if let Some((agent, session)) = interrupt {
+            interrupt_async(agent, session);
         }
         if notify_clear {
             self.inner.notify(None);
@@ -483,9 +412,9 @@ impl Controller {
             return false;
         };
         self.inner.notify(Some(plan.card.clone()));
-        register_cancel(&plan.cancel);
-        let interrupt_session = plan.previous_session.clone();
+        register_active(&plan.request);
         let inner = Arc::clone(&self.inner);
+        let interrupt_session = previous_session;
         let _ = std::thread::Builder::new()
             .name("hex-meeting-research".into())
             .spawn(move || run_request(inner, plan, interrupt_session));
@@ -497,49 +426,60 @@ impl Controller {
     /// the meeting's research session for a later trigger. The caller clears
     /// its local card; this deliberately does not invoke the card callback.
     pub fn dismiss(&self) {
-        let session = {
+        let interrupt = {
             let mut state = self.inner.lock();
             state.card = None;
-            state.generation = state.generation.wrapping_add(1);
-            let Some(active) = state.active.take() else {
-                return;
-            };
-            active.cancel.store(true, Ordering::Release);
-            state.session.clone()
+            ControllerInner::cancel_active(&mut state)
         };
-        if let Some(session) = session {
-            self.interrupt_async(session);
+        if let Some((agent, session)) = interrupt {
+            interrupt_async(agent, session);
         }
     }
 
     /// Stops work and clears state without invoking the card callback, for a
     /// capsule event handler that clears its own local card.
     pub fn stop(&self) {
-        let session = {
+        let interrupt = {
             let mut state = self.inner.lock();
-            state.generation = state.generation.wrapping_add(1);
-            let active = state.active.take();
-            let had_active = active.is_some();
-            if let Some(active) = active {
-                active.cancel.store(true, Ordering::Release);
-            }
+            let interrupt = ControllerInner::cancel_active(&mut state);
             state.card = None;
             state.detector.reset();
-            let session = state.session.take();
+            state.session = None;
             state.meeting_id = None;
-            had_active.then_some(session).flatten()
+            interrupt
         };
-        if let Some(session) = session {
-            self.interrupt_async(session);
+        if let Some((agent, session)) = interrupt {
+            interrupt_async(agent, session);
         }
     }
 
-    fn interrupt_async(&self, session: String) {
-        let agent = Arc::clone(&self.inner.agent);
-        let _ = std::thread::Builder::new()
-            .name("hex-meeting-research-interrupt".into())
-            .spawn(move || agent.interrupt(&session));
+    /// Stops this recording's controller for good: no later observation can
+    /// trigger again, even if a tick races the stop event.
+    pub fn halt(&self) {
+        self.inner.halted.store(true, Ordering::Release);
+        self.stop();
     }
+
+    /// Turns matching off while keeping the meeting's research session: cancels
+    /// in-flight work, invalidates late results, clears the card, and resets
+    /// the detector so re-enabling never replays old speech.
+    pub fn lab_off(&self) {
+        let interrupt = {
+            let mut state = self.inner.lock();
+            state.detector.reset();
+            state.card = None;
+            ControllerInner::cancel_active(&mut state)
+        };
+        if let Some((agent, session)) = interrupt {
+            interrupt_async(agent, session);
+        }
+    }
+}
+
+fn interrupt_async(agent: Arc<dyn Agent>, session: String) {
+    let _ = std::thread::Builder::new()
+        .name("hex-meeting-research-interrupt".into())
+        .spawn(move || agent.interrupt(&session));
 }
 
 fn research_title(meeting_title: &str) -> String {
@@ -552,13 +492,10 @@ fn research_title(meeting_title: &str) -> String {
 }
 
 fn run_request(inner: Arc<ControllerInner>, plan: Plan, interrupt_session: Option<String>) {
-    let cancelled = |cancel: &AtomicBool| {
-        cancel.load(Ordering::Acquire) || !lab_enabled() || crate::desktop::process_exit::quitting()
-    };
     if let Some(session) = interrupt_session {
         inner.agent.interrupt(&session);
     }
-    if cancelled(&plan.cancel) {
+    if cancelled(&plan.request.cancel) {
         return;
     }
     let session = {
@@ -569,7 +506,7 @@ fn run_request(inner: Arc<ControllerInner>, plan: Plan, interrupt_session: Optio
         let existing = {
             let state = inner.lock();
             if state.generation != plan.generation
-                && state.meeting_id.as_deref() != Some(&plan.meeting_id)
+                || state.meeting_id.as_deref() != Some(&plan.meeting_id)
             {
                 return;
             }
@@ -578,11 +515,11 @@ fn run_request(inner: Arc<ControllerInner>, plan: Plan, interrupt_session: Optio
         match existing {
             Some(session) => session,
             None => {
-                let workspace = inner.lock().workspace.clone();
-                match inner
-                    .agent
-                    .create_session(&plan.title, workspace.as_deref(), &plan.cancel)
-                {
+                match inner.agent.create_session(
+                    &plan.title,
+                    plan.deadline,
+                    &plan.request.cancel,
+                ) {
                     Ok(session) => {
                         let mut state = inner.lock();
                         if state.meeting_id.as_deref() == Some(&plan.meeting_id)
@@ -590,14 +527,23 @@ fn run_request(inner: Arc<ControllerInner>, plan: Plan, interrupt_session: Optio
                         {
                             state.session = Some(session.clone());
                         }
-                        if state.generation != plan.generation || cancelled(&plan.cancel) {
+                        if state.generation != plan.generation
+                            || state.meeting_id.as_deref() != Some(&plan.meeting_id)
+                            || cancelled(&plan.request.cancel)
+                        {
                             return;
                         }
                         session
                     }
                     Err(failure) => {
-                        if inner.lock().generation == plan.generation && !cancelled(&plan.cancel) {
-                            inner.finish(plan.generation, "", Err(failure));
+                        let should_finish = {
+                            let state = inner.lock();
+                            state.generation == plan.generation
+                                && state.meeting_id.as_deref() == Some(&plan.meeting_id)
+                                && !cancelled(&plan.request.cancel)
+                        };
+                        if should_finish {
+                            inner.finish(plan.generation, &plan.meeting_id, "", Err(failure));
                         }
                         return;
                     }
@@ -605,43 +551,51 @@ fn run_request(inner: Arc<ControllerInner>, plan: Plan, interrupt_session: Optio
             }
         }
     };
-    if cancelled(&plan.cancel) {
+    if cancelled(&plan.request.cancel) {
         return;
     }
-    let result = inner
-        .agent
-        .ask(&session, &plan.prompt, REQUEST_TIMEOUT, &plan.cancel);
-    if cancelled(&plan.cancel) {
+    plan.request.set_session(&session);
+    if plan.deadline.expired() {
+        inner.finish(
+            plan.generation,
+            &plan.meeting_id,
+            &session,
+            Err(Failure::TimedOut),
+        );
+        return;
+    }
+    let result = inner.agent.ask(
+        &session,
+        &plan.prompt,
+        plan.deadline,
+        &plan.request.cancel,
+    );
+    if cancelled(&plan.request.cancel) {
         return;
     }
     match result {
-        Ok(reply) => inner.finish(plan.generation, &session, Ok(&reply)),
-        Err(failure) => inner.finish(plan.generation, &session, Err(failure)),
+        Ok(reply) => inner.finish(plan.generation, &plan.meeting_id, &session, Ok(&reply)),
+        Err(failure) => inner.finish(plan.generation, &plan.meeting_id, &session, Err(failure)),
     }
 }
 
-/// Reads the meeting manifest metadata for a recording when it exists.
-pub fn meeting_metadata(meeting_id: &str, fallback_title: &str) -> MeetingMetadata {
-    context::load_metadata(meeting_id, fallback_title)
-}
+static ACTIVE: Mutex<Vec<Weak<ActiveRequest>>> = Mutex::new(Vec::new());
 
-static ACTIVE_CANCELS: Mutex<Vec<std::sync::Weak<AtomicBool>>> = Mutex::new(Vec::new());
-
-fn register_cancel(cancel: &Arc<AtomicBool>) {
-    let mut active = ACTIVE_CANCELS
+fn register_active(active: &Arc<ActiveRequest>) {
+    let mut registry = ACTIVE
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
-    active.retain(|weak| weak.strong_count() > 0);
-    active.push(Arc::downgrade(cancel));
+    registry.retain(|weak| weak.strong_count() > 0);
+    registry.push(Arc::downgrade(active));
 }
 
-fn cancel_active() {
-    let mut active = ACTIVE_CANCELS
+fn cancel_active_tokens() {
+    let mut registry = ACTIVE
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
-    active.retain(|weak| {
-        if let Some(cancel) = weak.upgrade() {
-            cancel.store(true, Ordering::Release);
+    registry.retain(|weak| {
+        if let Some(active) = weak.upgrade() {
+            active.cancel.store(true, Ordering::Release);
             true
         } else {
             false
@@ -649,18 +603,61 @@ fn cancel_active() {
     });
 }
 
+fn active_interrupts() -> Vec<(Arc<dyn Agent>, String)> {
+    let mut registry = ACTIVE
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let mut targets = Vec::new();
+    for weak in std::mem::take(&mut *registry) {
+        if let Some(active) = weak.upgrade() {
+            active.cancel.store(true, Ordering::Release);
+            if let Some(session) = active.session() {
+                targets.push((Arc::clone(&active.agent), session));
+            }
+        }
+    }
+    targets
+}
+
 /// Keeps in-flight research in step with Labs › Meeting research: turning it
 /// off cancels active requests at once, before the next transcript pass
 /// clears the card.
 pub(crate) fn reconcile_lab(on: bool) {
     if !on {
-        cancel_active();
+        cancel_active_tokens();
     }
 }
 
-/// Cancels every in-flight research request for app quit.
+/// Cancels every in-flight research request for app quit and makes a bounded
+/// best-effort remote interrupt of any active session.
 pub(crate) fn cancel_all() {
-    cancel_active();
+    let targets = active_interrupts();
+    if targets.is_empty() {
+        return;
+    }
+    let (sender, receiver) = std::sync::mpsc::channel();
+    let mut pending = 0usize;
+    for (agent, session) in targets {
+        let sender = sender.clone();
+        let spawned = std::thread::Builder::new()
+            .name("hex-meeting-research-quit-interrupt".into())
+            .spawn(move || {
+                agent.interrupt(&session);
+                let _ = sender.send(());
+            });
+        if spawned.is_ok() {
+            pending += 1;
+        }
+    }
+    drop(sender);
+    let deadline = Instant::now() + QUIT_INTERRUPT_BUDGET;
+    while pending > 0 {
+        let left = deadline.saturating_duration_since(Instant::now());
+        if left.is_zero() || receiver.recv_timeout(left).is_err() {
+            break;
+        }
+        pending -= 1;
+    }
 }
 
 #[cfg(test)]

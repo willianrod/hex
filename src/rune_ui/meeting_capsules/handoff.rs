@@ -53,8 +53,11 @@ impl Capsule {
     }
 
     pub(super) fn mark_stopping(&mut self) {
-        if let State::Recording { stopping, .. } = &mut self.state {
-            *stopping = true;
+        if matches!(self.state, State::Recording { .. }) {
+            if let State::Recording { stopping, .. } = &mut self.state {
+                *stopping = true;
+            }
+            self.research.stop();
             #[cfg(target_os = "windows")]
             self.fit_recording_window();
         }

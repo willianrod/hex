@@ -9,17 +9,14 @@ use rune_kit::{Button, ButtonVariant, ScrollBar};
 use super::super::controls::{CAPSULE, Paint, PushSize, status_dot};
 use super::super::glass;
 use super::Capsule;
-use super::metrics::{PANEL_PAD, PANEL_RADIUS, PANEL_WIDTH};
+use super::metrics::{
+    PANEL_PAD, PANEL_RADIUS, PANEL_WIDTH, RESEARCH_ANSWER_MAX_HEIGHT, RESEARCH_CARD_MAX_HEIGHT,
+};
 use crate::desktop::i18n::tr;
 use crate::meeting::research::{CardStatus, Failure};
 use std::sync::Arc;
 
 const CARD_PAD: f32 = PANEL_PAD + 4.0;
-/// A long answer scrolls inside this height.
-const ANSWER_MAX_HEIGHT: f32 = 168.0;
-/// Room reserved in the recording window for the card and its gap.
-pub(super) const WINDOW_EXTRA: f32 = CARD_MAX_HEIGHT + 8.0;
-const CARD_MAX_HEIGHT: f32 = 280.0;
 
 #[cfg(test)]
 thread_local! {
@@ -63,7 +60,7 @@ impl State {
     pub(super) fn stop(&mut self) {
         self.card = None;
         if let Some(controller) = self.controller.take() {
-            controller.stop();
+            controller.halt();
         }
     }
 
@@ -115,16 +112,20 @@ pub(super) fn card(p: Paint, capsule: &Capsule) -> Option<El> {
         return None;
     }
     let shown = capsule.research.card.as_ref()?;
+    let fallback = match shown.status {
+        CardStatus::Working => tr("Researching…"),
+        CardStatus::Complete { .. } | CardStatus::Failed(_) => tr("Research"),
+    };
     let question = shown
         .question
         .as_deref()
         .map(str::trim)
         .filter(|question| !question.is_empty())
         .map(str::to_owned)
-        .unwrap_or_else(|| tr("Researching…").to_owned());
+        .unwrap_or_else(|| fallback.to_owned());
     let (dot, body, body_label) = match &shown.status {
         CardStatus::Working => {
-            let copy = tr("Checking the meeting and connected tools…").to_owned();
+            let copy = tr("Checking the meeting and workspace…").to_owned();
             let el = text(copy.clone())
                 .key("research-working")
                 .font(p.k.ty.text_small)
@@ -139,7 +140,7 @@ pub(super) fn card(p: Paint, capsule: &Capsule) -> Option<El> {
             let el = col()
                 .key("research-answer-scroll")
                 .w_full()
-                .max_h(ANSWER_MAX_HEIGHT)
+                .max_h(RESEARCH_ANSWER_MAX_HEIGHT)
                 .shrink()
                 .min_h(0.0)
                 .scroll(ScrollSpec {
@@ -231,15 +232,48 @@ pub(super) fn install(
     });
 }
 
+/// Removes the live controller and card when the lab turns off or the
+/// recording stops, clearing the capsule on the UI thread.
+pub(super) fn uninstall(handle: &rune::OverlayHandle<Capsule>) {
+    handle.update(|capsule, tx| {
+        capsule.research.controller = None;
+        if capsule.research.card.take().is_some() {
+            capsule.stir(tx);
+        }
+    });
+}
+
+impl Capsule {
+    /// Applies a research card update only while the recording is live and
+    /// not stopping, so callbacks from an old request cannot repaint it.
+    pub(super) fn apply_research_card(
+        &mut self,
+        card: Option<crate::meeting::research::Card>,
+    ) -> bool {
+        if matches!(
+            self.state,
+            super::State::Recording {
+                stopping: false,
+                ..
+            }
+        ) {
+            self.research.card = card;
+            true
+        } else {
+            false
+        }
+    }
+}
+
 /// Builds the callback that updates the recording capsule's card from the
-/// research controller, ignoring updates once the capsule left recording.
+/// research controller, ignoring updates once the capsule left recording or
+/// began stopping.
 pub(super) fn card_callback(
     handle: rune::OverlayHandle<Capsule>,
 ) -> Arc<dyn Fn(Option<crate::meeting::research::Card>) + Send + Sync> {
     Arc::new(move |card| {
         handle.update(move |capsule, tx| {
-            if matches!(capsule.state, super::State::Recording { .. }) {
-                capsule.research.card = card;
+            if capsule.apply_research_card(card) {
                 capsule.stir(tx);
             }
         });
@@ -328,7 +362,7 @@ mod tests {
             body.accessible_name
                 .as_deref()
                 .is_some_and(|name| name.contains("pricing")
-                    && name.contains("Checking the meeting and connected tools")),
+                    && name.contains("Checking the meeting and workspace")),
             "{:?}",
             body.accessible_name
         );
@@ -379,7 +413,7 @@ mod tests {
                 "{corner:?}: card {rect:?} outside {size:?}"
             );
             assert!(
-                rect[3] <= CARD_MAX_HEIGHT + 1.0,
+                rect[3] <= RESEARCH_CARD_MAX_HEIGHT + 1.0,
                 "{corner:?}: card {rect:?} exceeds bound"
             );
             let elements = rt.elements();
@@ -388,7 +422,7 @@ mod tests {
                 .find(|element| element.key.as_deref() == Some("research-answer-scroll"))
                 .unwrap();
             assert!(
-                scroll.rect[3] <= ANSWER_MAX_HEIGHT + 1.0,
+                scroll.rect[3] <= RESEARCH_ANSWER_MAX_HEIGHT + 1.0,
                 "{corner:?}: answer viewport {:?}",
                 scroll.rect
             );
@@ -456,12 +490,135 @@ mod tests {
     }
 
     #[test]
+    fn card_header_falls_back_to_researching_only_while_working() {
+        let _lab = TestLab::enable();
+        let size = recording_switches::fixed_window_with_research(0.0, false, true);
+        let (mut rt, _, _) = runtime(live_recording(), false, true, size);
+        let header = |rt: &Runtime<Capsule>| {
+            rt.elements()
+                .into_iter()
+                .find(|element| element.key.as_deref() == Some("research-question"))
+                .and_then(|element| element.text)
+        };
+        rt.update(|capsule, _| {
+            capsule.research.card = Some(crate::meeting::research::Card {
+                question: None,
+                status: crate::meeting::research::CardStatus::Working,
+            });
+        });
+        frame_n(&mut rt, 8);
+        assert_eq!(header(&rt).as_deref(), Some("Researching…"));
+
+        rt.update(|capsule, _| {
+            capsule.research.card = Some(crate::meeting::research::Card {
+                question: None,
+                status: crate::meeting::research::CardStatus::Complete {
+                    answer: "The answer.".into(),
+                },
+            });
+        });
+        frame_n(&mut rt, 4);
+        assert_eq!(header(&rt).as_deref(), Some("Research"));
+
+        rt.update(|capsule, _| {
+            capsule.research.card = Some(crate::meeting::research::Card {
+                question: None,
+                status: crate::meeting::research::CardStatus::Failed(
+                    crate::meeting::research::Failure::NotRunning,
+                ),
+            });
+        });
+        frame_n(&mut rt, 4);
+        assert_eq!(header(&rt).as_deref(), Some("Research"));
+
+        rt.update(|capsule, _| {
+            capsule.research.card = Some(crate::meeting::research::Card {
+                question: Some("What is the plan?".into()),
+                status: crate::meeting::research::CardStatus::Complete {
+                    answer: "The answer.".into(),
+                },
+            });
+        });
+        frame_n(&mut rt, 4);
+        assert_eq!(header(&rt).as_deref(), Some("What is the plan?"));
+    }
+
+    #[test]
+    fn old_card_callbacks_are_ignored_after_stopping_or_leaving_recording() {
+        let _lab = TestLab::enable();
+        let size = recording_switches::fixed_window_with_research(0.0, false, true);
+        let (mut rt, _, _) = runtime(live_recording(), false, true, size);
+        rt.update(|capsule, _| {
+            capsule.research.card = Some(crate::meeting::research::Card {
+                question: Some("Old".into()),
+                status: crate::meeting::research::CardStatus::Working,
+            });
+        });
+        frame_n(&mut rt, 2);
+        assert!(rt.find("research-card").is_some());
+        rt.update(|capsule, tx| {
+            assert!(capsule.apply_research_card(Some(crate::meeting::research::Card {
+                question: Some("Live".into()),
+                status: crate::meeting::research::CardStatus::Working,
+            })));
+            capsule.mark_stopping();
+            assert!(capsule.research.card.is_none(), "stopping clears immediately");
+            assert!(!capsule.apply_research_card(Some(crate::meeting::research::Card {
+                question: Some("Late".into()),
+                status: crate::meeting::research::CardStatus::Complete {
+                    answer: "Stale answer".into(),
+                },
+            })));
+            assert!(capsule.research.card.is_none());
+            capsule.capture_stopped();
+            assert!(!capsule.apply_research_card(Some(crate::meeting::research::Card {
+                question: Some("Later".into()),
+                status: crate::meeting::research::CardStatus::Working,
+            })));
+            assert!(capsule.research.card.is_none());
+            capsule.stir(tx);
+        });
+        frame_n(&mut rt, 8);
+        assert!(rt.find("research-card").is_none());
+    }
+
+    #[test]
+    fn research_card_inherits_capsule_capture_exclusion_and_overlays_opt_in() {
+        #[cfg(hex_capture)]
+        {
+            let previous = crate::capture_host::own_windows_recorded();
+            crate::capture_host::record_own_windows(false);
+            assert!(super::super::capsule_exclude_from_capture());
+            crate::capture_host::record_own_windows(true);
+            assert!(!super::super::capsule_exclude_from_capture());
+            crate::capture_host::record_own_windows(previous);
+        }
+        #[cfg(not(hex_capture))]
+        assert!(super::super::capsule_exclude_from_capture());
+
+        let _lab = TestLab::enable();
+        let size = recording_switches::fixed_window_with_research(0.0, false, true);
+        let (mut rt, _, _) = runtime(live_recording(), false, true, size);
+        rt.update(|capsule, _| {
+            capsule.research.card = Some(crate::meeting::research::Card {
+                question: Some("Private?".into()),
+                status: crate::meeting::research::CardStatus::Working,
+            });
+        });
+        frame_n(&mut rt, 8);
+        assert!(
+            rt.find("research-card").is_some(),
+            "the card renders inside the recording capsule overlay"
+        );
+    }
+
+    #[test]
     fn stopping_the_recording_clears_the_card_and_the_window_has_room_for_it() {
         let _lab = TestLab::enable();
         let base = recording_switches::fixed_window_with_research(0.0, false, false);
         let with_research = recording_switches::fixed_window_with_research(0.0, false, true);
         assert!(
-            with_research.1 >= base.1 + WINDOW_EXTRA - 0.5,
+            with_research.1 >= base.1 + super::super::metrics::RESEARCH_WINDOW_EXTRA - 0.5,
             "{with_research:?} vs {base:?}"
         );
         let (mut rt, _, _) = runtime(live_recording(), false, true, with_research);

@@ -4,6 +4,7 @@ use std::time::Duration;
 use serde_json::Value;
 
 use super::*;
+use crate::desktop::opencode_service::Missing;
 use crate::desktop::opencode_service::tests::{fixture, serve};
 use crate::meeting::research::Agent;
 
@@ -20,6 +21,38 @@ impl Drop for LabGuard {
     fn drop(&mut self) {
         crate::meeting::research::set_test_lab(false);
     }
+}
+
+const EMPTY_MESSAGES: &str = r#"{"data":[],"cursor":{"previous":null,"next":null}}"#;
+
+fn baseline_routes(
+    session: &str,
+    outcome: Option<&str>,
+    updated: u64,
+    messages: &str,
+) -> Vec<(String, u16, String)> {
+    let info = match outcome {
+        Some(outcome) => format!(
+            r#"{{"data":{{"outcome":"{outcome}","time":{{"created":1,"updated":{updated}}}}}}}"#
+        ),
+        None => format!(r#"{{"data":{{"time":{{"created":1,"updated":{updated}}}}}}}"#),
+    };
+    vec![
+        (format!("GET /api/session/{session}"), 200, info),
+        (
+            format!("GET /api/session/{session}/message?order=desc&limit=8&type=assistant"),
+            200,
+            messages.to_owned(),
+        ),
+    ]
+}
+
+fn message(id: &str, created: u64, finish: &str, text: &str) -> String {
+    format!(
+        r#"{{"id":"{id}","type":"assistant","time":{{"created":{created},"completed":{}},"finish":"{finish}","content":[{{"type":"text","text":{}}}]}}"#,
+        created + 1,
+        serde_json::to_string(text).unwrap()
+    )
 }
 
 #[test]
@@ -51,7 +84,11 @@ fn create_session_uses_the_latest_workspace_plan_agent_and_read_only_rules() {
     ]);
     let agent = OpenCodeAgent::new().with_service(fixture(&url));
     let id = agent
-        .create_session("Hex research · Design sync", None, &AtomicBool::new(false))
+        .create_session(
+            "Hex research · Design sync",
+            Deadline::after(Duration::from_secs(30)),
+            &AtomicBool::new(false),
+        )
         .unwrap();
     assert_eq!(id, "ses_research");
     let received = server.join().unwrap();
@@ -69,7 +106,7 @@ fn create_session_uses_the_latest_workspace_plan_agent_and_read_only_rules() {
     assert!(
         rules
             .iter()
-            .any(|rule| { rule["action"] == "grep" && rule["effect"] == "allow" })
+            .any(|rule| rule["action"] == "grep" && rule["effect"] == "allow")
     );
     let allowed: Vec<&str> = rules
         .iter()
@@ -92,64 +129,115 @@ fn create_session_uses_the_latest_workspace_plan_agent_and_read_only_rules() {
 }
 
 #[test]
-fn configured_workspace_skips_session_lookup_and_create_carries_it() {
+fn workspace_lookup_and_location_failures_surface_workspace_unavailable() {
     let _lab = LabGuard::enable();
-    let workspace = std::env::temp_dir().join(format!(
-        "hex-research-workspace-{}-{:?}",
-        std::process::id(),
-        std::thread::current().id()
-    ));
-    std::fs::create_dir_all(&workspace).unwrap();
-    let (url, server) = serve(vec![(
-        "POST /api/session".into(),
-        200,
-        r#"{"data":{"id":"ses_workspace"}}"#.into(),
-    )]);
-    let agent = OpenCodeAgent::new()
-        .with_workspace(Some(workspace.clone()))
-        .with_service(fixture(&url));
-    let id = agent
-        .create_session("Hex research · Pinned", None, &AtomicBool::new(false))
-        .unwrap();
-    assert_eq!(id, "ses_workspace");
-    let received = server.join().unwrap();
-    let body: Value = serde_json::from_slice(&received[0].1).unwrap();
+    let deadline = Deadline::after(Duration::from_secs(30));
+    let cancel = AtomicBool::new(false);
+
+    // Empty session list is the one case that omits location.
+    let (url, server) = serve(vec![
+        (
+            "GET /api/session?order=desc&limit=50".into(),
+            200,
+            r#"{"data":[],"cursor":{"previous":null,"next":null}}"#.into(),
+        ),
+        (
+            "POST /api/session".into(),
+            200,
+            r#"{"data":{"id":"ses_empty"}}"#.into(),
+        ),
+    ]);
+    let agent = OpenCodeAgent::new().with_service(fixture(&url));
     assert_eq!(
-        body["location"]["directory"].as_str().unwrap(),
-        workspace.to_string_lossy()
+        agent
+            .create_session("Hex research · Empty", deadline, &cancel)
+            .unwrap(),
+        "ses_empty"
     );
-    std::fs::remove_dir_all(workspace).unwrap();
+    let received = server.join().unwrap();
+    assert_eq!(received.len(), 2);
+    let body: Value = serde_json::from_slice(&received[1].1).unwrap();
+    assert!(body.get("location").is_none());
+
+    // Non-200 session lookup fails instead of creating an unscoped session.
+    let (url, server) = serve(vec![(
+        "GET /api/session?order=desc&limit=50".into(),
+        500,
+        "nope".into(),
+    )]);
+    let agent = OpenCodeAgent::new().with_service(fixture(&url));
+    assert_eq!(
+        agent.create_session("Hex research · Bad status", deadline, &cancel),
+        Err(Failure::WorkspaceUnavailable)
+    );
+    assert_eq!(server.join().unwrap().len(), 1);
+
+    // Unparseable session list fails too.
+    let (url, server) = serve(vec![(
+        "GET /api/session?order=desc&limit=50".into(),
+        200,
+        "not json".into(),
+    )]);
+    let agent = OpenCodeAgent::new().with_service(fixture(&url));
+    assert_eq!(
+        agent.create_session("Hex research · Bad parse", deadline, &cancel),
+        Err(Failure::WorkspaceUnavailable)
+    );
+    assert_eq!(server.join().unwrap().len(), 1);
+
+    // A transport failure on the workspace lookup maps to the same class.
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}/", listener.local_addr().unwrap());
+    let server = std::thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        let mut request = [0u8; 256];
+        let _ = std::io::Read::read(&mut stream, &mut request);
+    });
+    let agent = OpenCodeAgent::new().with_service(fixture(&url));
+    assert_eq!(
+        agent.create_session("Hex research · Gone", deadline, &cancel),
+        Err(Failure::WorkspaceUnavailable)
+    );
+    server.join().unwrap();
+
+    let (url, server) = serve(vec![
+        (
+            "GET /api/session?order=desc&limit=50".into(),
+            200,
+            r#"{"data":[],"cursor":{"previous":null,"next":null}}"#.into(),
+        ),
+        (
+            "POST /api/session".into(),
+            404,
+            r#"{"_tag":"LocationNotFoundError","message":"missing"}"#.into(),
+        ),
+    ]);
+    let agent = OpenCodeAgent::new().with_service(fixture(&url));
+    assert_eq!(
+        agent.create_session("Hex research · Location", deadline, &cancel),
+        Err(Failure::WorkspaceUnavailable)
+    );
+    assert_eq!(server.join().unwrap().len(), 2);
 }
 
 #[test]
 fn ask_sends_prompt_waits_and_reads_the_final_assistant_text() {
     let _lab = LabGuard::enable();
-    let messages = serde_json::json!({
-        "data": [
-            {
-                "type": "assistant",
-                "time": {"created": 2, "completed": 3},
-                "finish": "stop",
-                "content": [
-                    {"type": "reasoning", "text": "private thoughts"},
-                    {"type": "text", "text": "Question: Where is the launch doc?\nIn Confluence."}
-                ]
-            },
-            {
-                "type": "assistant",
-                "time": {"created": 1, "completed": 2},
-                "finish": "tool-calls",
-                "content": [{"type": "tool", "id": "t"}]
-            }
-        ],
-        "cursor": {"previous": null, "next": null}
-    })
-    .to_string();
-    let (url, server) = serve(vec![
+    let final_messages = format!(
+        r#"{{"data":[{}],"cursor":{{"previous":null,"next":null}}}}"#,
+        message(
+            "msg_new",
+            20,
+            "stop",
+            "Question: Where is the launch doc?\nIn Confluence."
+        )
+    );
+    let mut routes = baseline_routes("ses_test", None, 0, EMPTY_MESSAGES);
+    routes.extend([
         (
             "POST /api/session/ses_test/prompt".into(),
             200,
-            r#"{"data":{"id":"msg_1"}}"#.into(),
+            r#"{"data":{"id":"msg_prompt"}}"#.into(),
         ),
         (
             "POST /api/experimental/session/ses_test/wait".into(),
@@ -159,34 +247,44 @@ fn ask_sends_prompt_waits_and_reads_the_final_assistant_text() {
         (
             "GET /api/session/ses_test/message?order=desc&limit=8&type=assistant".into(),
             200,
-            messages,
+            final_messages,
         ),
     ]);
+    let (url, server) = serve(routes);
     let agent = OpenCodeAgent::new().with_service(fixture(&url));
     let answer = agent
         .ask(
             "ses_test",
             "Research prompt",
-            Duration::from_secs(5),
+            Deadline::after(Duration::from_secs(30)),
             &AtomicBool::new(false),
         )
         .unwrap();
     assert_eq!(answer, "Question: Where is the launch doc?\nIn Confluence.");
     let received = server.join().unwrap();
-    assert_eq!(received.len(), 3);
-    let prompt: Value = serde_json::from_slice(&received[0].1).unwrap();
+    assert_eq!(received.len(), 5);
+    let prompt: Value = serde_json::from_slice(&received[2].1).unwrap();
     assert_eq!(prompt["text"], "Research prompt");
 }
 
 #[test]
-fn ask_falls_back_to_polling_when_wait_is_missing_and_maps_errors() {
+fn polling_fallback_ignores_a_stale_outcome_and_reads_the_new_answer() {
     let _lab = LabGuard::enable();
-    let final_message = r#"{"data":[{"type":"assistant","time":{"created":1,"completed":2},"finish":"stop","content":[{"type":"text","text":"Final text"}]}],"cursor":{"previous":null,"next":null}}"#.to_owned();
-    let (url, server) = serve(vec![
+    let old_messages = format!(
+        r#"{{"data":[{}],"cursor":{{"previous":null,"next":null}}}}"#,
+        message("msg_old", 10, "stop", "Old answer")
+    );
+    let final_messages = format!(
+        r#"{{"data":[{},{}],"cursor":{{"previous":null,"next":null}}}}"#,
+        message("msg_new", 20, "stop", "New answer"),
+        message("msg_old", 10, "stop", "Old answer")
+    );
+    let mut routes = baseline_routes("ses_test", Some("succeeded"), 100, &old_messages);
+    routes.extend([
         (
             "POST /api/session/ses_test/prompt".into(),
             200,
-            r#"{"data":{"id":"msg_1"}}"#.into(),
+            r#"{"data":{"id":"msg_prompt"}}"#.into(),
         ),
         (
             "POST /api/experimental/session/ses_test/wait".into(),
@@ -196,50 +294,93 @@ fn ask_falls_back_to_polling_when_wait_is_missing_and_maps_errors() {
         (
             "GET /api/session/ses_test".into(),
             200,
-            r#"{"data":{"outcome":"succeeded"}}"#.into(),
+            r#"{"data":{"outcome":"succeeded","time":{"created":1,"updated":100}}}"#.into(),
+        ),
+        (
+            "GET /api/session/ses_test".into(),
+            200,
+            r#"{"data":{"outcome":"succeeded","time":{"created":1,"updated":200}}}"#.into(),
         ),
         (
             "GET /api/session/ses_test/message?order=desc&limit=8&type=assistant".into(),
             200,
-            final_message,
+            final_messages,
         ),
     ]);
+    let (url, server) = serve(routes);
     let agent = OpenCodeAgent::new().with_service(fixture(&url));
     assert_eq!(
         agent
             .ask(
                 "ses_test",
                 "prompt",
-                Duration::from_secs(5),
+                Deadline::after(Duration::from_secs(30)),
                 &AtomicBool::new(false)
             )
             .unwrap(),
-        "Final text"
+        "New answer"
     );
-    server.join().unwrap();
+    assert_eq!(server.join().unwrap().len(), 7);
+}
 
-    let (url, server) = serve(vec![(
-        "POST /api/session/ses_missing/prompt".into(),
-        404,
-        r#"{"_tag":"SessionNotFoundError","message":"missing"}"#.into(),
-    )]);
-    let agent = OpenCodeAgent::new().with_service(fixture(&url));
-    assert_eq!(
-        agent.ask(
-            "ses_missing",
-            "prompt",
-            Duration::from_secs(5),
-            &AtomicBool::new(false)
-        ),
-        Err(Failure::SessionLost)
+#[test]
+fn ask_maps_empty_answer_reused_history_model_failure_timeout_and_session_loss() {
+    let _lab = LabGuard::enable();
+    let cancel = AtomicBool::new(false);
+    let deadline = Deadline::after(Duration::from_secs(30));
+
+    // A reused session whose new run yields no assistant text must not return
+    // the previous answer or error.
+    for old_finish in ["stop", "error"] {
+        let old_messages = if old_finish == "error" {
+            r#"{"data":[{"id":"msg_old","type":"assistant","time":{"created":10},"finish":"error","error":{"message":"old"},"content":[{"type":"text","text":"Old answer"}]}],"cursor":{"previous":null,"next":null}}"#.to_owned()
+        } else {
+            format!(
+                r#"{{"data":[{}],"cursor":{{"previous":null,"next":null}}}}"#,
+                message("msg_old", 10, "stop", "Old answer")
+            )
+        };
+        let mut routes = baseline_routes("ses_test", Some("succeeded"), 100, &old_messages);
+        routes.extend([
+            (
+                "POST /api/session/ses_test/prompt".into(),
+                200,
+                r#"{"data":{"id":"msg_prompt"}}"#.into(),
+            ),
+            (
+                "POST /api/experimental/session/ses_test/wait".into(),
+                204,
+                String::new(),
+            ),
+            (
+                "GET /api/session/ses_test/message?order=desc&limit=8&type=assistant".into(),
+                200,
+                old_messages,
+            ),
+        ]);
+        let (url, server) = serve(routes);
+        let agent = OpenCodeAgent::new().with_service(fixture(&url));
+        assert_eq!(
+            agent.ask("ses_test", "prompt", deadline, &cancel),
+            Err(Failure::EmptyAnswer),
+            "old {old_finish} history must be filtered"
+        );
+        assert_eq!(server.join().unwrap().len(), 5);
+    }
+
+    // New text after an old error message is the answer; the old error is ignored.
+    let old_error = r#"{"data":[{"id":"msg_old","type":"assistant","time":{"created":10},"finish":"error","error":{"message":"old"},"content":[]}],"cursor":{"previous":null,"next":null}}"#.to_owned();
+    let new_after_old = format!(
+        r#"{{"data":[{},{}],"cursor":{{"previous":null,"next":null}}}}"#,
+        message("msg_new", 20, "stop", "Fresh answer"),
+        r#"{"id":"msg_old","type":"assistant","time":{"created":10},"finish":"error","error":{"message":"old"},"content":[]}"#
     );
-    server.join().unwrap();
-
-    let (url, server) = serve(vec![
+    let mut routes = baseline_routes("ses_test", Some("succeeded"), 100, &old_error);
+    routes.extend([
         (
             "POST /api/session/ses_test/prompt".into(),
             200,
-            r#"{"data":{"id":"msg_1"}}"#.into(),
+            r#"{"data":{"id":"msg_prompt"}}"#.into(),
         ),
         (
             "POST /api/experimental/session/ses_test/wait".into(),
@@ -249,20 +390,106 @@ fn ask_falls_back_to_polling_when_wait_is_missing_and_maps_errors() {
         (
             "GET /api/session/ses_test/message?order=desc&limit=8&type=assistant".into(),
             200,
-            r#"{"data":[],"cursor":{"previous":null,"next":null}}"#.into(),
+            new_after_old,
         ),
     ]);
+    let (url, server) = serve(routes);
+    let agent = OpenCodeAgent::new().with_service(fixture(&url));
+    assert_eq!(
+        agent.ask("ses_test", "prompt", deadline, &cancel),
+        Ok("Fresh answer".to_owned())
+    );
+    server.join().unwrap();
+
+    // A model error message from the new run maps to ModelFailed.
+    let model_error = r#"{"data":[{"id":"msg_error","type":"assistant","time":{"created":20},"finish":"error","error":{"message":"model"},"content":[]}],"cursor":{"previous":null,"next":null}}"#.to_owned();
+    let mut routes = baseline_routes("ses_test", None, 0, EMPTY_MESSAGES);
+    routes.extend([
+        (
+            "POST /api/session/ses_test/prompt".into(),
+            200,
+            r#"{"data":{"id":"msg_prompt"}}"#.into(),
+        ),
+        (
+            "POST /api/experimental/session/ses_test/wait".into(),
+            204,
+            String::new(),
+        ),
+        (
+            "GET /api/session/ses_test/message?order=desc&limit=8&type=assistant".into(),
+            200,
+            model_error,
+        ),
+    ]);
+    let (url, server) = serve(routes);
+    let agent = OpenCodeAgent::new().with_service(fixture(&url));
+    assert_eq!(
+        agent.ask("ses_test", "prompt", deadline, &cancel),
+        Err(Failure::ModelFailed)
+    );
+    server.join().unwrap();
+
+    // Empty new answer on a fresh session maps to EmptyAnswer.
+    let mut routes = baseline_routes("ses_test", None, 0, EMPTY_MESSAGES);
+    routes.extend([
+        (
+            "POST /api/session/ses_test/prompt".into(),
+            200,
+            r#"{"data":{"id":"msg_prompt"}}"#.into(),
+        ),
+        (
+            "POST /api/experimental/session/ses_test/wait".into(),
+            204,
+            String::new(),
+        ),
+        (
+            "GET /api/session/ses_test/message?order=desc&limit=8&type=assistant".into(),
+            200,
+            EMPTY_MESSAGES.to_owned(),
+        ),
+    ]);
+    let (url, server) = serve(routes);
+    let agent = OpenCodeAgent::new().with_service(fixture(&url));
+    assert_eq!(
+        agent.ask("ses_test", "prompt", deadline, &cancel),
+        Err(Failure::EmptyAnswer)
+    );
+    server.join().unwrap();
+
+    // Session loss while prompting maps to SessionLost.
+    let mut routes = baseline_routes("ses_test", None, 0, EMPTY_MESSAGES);
+    routes.push((
+        "POST /api/session/ses_test/prompt".into(),
+        404,
+        r#"{"_tag":"SessionNotFoundError","message":"missing"}"#.into(),
+    ));
+    let (url, server) = serve(routes);
+    let agent = OpenCodeAgent::new().with_service(fixture(&url));
+    assert_eq!(
+        agent.ask("ses_test", "prompt", deadline, &cancel),
+        Err(Failure::SessionLost)
+    );
+    server.join().unwrap();
+
+    // An expired overall deadline maps to TimedOut before any work.
+    let (url, server) = serve(vec![]);
     let agent = OpenCodeAgent::new().with_service(fixture(&url));
     assert_eq!(
         agent.ask(
             "ses_test",
             "prompt",
-            Duration::from_secs(5),
-            &AtomicBool::new(false)
+            Deadline::after(Duration::ZERO),
+            &cancel
         ),
-        Err(Failure::EmptyAnswer)
+        Err(Failure::TimedOut)
     );
     server.join().unwrap();
+}
+
+#[test]
+fn missing_service_kinds_map_to_not_running_and_outdated() {
+    assert_eq!(map_missing(Missing::NotRunning), Failure::NotRunning);
+    assert_eq!(map_missing(Missing::Outdated), Failure::Outdated);
 }
 
 #[test]

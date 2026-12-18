@@ -7,7 +7,9 @@
 use rune::{El, Tx};
 
 use super::super::controls::{PAUSE, Paint};
-use super::metrics::{CAPSULE_INSET, NOTICE_HEIGHT, RECORDING_WINDOW, ROW_GAP, ROW_HEIGHT};
+use super::metrics::{
+    CAPSULE_INSET, NOTICE_HEIGHT, RECORDING_WINDOW, RESEARCH_WINDOW_EXTRA, ROW_GAP, ROW_HEIGHT,
+};
 use super::{Capsule, ControllerCommand};
 use crate::desktop::i18n::tr;
 
@@ -57,7 +59,7 @@ pub(super) fn fixed_window_with_research(switches: f32, radar: bool, research: b
         0.
     };
     let research_extra = if research {
-        super::research::WINDOW_EXTRA
+        RESEARCH_WINDOW_EXTRA
     } else {
         0.
     };

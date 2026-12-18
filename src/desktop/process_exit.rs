@@ -67,6 +67,7 @@ pub(crate) fn quitting() -> bool {
 #[cfg(not(target_os = "macos"))]
 pub(crate) fn begin_quitting() {
     QUITTING.store(true, Ordering::Release);
+    crate::meeting::research::cancel_all();
 }
 
 #[cfg(test)]

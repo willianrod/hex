@@ -105,10 +105,17 @@ authenticated HTTP transport above, never starting or probing anything:
 - `POST /api/session/{id}/prompt` accepts `{"text": ...}` and returns once the
   prompt is queued. `POST /api/experimental/session/{id}/wait` waits until the
   run stops (the adapter falls back to polling `GET /api/session/{id}` when an
-  older service lacks that experimental route). `GET
+  older service lacks that experimental route). That session response is
+  `{"data": { ..., "time": { "created": ..., "updated": ..., ... }, "outcome": "succeeded" | "failed" | "interrupted" }}`;
+  `outcome` is absent while the session is running and `time.updated` moves
+  when a run finishes, so the fallback snapshots the previous outcome, update
+  time, and assistant message ids before prompting and ignores a reused
+  session's stale outcome and earlier messages. `GET
   /api/session/{id}/message?order=desc&limit=8&type=assistant` yields assistant
-  messages whose `content` text parts and `finish` state carry the answer;
-  reasoning and tool payloads are ignored.
+  messages (each with `id`, `time.created`, `content`, and `finish` / `error`
+  state) whose `content` text parts carry the answer; reasoning and tool
+  payloads are ignored, and only messages newer than the pre-prompt baseline
+  count.
 - `POST /api/session/{id}/interrupt?resume=false` cancels a running request.
   A 404 `SessionNotFoundError` clears the cached session so a later trigger
   creates a new one.

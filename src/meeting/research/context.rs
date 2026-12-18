@@ -4,7 +4,7 @@
 
 use std::path::Path;
 
-use super::{Card, Failure, MeetingMetadata};
+use super::{Card, Failure, MeetingMetadata, Trigger};
 use crate::dictation::voice_prompt::{trim_joining_end, words};
 use crate::meeting::TranscriptEntry;
 
@@ -23,35 +23,84 @@ pub const MAX_CONTEXT_CHARS: usize = 12_000;
 /// Maximum characters kept from a single transcript line.
 const MAX_ENTRY_CHARS: usize = 600;
 
+/// Every word-aligned occurrence of `phrase` in `text`, each with the
+/// explicit trailing question when words follow it in the same line.
+pub(super) fn triggers_in_text(text: &str, phrase: &str) -> Vec<Trigger> {
+    let phrase_words: Vec<String> = words(phrase).into_iter().map(|word| word.key).collect();
+    if phrase_words.is_empty() {
+        return Vec::new();
+    }
+    let text_words = words(text);
+    if text_words.len() < phrase_words.len() {
+        return Vec::new();
+    }
+    let mut triggers = Vec::new();
+    let mut search_from = 0;
+    while search_from + phrase_words.len() <= text_words.len() {
+        let Some(found) = (search_from..=text_words.len() - phrase_words.len()).find(|&start| {
+            phrase_words
+                .iter()
+                .zip(&text_words[start..start + phrase_words.len()])
+                .all(|(phrase, word)| *phrase == word.key)
+        }) else {
+            break;
+        };
+        let last = &text_words[found + phrase_words.len() - 1];
+        let after = text[last.end..].trim_start();
+        let after = after
+            .trim_start_matches([':', ',', ';', '–', '—', '-'])
+            .trim_start();
+        let question = if words(after).is_empty() {
+            None
+        } else {
+            let question = trim_joining_end(after).trim();
+            (!question.is_empty()).then(|| question.to_owned())
+        };
+        triggers.push(Trigger { question });
+        search_from = found + phrase_words.len();
+    }
+    triggers
+}
+
 /// Splits a microphone transcript line at `phrase`, returning the explicit
 /// trailing question when the phrase is followed by words in the same line.
 /// Matching is word-aligned and ignores case, punctuation, and joining
 /// apostrophes/hyphens.
-pub fn trigger_in_text(text: &str, phrase: &str) -> Option<Option<String>> {
-    let phrase_words: Vec<String> = words(phrase).into_iter().map(|word| word.key).collect();
-    if phrase_words.is_empty() {
+pub fn trigger_in_text(text: &str, phrase: &str) -> Option<Trigger> {
+    triggers_in_text(text, phrase).into_iter().next()
+}
+
+/// Parses a `Question:` header line, tolerating markdown headings, quotes,
+/// emphasis (`**Question:**`, `**Question**:`), and case differences.
+fn question_header(line: &str) -> Option<Option<String>> {
+    let trimmed = line
+        .trim()
+        .trim_start_matches(|character: char| {
+            matches!(character, '#' | '>' | '-' | '+' | '*' | '_') || character.is_whitespace()
+        });
+    if !trimmed
+        .get(.."question".len())
+        .is_some_and(|head| head.eq_ignore_ascii_case("question"))
+    {
         return None;
     }
-    let text_words = words(text);
-    if text_words.len() < phrase_words.len() {
-        return None;
+    let mut rest = trimmed["question".len()..].trim_start();
+    rest = rest.trim_start_matches(['*', '_']).trim_start();
+    let mut rest = rest.strip_prefix(':')?.trim();
+    loop {
+        let next = rest
+            .trim_start_matches(['*', '_'])
+            .trim_start()
+            .trim_end_matches(['*', '_'])
+            .trim()
+            .trim_matches(['"', '“', '”', '\'', '`'])
+            .trim();
+        if next == rest {
+            break;
+        }
+        rest = next;
     }
-    let start = (0..=text_words.len() - phrase_words.len()).find(|&start| {
-        phrase_words
-            .iter()
-            .zip(&text_words[start..start + phrase_words.len()])
-            .all(|(phrase, word)| *phrase == word.key)
-    })?;
-    let last = &text_words[start + phrase_words.len() - 1];
-    let after = text[last.end..].trim_start();
-    let after = after
-        .trim_start_matches([':', ',', ';', '–', '—', '-'])
-        .trim_start();
-    if words(after).is_empty() {
-        return Some(None);
-    }
-    let question = trim_joining_end(after).trim();
-    Some((!question.is_empty()).then(|| question.to_owned()))
+    Some((!rest.is_empty()).then(|| rest.to_owned()))
 }
 
 /// Parses the agent's reply into the interpreted question and answer.
@@ -62,19 +111,12 @@ pub fn parse_reply(raw: &str) -> (Option<String>, String) {
     let mut answer_lines = Vec::new();
     let mut found_header = false;
     for line in raw.lines() {
-        if !found_header {
-            let trimmed = line.trim().trim_start_matches(['#', '*', ' ']).trim_start();
-            if let Some(rest) = trimmed
-                .strip_prefix("Question:")
-                .or_else(|| trimmed.strip_prefix("question:"))
-            {
-                found_header = true;
-                let rest = rest.trim().trim_matches(['"', '“', '”', '\'']).trim();
-                if !rest.is_empty() {
-                    question = Some(rest.to_owned());
-                }
-                continue;
-            }
+        if !found_header
+            && let Some(parsed) = question_header(line)
+        {
+            found_header = true;
+            question = parsed;
+            continue;
         }
         answer_lines.push(line);
     }
@@ -197,11 +239,9 @@ pub fn build_prompt(
     prompt.push_str(&format!(
         "\nInstructions:\n\
          - Answer in the same language as the meeting transcript{}.\n\
-         - Research only with read-only tools. Never send messages, post comments, create issues, edit files, or take any other write action.\n\
-         - Use your connected tools and workspace, and Hex's local meeting search tools (hex meetings search or hex mcp), when useful.\n\
+         - Use only read-only local workspace tools and read-only web tools. Never send messages, post comments, create issues, edit files, or take any other write action.\n\
          - Keep the answer concise and grounded in what you found.\n\
-         - Start your reply with one line `Question: <the question you are answering>`, then give the answer.\n\
-         - If you found sources, end with a `Sources:` list naming the service, title, and link when available.\n\n",
+         - Start your reply with one line `Question: <the question you are answering>`, then give the answer.\n\n",
         metadata
             .transcript_language
             .as_deref()
@@ -240,10 +280,23 @@ pub fn apply_reply(
 /// Loads the meeting's metadata from its manifest, falling back to the title
 /// the recording capsule knows while the manifest is being written.
 pub fn load_metadata(meeting_id: &str, fallback_title: &str) -> MeetingMetadata {
-    super::manifest_metadata(meeting_id).unwrap_or_else(|| MeetingMetadata {
+    manifest_metadata(meeting_id).unwrap_or_else(|| MeetingMetadata {
         title: fallback_title.to_owned(),
         ..Default::default()
     })
+}
+
+/// Reads the meeting manifest metadata for a recording when it exists.
+pub fn meeting_metadata(meeting_id: &str, fallback_title: &str) -> MeetingMetadata {
+    load_metadata(meeting_id, fallback_title)
+}
+
+fn manifest_metadata(meeting_id: &str) -> Option<MeetingMetadata> {
+    if meeting_id.is_empty() || meeting_id.contains('/') || meeting_id.contains('\\') {
+        return None;
+    }
+    let root = crate::meeting::root().ok()?;
+    metadata_from_manifest_file(&root.join(meeting_id).join("manifest.json"))
 }
 
 /// Reads a meeting manifest's metadata when available.

@@ -92,6 +92,11 @@ pub(super) const RECORDING_WINDOW: (f32, f32) = (
         + super::radar::WINDOW_EXTRA
         + 2.0 * CAPSULE_INSET,
 );
+/// The longest a research answer scrolls inside its card.
+pub(super) const RESEARCH_ANSWER_MAX_HEIGHT: f32 = 168.0;
+/// Room reserved in the recording window for the research card and its gap.
+pub(super) const RESEARCH_CARD_MAX_HEIGHT: f32 = 280.0;
+pub(super) const RESEARCH_WINDOW_EXTRA: f32 = RESEARCH_CARD_MAX_HEIGHT + 8.0;
 /// The finished meeting's title and summary grow the panel on this.
 pub(super) const RECORDING_OPEN: Spring = Spring::new(0.42, 0.0);
 /// A start this quick never says "Starting…": the offer contracts straight

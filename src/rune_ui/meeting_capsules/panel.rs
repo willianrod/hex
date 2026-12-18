@@ -1302,7 +1302,7 @@ pub(super) fn recording_window_size(open: Option<f32>, shown: Option<&Recording>
         if crate::labs::meeting_research() {
             size = (
                 size.0.max(PANEL_WIDTH + 2.0 * CAPSULE_INSET),
-                size.1 + super::research::WINDOW_EXTRA,
+                size.1 + RESEARCH_WINDOW_EXTRA,
             );
         }
         size
