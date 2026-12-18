@@ -71,6 +71,16 @@ fn create_session_uses_the_latest_workspace_plan_agent_and_read_only_rules() {
             .iter()
             .any(|rule| { rule["action"] == "grep" && rule["effect"] == "allow" })
     );
+    let allowed: Vec<&str> = rules
+        .iter()
+        .filter(|rule| rule["effect"] == "allow")
+        .filter_map(|rule| rule["action"].as_str())
+        .collect();
+    assert_eq!(
+        allowed,
+        ["read", "glob", "grep", "webfetch", "websearch"],
+        "first-pass research allows local read/search and web reads only; no MCP tools or resources"
+    );
     assert!(rules.iter().all(|rule| {
         rule["effect"] != "allow"
             || !matches!(

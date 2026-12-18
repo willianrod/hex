@@ -6,7 +6,7 @@ During a recorded meeting, questions come up whose answers live in past Hex meet
 
 ## Solution
 
-Add an opt-in Labs feature, **Meeting research** (Meetings group, Dev audience, macOS first, off by default). While a meeting records, a **research trigger** — a configurable global shortcut or a configurable spoken phrase (default "let me take a look") heard on the local microphone track — sends bounded live context and the question to a dedicated **research session** in the already-running OpenCode service. That agent uses its connected MCP tools, its workspace, and Hex's existing meeting search tools to research an answer.
+Add an opt-in Labs feature, **Meeting research** (Meetings group, Dev audience, macOS first, off by default). While a meeting records, a **research trigger** — a configurable global shortcut or a configurable spoken phrase (default "let me take a look") heard on the local microphone track — sends bounded live context and the question to a dedicated **research session** in the already-running OpenCode service. That agent uses its workspace's read-only local file search and read-only web tools to research an answer; all MCP tools and resources stay denied in the first pass.
 
 One **research card** attached to the recording capsule shows the interpreted question, friendly live progress lines, the streaming answer, and **research sources**. A new trigger cancels the in-flight request and replaces the card. The card offers Copy, Save, and Close; it stays until closed, replaced, or the meeting stops. Unsaved answers are ephemeral and never stored. Save is the explicit opt-in that records the question, answer, sources, time, and answering model/session with the meeting, where it appears in the Meetings detail and in Markdown exports and `hex meetings show --md` under `## Research`, following the meeting's retention and Trash. The overlay stays excluded from screen sharing and capture like the other meeting capsules, and research runs are read-only.
 
@@ -27,11 +27,11 @@ One **research card** attached to the recording capsule shows the interpreted qu
 13. As a Hex user, I want that research session to remain visible in OpenCode's session list after the meeting so I can read the thread or continue chatting there later.
 14. As a Hex user, I want the **research workspace** to follow my most recently active OpenCode workspace when the session is created, with an optional Meeting settings override to pin a folder or repository.
 15. As a Hex user, I want an optional research model setting (`provider/model`), and when it is unset research uses OpenCode's own default model.
-16. As a Hex user, I want research to use whatever tools, MCP connections, and workspace the agent already has (Slack, Confluence, GitHub issues, docs, codebase) plus Hex's existing read-only meeting search tools for past meetings, without Hex adding its own service connectors or embedding index.
+16. As a Hex user, I want research to use the agent workspace's read-only local file search and read-only web tools, with all MCP tools and resources excluded on this first pass, so lookups cannot trigger writes or reach connected services through MCP.
 17. As a Hex user, I want research runs constrained to read-only so they never send messages, post comments, create issues, edit files, or perform other writes; if Hex cannot restrict the session's tools, the feature must not silently run with full tool permissions.
-18. As a Hex user, I want past-meeting questions to be answered with citations through the existing local meeting search (`hex meetings search` / `hex mcp`) available to the agent.
+18. As a Hex user, I want Hex to start with no MCP-based retrieval, no third-party service connectors, and no embedding index, so connected Slack/Confluence/GitHub search can be added later only once a safe read-only allowlist exists.
 19. As a Hex user, I want clear failures when OpenCode isn't running or is outdated, session creation fails, the workspace is unavailable, the model fails, the agent returns no answer, or the request stalls or times out; Hex never starts or probes an OpenCode binary.
-20. As a Hex user, I want friendly live status lines from the agent (for example, checking past meetings, searching Slack, reading the repo) and answer text streaming in as it arrives, without a raw tool-call or log dump.
+20. As a Hex user, I want friendly live status lines from the agent (for example, reading the workspace or searching the web) and answer text streaming in as it arrives, without a raw tool-call or log dump.
 21. As a Hex user, I want a compact **research source** list showing service, title, and link where available, with links opening in my browser and no empty sources section when there are none.
 22. As a Hex user, I want answers written in the same language as the meeting transcript.
 23. As a Hex user, I want only one active research card: a new trigger cancels any in-flight request and replaces the card, discarding the previous unsaved answer.
@@ -104,7 +104,7 @@ One **research card** attached to the recording capsule shows the interpreted qu
 
 ### Cross-cutting
 
-- No Hex-owned Slack/Confluence/GitHub connectors and no text embedding model or semantic index in this version; retrieve past meetings through existing local search tools (`hex meetings search` / `hex mcp`) and external docs/code through the agent's connected tools/workspace.
+- No Hex-owned Slack/Confluence/GitHub connectors, no text embedding model or semantic index, and no MCP tools or resources in this first pass; research reads the agent workspace's local docs/code and read-only web results. The per-session ruleset stays default-deny and allows only local workspace read/search and web reads.
 - Preserve existing privacy rules: never log transcript excerpts, questions, answers, or full URLs; no network calls from Hex other than to the loopback OpenCode service; read-only enforcement and default screen-share hiding are deliberate boundaries.
 - Keep files within the repo's code-shape limits; keep existing notes, chapters, Radar, shortcut, and meeting export behavior intact.
 
@@ -120,7 +120,7 @@ Good tests here exercise observable behavior at the agreed seams, not private im
 
 ## Out of Scope
 
-- Hex-owned Slack, Confluence, GitHub, or other service connectors, and any Hex text embedding/semantic search model or index (past meetings use existing local search; external services use the agent's connected tools).
+- All MCP access in research sessions on this first pass: third-party MCP tools/resources (Slack, Confluence, GitHub, etc.) and Hex's own MCP tools are denied by the default-deny ruleset until a safe read-only allowlist path exists; also out are Hex-owned service connectors and any text embedding/semantic search model or index.
 - Starting, installing, probing, or managing OpenCode or its MCP configuration.
 - Research outside an active meeting recording, proactive/automatic research without a trigger, multiple simultaneous cards or a queued request list, free-text follow-up input, card history, or an "open in OpenCode" action.
 - Automatic saving, unsaving/deleting/editing saved research, attaching saved research to notes or summaries, or a separate research file in the documents folder.

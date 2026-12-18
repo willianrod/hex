@@ -97,10 +97,11 @@ authenticated HTTP transport above, never starting or probing anything:
   `agent: "plan"`, an optional `location.directory` (the most recently active
   OpenCode workspace when no override is pinned), and a per-session
   `permissions` ruleset applied over the agent's rules. The ruleset denies
-  every action first and allows only read-only tools (`read`, `glob`, `grep`,
-  `webfetch`, `websearch`, read-only MCP resources, and Hex's read-only MCP
-  tools), so edits, shell, subagents, skills, and write-capable MCP tools stay
-  unavailable. Session ids from this route start with `ses_`.
+  every action first and allows only read-only local workspace tools (`read`,
+  `glob`, `grep`) and read-only web tools (`webfetch`, `websearch`), so edits,
+  shell, subagents, skills, and all MCP tools and resources stay unavailable
+  in this first pass (the session API cannot classify read-only versus
+  write-capable MCP tools). Session ids from this route start with `ses_`.
 - `POST /api/session/{id}/prompt` accepts `{"text": ...}` and returns once the
   prompt is queued. `POST /api/experimental/session/{id}/wait` waits until the
   run stops (the adapter falls back to polling `GET /api/session/{id}` when an

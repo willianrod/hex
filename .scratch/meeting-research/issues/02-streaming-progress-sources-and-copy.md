@@ -6,7 +6,7 @@
 
 **Status:** ready-for-agent
 
-- [ ] While research runs, the card shows short friendly progress lines derived from agent activity (such as checking past meetings, searching a connected service, reading the workspace) without raw tool-call or log dumps.
+- [ ] While research runs, the card shows short friendly progress lines derived from agent activity (such as reading the workspace or searching the web) without raw tool-call or log dumps.
 - [ ] Answer text streams or appends into the card as the session produces it and settles into a final state when complete.
 - [ ] A trailing sources list in the agent's response is parsed into structured **research sources** (service, title, optional link); the card shows a compact list with links opening in the default browser through the existing open path; missing/empty sources omit the section, and unparsed source text remains readable.
 - [ ] Copy copies the interpreted question, final answer, and sources as readable text with copied feedback; it works once the answer completes and Hex itself never fetches or executes source links.

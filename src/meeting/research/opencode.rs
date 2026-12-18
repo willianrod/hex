@@ -10,10 +10,10 @@
 //! `POST /api/session/{id}/interrupt?resume=false` stops a run.
 //!
 //! Read-only enforcement is a default-deny session ruleset: every action is
-//! denied first, then only read-only local search, web reads, and read-only
-//! MCP resource access are allowed. Mutating tools (edits, shell, subagents,
-//! writes, sends, comments, issue creation) stay denied and need no promise
-//! from the prompt.
+//! denied first, then only read-only local workspace search and web reads are
+//! allowed. Mutating tools (edits, shell, subagents, writes, sends, comments,
+//! issue creation) stay denied and need no promise from the prompt, and all
+//! MCP tools/resources stay denied in the first pass.
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -68,26 +68,6 @@ const READ_ONLY_PERMISSIONS: &[PermissionRule] = &[
     },
     PermissionRule {
         action: "websearch",
-        resource: "*",
-        effect: "allow",
-    },
-    PermissionRule {
-        action: "opencode_list_mcp_resources",
-        resource: "*",
-        effect: "allow",
-    },
-    PermissionRule {
-        action: "opencode_read_mcp_resource",
-        resource: "*",
-        effect: "allow",
-    },
-    PermissionRule {
-        action: "hex_*",
-        resource: "*",
-        effect: "allow",
-    },
-    PermissionRule {
-        action: "hex-*",
         resource: "*",
         effect: "allow",
     },

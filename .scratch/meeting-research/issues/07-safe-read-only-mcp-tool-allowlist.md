@@ -4,7 +4,9 @@
 
 **Blocked by:** 01 — Research lab and spoken-trigger answer card (tracer bullet)
 
-**Status:** ready-for-agent
+**Status:** wontfix
+
+_Deferred past the first pass (2026-12-18): the first pass keeps research strictly read-only with all MCP tools and resources out. Revisit only when a safe per-session read-only allowlist path is available._
 
 - [ ] Verify from primary OpenCode docs/source and a running service how per-session permissions can target individual MCP tools or tool patterns (names, server-qualified patterns, or metadata), and whether read-only versus write-capable MCP tools can be distinguished safely.
 - [ ] Keep the default-deny baseline: no broad MCP wildcard, no unclassified third-party MCP tool, and no write action (message send, comment, issue creation, file edit) can become reachable through the research session.
