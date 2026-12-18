@@ -63,6 +63,7 @@ impl Capsule {
     pub(super) fn capture_stopped(&mut self) {
         self.presentation.hold_hover = false;
         self.radar.clear();
+        self.research.stop();
         if let State::Recording {
             recording, hovered, ..
         } = &self.state
@@ -104,6 +105,7 @@ impl Capsule {
         self.waveform = Some(Box::new(waveform::Listening::new(Instant::now())));
         self.live = Live::default();
         self.radar.clear();
+        self.research.stop();
         self.throw.stop();
         // Nothing here mounts with an entrance of its own: the surface
         // carries the change.
@@ -115,6 +117,7 @@ impl Capsule {
         self.presentation.hold_hover = false;
         self.live = Live::default();
         self.radar.clear();
+        self.research.stop();
         let hover = if self.hovered() {
             ReadyHover::Hovered
         } else {

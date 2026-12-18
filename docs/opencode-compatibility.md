@@ -87,6 +87,36 @@ catalog request's directory header. Existing saved selections whose catalog and
 upstream IDs match need no migration. Previously broken alias selections can be
 fixed by reselecting the model; Hex does not guess an ID migration.
 
+## Session research contract
+
+Live meeting research (Labs › Meeting research, macOS developer builds) uses
+OpenCode's V2 session API through the same verified loopback registration and
+authenticated HTTP transport above, never starting or probing anything:
+
+- `POST /api/session` with `title: "Hex research · <meeting title>"`,
+  `agent: "plan"`, an optional `location.directory` (the most recently active
+  OpenCode workspace when no override is pinned), and a per-session
+  `permissions` ruleset applied over the agent's rules. The ruleset denies
+  every action first and allows only read-only tools (`read`, `glob`, `grep`,
+  `webfetch`, `websearch`, read-only MCP resources, and Hex's read-only MCP
+  tools), so edits, shell, subagents, skills, and write-capable MCP tools stay
+  unavailable. Session ids from this route start with `ses_`.
+- `POST /api/session/{id}/prompt` accepts `{"text": ...}` and returns once the
+  prompt is queued. `POST /api/experimental/session/{id}/wait` waits until the
+  run stops (the adapter falls back to polling `GET /api/session/{id}` when an
+  older service lacks that experimental route). `GET
+  /api/session/{id}/message?order=desc&limit=8&type=assistant` yields assistant
+  messages whose `content` text parts and `finish` state carry the answer;
+  reasoning and tool payloads are ignored.
+- `POST /api/session/{id}/interrupt?resume=false` cancels a running request.
+  A 404 `SessionNotFoundError` clears the cached session so a later trigger
+  creates a new one.
+
+Verified against the published OpenAPI reference and a running OpenCode
+2.5.1 service (session creation with `agent`, `location`, and `permissions`
+retained and returned by `GET /api/session/{id}`; wait returned HTTP 204;
+assistant message reads and interrupt requests answered as documented).
+
 ## Updating The Baseline
 
 Pin an exact CLI version and source commit for isolated release-validation runs,

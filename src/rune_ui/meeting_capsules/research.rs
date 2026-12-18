@@ -1,0 +1,481 @@
+//! The research card attached to the recording capsule: the interpreted
+//! question, a working state or final answer, and Close. It shares the
+//! capsule's overlay window, corner, non-activating behavior, and capture
+//! exclusion.
+
+use rune::{Cursor, El, ScrollSpec, Tx, col, row, text};
+use rune_kit::{Button, ButtonVariant, ScrollBar};
+
+use super::super::controls::{CAPSULE, Paint, PushSize, status_dot};
+use super::super::glass;
+use super::Capsule;
+use super::metrics::{PANEL_PAD, PANEL_RADIUS, PANEL_WIDTH};
+use crate::desktop::i18n::tr;
+use crate::meeting::research::{CardStatus, Failure};
+use std::sync::Arc;
+
+const CARD_PAD: f32 = PANEL_PAD + 4.0;
+/// A long answer scrolls inside this height.
+const ANSWER_MAX_HEIGHT: f32 = 168.0;
+/// Room reserved in the recording window for the card and its gap.
+pub(super) const WINDOW_EXTRA: f32 = CARD_MAX_HEIGHT + 8.0;
+const CARD_MAX_HEIGHT: f32 = 280.0;
+
+#[cfg(test)]
+thread_local! {
+    static TEST_LAB: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+#[cfg(test)]
+pub(super) struct TestLab;
+
+#[cfg(test)]
+impl TestLab {
+    pub(super) fn enable() -> Self {
+        TEST_LAB.with(|lab| lab.set(true));
+        Self
+    }
+}
+
+#[cfg(test)]
+impl Drop for TestLab {
+    fn drop(&mut self) {
+        TEST_LAB.with(|lab| lab.set(false));
+    }
+}
+
+fn lab_enabled() -> bool {
+    #[cfg(test)]
+    if TEST_LAB.with(|lab| lab.get()) {
+        return true;
+    }
+    crate::labs::meeting_research()
+}
+
+#[derive(Default)]
+pub(super) struct State {
+    pub(super) card: Option<crate::meeting::research::Card>,
+    pub(super) controller: Option<crate::meeting::research::Controller>,
+}
+
+impl State {
+    /// Stops any research work and discards the card without a callback.
+    pub(super) fn stop(&mut self) {
+        self.card = None;
+        if let Some(controller) = self.controller.take() {
+            controller.stop();
+        }
+    }
+
+    /// Closes the card from its Close action, cancelling any in-flight
+    /// request and keeping the meeting's research session for later.
+    pub(super) fn dismiss(&mut self) {
+        self.card = None;
+        if let Some(controller) = &self.controller {
+            controller.dismiss();
+        }
+    }
+}
+
+impl Capsule {
+    pub(super) fn dismiss_research(&mut self, tx: &mut Tx) {
+        self.research.dismiss();
+        self.stir(tx);
+    }
+}
+
+fn failure_copy(failure: Failure) -> String {
+    match failure {
+        Failure::NotRunning => tr("OpenCode isn't running").to_owned(),
+        Failure::Outdated => tr("Update OpenCode 2 to use meeting research").to_owned(),
+        Failure::SessionFailed => tr("Couldn't start the research session").to_owned(),
+        Failure::WorkspaceUnavailable => tr("The research workspace isn't available").to_owned(),
+        Failure::ModelFailed => tr("The research model couldn't answer").to_owned(),
+        Failure::EmptyAnswer => tr("The research agent returned no answer").to_owned(),
+        Failure::TimedOut => tr("Research took too long and stopped").to_owned(),
+        Failure::SessionLost => tr("The research session disappeared").to_owned(),
+        Failure::Cancelled => tr("Research was cancelled").to_owned(),
+    }
+}
+
+fn close_button(p: Paint) -> El {
+    Button::new(tr("Close"))
+        .variant(ButtonVariant::Neutral)
+        .build_small_push(p.k)
+        .key("research-close")
+        .radius(CAPSULE.inner(CAPSULE.button_inset))
+        .cursor(Cursor::Pointer)
+        .no_window_drag()
+        .on_press(|c: &mut Capsule, tx: &mut Tx| c.dismiss_research(tx))
+}
+
+/// Renders the active research card, if the lab is on and a card is shown.
+pub(super) fn card(p: Paint, capsule: &Capsule) -> Option<El> {
+    if !lab_enabled() {
+        return None;
+    }
+    let shown = capsule.research.card.as_ref()?;
+    let question = shown
+        .question
+        .as_deref()
+        .map(str::trim)
+        .filter(|question| !question.is_empty())
+        .map(str::to_owned)
+        .unwrap_or_else(|| tr("Researching…").to_owned());
+    let (dot, body, body_label) = match &shown.status {
+        CardStatus::Working => {
+            let copy = tr("Checking the meeting and connected tools…").to_owned();
+            let el = text(copy.clone())
+                .key("research-working")
+                .font(p.k.ty.text_small)
+                .color(p.muted())
+                .wrap()
+                .a11y_hidden();
+            (p.accent(), el, copy)
+        }
+        CardStatus::Complete { answer } => {
+            let answer = answer.trim().to_owned();
+            let copy = answer.clone();
+            let el = col()
+                .key("research-answer-scroll")
+                .w_full()
+                .max_h(ANSWER_MAX_HEIGHT)
+                .shrink()
+                .min_h(0.0)
+                .scroll(ScrollSpec {
+                    stick_bottom: false,
+                })
+                .scroll_bar_styled(rune_kit::ScrollBarStyle::scroll_view(p.k))
+                .child(
+                    text(answer)
+                        .key("research-answer")
+                        .font(p.k.ty.text_small)
+                        .color(p.text())
+                        .wrap()
+                        .a11y_hidden(),
+                );
+            (p.success(), el, copy)
+        }
+        CardStatus::Failed(failure) => {
+            let copy = failure_copy(*failure);
+            let el = text(copy.clone())
+                .key("research-error")
+                .font(p.k.ty.text_small)
+                .color(p.danger())
+                .wrap()
+                .a11y_hidden();
+            (p.danger(), el, copy)
+        }
+    };
+    let label = format!("{question}. {body_label}");
+    let header = row()
+        .key("research-question-row")
+        .w_full()
+        .gap(8.0)
+        .center_y()
+        .child(status_dot(dot))
+        .child(
+            text(question)
+                .key("research-question")
+                .font(p.k.ty.ui_medium)
+                .color(p.text())
+                .max_lines(2)
+                .wrap()
+                .grow(1.0)
+                .min_w(0.0)
+                .a11y_hidden(),
+        );
+    let body = col()
+        .key("research-body")
+        .role("status")
+        .label(label)
+        .w_full()
+        .gap(6.0)
+        .child(header)
+        .child(body);
+    let actions = row()
+        .key("research-actions")
+        .w_full()
+        .justify_end()
+        .child(close_button(p));
+    let body = col()
+        .key("research-card")
+        .role("group")
+        .label(tr("Meeting research"))
+        .w(PANEL_WIDTH)
+        .padding(CARD_PAD)
+        .gap(6.0)
+        .radius(PANEL_RADIUS)
+        .clip_rounded(PANEL_RADIUS)
+        .hit()
+        .child(body)
+        .child(actions);
+    Some(glass::dress(body, glass::Lift::Card, |mut body| {
+        body = body.fill(p.k.c.bg_base).border(p.hair, p.k.c.border_base);
+        for shadow in &p.k.elevation.overlay {
+            body = body.box_shadow(*shadow);
+        }
+        body
+    }))
+}
+
+/// Wires the capsule's live controller and card callback for one recording.
+/// The controller runs every OpenCode request off the UI thread.
+pub(super) fn install(
+    handle: &rune::OverlayHandle<Capsule>,
+    controller: crate::meeting::research::Controller,
+) {
+    let current = controller.clone();
+    handle.update(move |capsule, _| {
+        capsule.research.controller = Some(current);
+    });
+}
+
+/// Builds the callback that updates the recording capsule's card from the
+/// research controller, ignoring updates once the capsule left recording.
+pub(super) fn card_callback(
+    handle: rune::OverlayHandle<Capsule>,
+) -> Arc<dyn Fn(Option<crate::meeting::research::Card>) + Send + Sync> {
+    Arc::new(move |card| {
+        handle.update(move |capsule, tx| {
+            if matches!(capsule.state, super::State::Recording { .. }) {
+                capsule.research.card = card;
+                capsule.stir(tx);
+            }
+        });
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::{Duration, Instant};
+
+    use rune::Runtime;
+
+    use super::*;
+    use crate::app_settings::MeetingIndicatorCorner;
+    use crate::rune_ui::meeting_capsules::recording_switches;
+    use crate::rune_ui::meeting_capsules::tests::runtime;
+    use crate::rune_ui::meeting_capsules::{Kind, Recording};
+
+    fn live_recording() -> Kind {
+        Kind::Recording(Recording {
+            id: "research-meeting".into(),
+            title: "Design sync".into(),
+            started: Instant::now() - Duration::from_secs(30),
+            automatic: false,
+            warning: None,
+        })
+    }
+
+    fn frame_n(rt: &mut Runtime<Capsule>, frames: usize) {
+        for _ in 0..frames {
+            rt.frame(1.0 / 60.0);
+        }
+        rt.settle_all();
+        rt.frame(0.0);
+    }
+
+    fn card_rect(rt: &Runtime<Capsule>) -> [f32; 4] {
+        rt.elements()
+            .into_iter()
+            .find(|element| element.key.as_deref() == Some("research-card"))
+            .map(|element| element.rect)
+            .expect("research card drawn")
+    }
+
+    fn tap(rt: &mut Runtime<Capsule>, key: &str) {
+        let (x, y) = rt.find(key).unwrap_or_else(|| panic!("missing {key}"));
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        frame_n(rt, 2);
+    }
+
+    #[test]
+    fn a_research_card_shows_question_working_state_and_named_close_control() {
+        let _lab = TestLab::enable();
+        let (mut rt, _, _) = runtime(
+            live_recording(),
+            false,
+            true,
+            recording_switches::fixed_window_with_research(0.0, false, true),
+        );
+        rt.update(|capsule, _| {
+            capsule.research.card = Some(crate::meeting::research::Card {
+                question: Some("What did we decide about pricing?".into()),
+                status: crate::meeting::research::CardStatus::Working,
+            });
+        });
+        frame_n(&mut rt, 8);
+        assert!(rt.find("research-card").is_some());
+        assert!(rt.find("research-question").is_some());
+        assert!(rt.find("research-working").is_some());
+        let elements = rt.elements();
+        let question = elements
+            .iter()
+            .find(|element| element.key.as_deref() == Some("research-question"))
+            .unwrap();
+        assert_eq!(
+            question.text.as_deref(),
+            Some("What did we decide about pricing?")
+        );
+        let body = elements
+            .iter()
+            .find(|element| element.key.as_deref() == Some("research-body"))
+            .unwrap();
+        assert_eq!(body.role, "status");
+        assert!(
+            body.accessible_name
+                .as_deref()
+                .is_some_and(|name| name.contains("pricing")
+                    && name.contains("Checking the meeting and connected tools")),
+            "{:?}",
+            body.accessible_name
+        );
+        let close = elements
+            .iter()
+            .find(|element| element.key.as_deref() == Some("research-close"))
+            .unwrap();
+        assert_eq!(close.role, "button");
+        assert_eq!(close.accessible_name.as_deref(), Some("Close"));
+        assert!(close.focusable);
+
+        tap(&mut rt, "research-close");
+        assert!(rt.state.research.card.is_none());
+        assert!(rt.find("research-card").is_none());
+    }
+
+    #[test]
+    fn a_long_answer_scrolls_inside_a_bounded_card_in_every_corner() {
+        let _lab = TestLab::enable();
+        let answer = (0..40)
+            .map(|index| format!("Line {index}: the answer continues with details."))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let size = recording_switches::fixed_window_with_research(0.0, false, true);
+        for corner in [
+            MeetingIndicatorCorner::TopLeft,
+            MeetingIndicatorCorner::TopRight,
+            MeetingIndicatorCorner::BottomLeft,
+            MeetingIndicatorCorner::BottomRight,
+        ] {
+            let (mut rt, _, _) = runtime(live_recording(), false, true, size);
+            rt.update(|capsule, _| {
+                capsule.corner = corner;
+                capsule.research.card = Some(crate::meeting::research::Card {
+                    question: Some("What is the full plan?".into()),
+                    status: crate::meeting::research::CardStatus::Complete {
+                        answer: answer.clone(),
+                    },
+                });
+            });
+            frame_n(&mut rt, 120);
+            let rect = card_rect(&rt);
+            assert!(
+                rect[0] >= -0.5
+                    && rect[1] >= -0.5
+                    && rect[0] + rect[2] <= size.0 + 0.5
+                    && rect[1] + rect[3] <= size.1 + 0.5,
+                "{corner:?}: card {rect:?} outside {size:?}"
+            );
+            assert!(
+                rect[3] <= CARD_MAX_HEIGHT + 1.0,
+                "{corner:?}: card {rect:?} exceeds bound"
+            );
+            let elements = rt.elements();
+            let scroll = elements
+                .iter()
+                .find(|element| element.key.as_deref() == Some("research-answer-scroll"))
+                .unwrap();
+            assert!(
+                scroll.rect[3] <= ANSWER_MAX_HEIGHT + 1.0,
+                "{corner:?}: answer viewport {:?}",
+                scroll.rect
+            );
+            let answer_el = elements
+                .iter()
+                .find(|element| element.key.as_deref() == Some("research-answer"))
+                .unwrap();
+            assert_eq!(answer_el.text.as_deref(), Some(answer.as_str()));
+            let pill = elements
+                .iter()
+                .find(|element| element.key.as_deref() == Some("pill"))
+                .unwrap();
+            let p = pill.rect;
+            let disjoint = rect[1] + rect[3] <= p[1] + 0.5 || p[1] + p[3] <= rect[1] + 0.5;
+            assert!(disjoint, "{corner:?}: card {rect:?} overlaps pill {p:?}");
+        }
+    }
+
+    #[test]
+    fn failure_card_shows_clear_message_and_nothing_renders_when_lab_is_off() {
+        let _lab = TestLab::enable();
+        let (mut rt, _, _) = runtime(
+            live_recording(),
+            false,
+            true,
+            recording_switches::fixed_window_with_research(0.0, false, true),
+        );
+        rt.update(|capsule, _| {
+            capsule.research.card = Some(crate::meeting::research::Card {
+                question: Some("Why is it down?".into()),
+                status: crate::meeting::research::CardStatus::Failed(
+                    crate::meeting::research::Failure::NotRunning,
+                ),
+            });
+        });
+        frame_n(&mut rt, 8);
+        let elements = rt.elements();
+        let question = elements
+            .iter()
+            .find(|element| element.key.as_deref() == Some("research-question"))
+            .unwrap();
+        assert_eq!(question.text.as_deref(), Some("Why is it down?"));
+        let error = elements
+            .iter()
+            .find(|element| element.key.as_deref() == Some("research-error"))
+            .unwrap();
+        assert_eq!(error.text.as_deref(), Some("OpenCode isn't running"));
+
+        // The same card state draws nothing while the lab gate is off.
+        drop(_lab);
+        let (mut rt_off, _, _) = runtime(
+            live_recording(),
+            false,
+            true,
+            recording_switches::fixed_window_with_research(0.0, false, true),
+        );
+        rt_off.update(|capsule, _| {
+            capsule.research.card = Some(crate::meeting::research::Card {
+                question: Some("Should stay hidden".into()),
+                status: crate::meeting::research::CardStatus::Working,
+            });
+        });
+        frame_n(&mut rt_off, 8);
+        assert!(rt_off.find("research-card").is_none());
+    }
+
+    #[test]
+    fn stopping_the_recording_clears_the_card_and_the_window_has_room_for_it() {
+        let _lab = TestLab::enable();
+        let base = recording_switches::fixed_window_with_research(0.0, false, false);
+        let with_research = recording_switches::fixed_window_with_research(0.0, false, true);
+        assert!(
+            with_research.1 >= base.1 + WINDOW_EXTRA - 0.5,
+            "{with_research:?} vs {base:?}"
+        );
+        let (mut rt, _, _) = runtime(live_recording(), false, true, with_research);
+        rt.update(|capsule, _| {
+            capsule.research.card = Some(crate::meeting::research::Card {
+                question: Some("Temporary".into()),
+                status: crate::meeting::research::CardStatus::Working,
+            });
+        });
+        frame_n(&mut rt, 8);
+        assert!(rt.find("research-card").is_some());
+        rt.update(|capsule, _| capsule.capture_stopped());
+        frame_n(&mut rt, 8);
+        assert!(rt.state.research.card.is_none());
+        assert!(rt.find("research-card").is_none());
+    }
+}

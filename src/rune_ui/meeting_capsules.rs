@@ -70,6 +70,7 @@ mod placement;
 mod presence;
 mod radar;
 mod recording_switches;
+mod research;
 mod screen;
 mod stage;
 mod state;
@@ -243,6 +244,7 @@ struct Capsule {
     surface: presence::Surface,
     live: Live,
     radar: radar::CardState,
+    research: research::State,
     waveform: Option<Box<waveform::Listening>>,
     deadlines: deadlines::Deadlines,
     commands: SyncSender<ControllerCommand>,
@@ -407,6 +409,7 @@ impl Capsule {
 
     /// Closed from this moment; the window hides once the surface has gone.
     fn close(&mut self) {
+        self.research.stop();
         let mut state = std::mem::replace(&mut self.state, State::Empty);
         if let State::Offer { rearm, .. } = &mut state {
             *rearm = None;
@@ -655,6 +658,14 @@ impl Pill {
         std::thread::spawn(move || {
             let mut reader = meeting::TranscriptReader::default();
             let mut radar_session = meeting::radar::RadarSession::new();
+            let controller = meeting::research::Controller::new(
+                std::sync::Arc::new(meeting::research::opencode::OpenCodeAgent::new()),
+                research::card_callback(pill.handle.clone()),
+            );
+            research::install(&pill.handle, controller.clone());
+            if let Ok((entries, _)) = reader.read_shared(&id) {
+                controller.prime(&id, &entries);
+            }
             while pill.records(&id) {
                 std::thread::sleep(Duration::from_secs(1));
                 if pill.reconcile().as_ref() != Some(&id) {
@@ -667,6 +678,20 @@ impl Pill {
                         continue;
                     }
                 };
+                let title = pill
+                    .lock()
+                    .recording
+                    .as_ref()
+                    .map(|recording| recording.title.clone())
+                    .unwrap_or_default();
+                let metadata = meeting::research::meeting_metadata(&id, &title);
+                controller.observe(
+                    &id,
+                    &entries,
+                    &metadata,
+                    crate::labs::meeting_research(),
+                    Instant::now(),
+                );
                 let radar_update = radar_session.observe(&id, &entries, changed);
                 if !changed && radar_update.is_none() {
                     continue;
@@ -700,6 +725,7 @@ impl Pill {
                     }
                 });
             }
+            controller.stop();
         });
     }
 }
@@ -759,6 +785,7 @@ impl MeetingCapsules {
                     surface: Default::default(),
                     live: Live::default(),
                     radar: Default::default(),
+                    research: Default::default(),
                     waveform: None,
                     deadlines: Default::default(),
                     commands: commands.clone(),
@@ -1514,6 +1541,7 @@ mod tests {
             surface: presence::Surface::shown(),
             live: Live::default(),
             radar: Default::default(),
+            research: Default::default(),
             waveform: None,
             deadlines: Default::default(),
             commands,
@@ -3247,6 +3275,42 @@ mod tests {
                     c.live.entries = call();
                 });
             }
+            let (w, h, pixels) = render(&gpu, &mut rt, size);
+            if let Err(miss) =
+                crate::rune_ui::offscreen::compare_golden(&file, &path, w, h, &pixels)
+            {
+                misses.push(miss);
+            }
+        }
+        assert!(misses.is_empty(), "{}", misses.join("\n"));
+    }
+    /// The recording pill with a completed research card, light and dark.
+    /// `HEX_UPDATE_GOLDENS=1` rewrites these goldens like other scenes.
+    #[test]
+    #[cfg_attr(not(target_os = "linux"), ignore = "goldens are checked on Linux")]
+    fn research_card_goldens() {
+        let Ok(gpu) = rune::render::Gpu::try_new(rune::render::Gpu::instance(), None) else {
+            eprintln!("skipping research card golden: no GPU adapter");
+            return;
+        };
+        let _lab = research::TestLab::enable();
+        let folder = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/golden");
+        let mut misses = Vec::new();
+        for dark in [false, true] {
+            let theme = if dark { "dark" } else { "light" };
+            let file = format!("meeting-capsule-research-{theme}");
+            let path = folder.join(format!("{file}.png"));
+            let size = recording_switches::fixed_window_with_research(0.0, false, true);
+            let (mut rt, _, _) = runtime(live_recording("fixture"), false, dark, size);
+            rt.update(|c, _| {
+                fixture_scope(c);
+                c.research.card = Some(crate::meeting::research::Card {
+                    question: Some("What did we decide about pricing?".into()),
+                    status: crate::meeting::research::CardStatus::Complete {
+                        answer: "We chose the annual plan.\n\nThe billing team will confirm the renewal date.".into(),
+                    },
+                });
+            });
             let (w, h, pixels) = render(&gpu, &mut rt, size);
             if let Err(miss) =
                 crate::rune_ui::offscreen::compare_golden(&file, &path, w, h, &pixels)

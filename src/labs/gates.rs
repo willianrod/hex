@@ -118,6 +118,15 @@ pub fn meeting_radar_terms() -> Vec<String> {
         .clone()
 }
 
+/// Labs › Meeting research: while a meeting records, a spoken research
+/// trigger phrase asks the running OpenCode service a read-only question and
+/// shows the answer on a research card beside the recording capsule (macOS
+/// developer builds; read where transcript matching, research threads, and
+/// the capsule draw).
+pub fn meeting_research() -> bool {
+    feature_on(Feature::MeetingResearch)
+}
+
 /// Labs › Google Meet speaker names: while a meeting records a
 /// call in a browser, read the installed Google Meet app's window for who is
 /// speaking (Windows; read where the speaker reader starts and at each of

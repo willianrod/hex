@@ -328,29 +328,6 @@ pub(super) fn show_anchor(
     saved()
 }
 
-/// Places a capsule's body in its window's corner, with any active Labs ›
-/// Meeting radar alert card stacked quietly beside the recording pill.
-fn in_corner(capsule: &Capsule, body: El) -> El {
-    let alert = matches!(capsule.drawn(), Some(State::Recording { .. }))
-        .then(|| super::radar::card(glass::paint(true, capsule.scale.get()), capsule))
-        .flatten();
-    let column = col()
-        .key("capsule")
-        .w_full()
-        .h_full()
-        .padding(CAPSULE_INSET);
-    let column = if capsule.corner.is_right() {
-        column.items_end()
-    } else {
-        column.items_start()
-    };
-    if capsule.corner.is_top() {
-        column.justify_start().gap(8.0).child(body).children(alert)
-    } else {
-        column.justify_end().gap(8.0).children(alert).child(body)
-    }
-}
-
 pub(super) fn finalizing(p: Paint, capsule: &Capsule, duration_ms: u64) -> El {
     result(
         p,
@@ -553,7 +530,7 @@ fn result(
                 .child(contents),
         )
         .on_hover_change(|c: &mut Capsule, inside, _| c.set_hovered(inside));
-    in_corner(capsule, presence::anchored(capsule, body))
+    finished::in_corner(capsule, presence::anchored(capsule, body))
 }
 
 /// A fast worker can report every phase within a few frames. Keep one text
@@ -1185,7 +1162,7 @@ pub(super) fn recording(p: Paint, capsule: &Capsule, shown: &Recording, held: Op
     } else {
         body
     };
-    let surface = in_corner(capsule, presence::anchored(capsule, body));
+    let surface = finished::in_corner(capsule, presence::anchored(capsule, body));
     // Windows sizes this window to what it draws, so it is only as large as
     // the pill at rest: the drawn pill opens the recording, and the whole
     // window keeps it open. A pointer that outruns the opening pill, or
@@ -1317,11 +1294,18 @@ pub(super) fn recording_window_size(open: Option<f32>, shown: Option<&Recording>
             Some(foot) => open_window(shown, foot),
             None => rest_window(shown),
         };
-        if crate::labs::meeting_radar() {
+        let mut size = if crate::labs::meeting_radar() {
             (w.max(RECORDING_WINDOW.0), h + super::radar::WINDOW_EXTRA)
         } else {
             (w, h)
+        };
+        if crate::labs::meeting_research() {
+            size = (
+                size.0.max(PANEL_WIDTH + 2.0 * CAPSULE_INSET),
+                size.1 + super::research::WINDOW_EXTRA,
+            );
         }
+        size
     } else {
         super::recording_switches::fixed_window()
     }

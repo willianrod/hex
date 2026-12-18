@@ -359,6 +359,7 @@ mod tests {
             surface: presence::Surface::shown(),
             live: Live::default(),
             radar: Default::default(),
+            research: Default::default(),
             waveform: None,
             deadlines: Default::default(),
             commands,

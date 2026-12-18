@@ -48,6 +48,7 @@ mod meeting_menu_bar_timer;
 mod meeting_mute;
 mod meeting_pause;
 mod meeting_radar;
+mod meeting_research;
 mod meeting_retranscribe;
 mod meeting_shortcut;
 mod meeting_tags;
@@ -360,6 +361,7 @@ pub(super) fn all_translations() -> impl Iterator<Item = &'static (&'static str,
         meeting_exclude_dictation::TRANSLATIONS,
         windows_proxy_sign_in::TRANSLATIONS,
         meeting_radar::TRANSLATIONS,
+        meeting_research::TRANSLATIONS,
         meeting_shortcut::TRANSLATIONS,
         confirm_cancel::TRANSLATIONS,
         middle_mouse::TRANSLATIONS,
@@ -760,6 +762,7 @@ mod tests {
         include_str!("../rune_ui/meeting_capsules/call_ended.rs"),
         include_str!("../rune_ui/meeting_capsules/panel.rs"),
         include_str!("../rune_ui/meeting_capsules/radar.rs"),
+        include_str!("../rune_ui/meeting_capsules/research.rs"),
         include_str!("../rune_ui/meetings.rs"),
         include_str!("../rune_ui/meetings/detail.rs"),
         include_str!("../rune_ui/meetings/radar_terms.rs"),

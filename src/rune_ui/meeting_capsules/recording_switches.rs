@@ -41,6 +41,11 @@ pub(super) fn fixed_window() -> (f32, f32) {
 
 /// [`fixed_window`] with the switch rows' room and Meeting radar given.
 pub(super) fn fixed_window_for(switches: f32, radar: bool) -> (f32, f32) {
+    fixed_window_with_research(switches, radar, crate::labs::meeting_research())
+}
+
+/// [`fixed_window_for`] with Meeting research's card room given explicitly.
+pub(super) fn fixed_window_with_research(switches: f32, radar: bool, research: bool) -> (f32, f32) {
     let open = super::panel::open_height_without_notice()
         + switches
         + NOTICE_HEIGHT
@@ -51,7 +56,16 @@ pub(super) fn fixed_window_for(switches: f32, radar: bool) -> (f32, f32) {
     } else {
         0.
     };
-    (RECORDING_WINDOW.0, RECORDING_WINDOW.1.max(open + card))
+    let research_extra = if research {
+        super::research::WINDOW_EXTRA
+    } else {
+        0.
+    };
+    let window = RECORDING_WINDOW
+        .1
+        .max(super::panel::rest_window(None).1 + research_extra)
+        + research_extra;
+    (RECORDING_WINDOW.0, window.max(open + card + research_extra))
 }
 
 /// The switch rows the open pill draws over its copies, in order.
@@ -170,7 +184,7 @@ mod tests {
             } else {
                 0.
             };
-            let window = fixed_window_for(switches, radar);
+            let window = fixed_window_with_research(switches, radar, false);
             assert!(open.1 + card <= window.1, "{pause} {mute} {radar}");
             assert_eq!(window.0, RECORDING_WINDOW.0);
         }
@@ -180,11 +194,11 @@ mod tests {
     #[test]
     fn the_window_is_unchanged_with_the_switch_labs_off() {
         assert_eq!(
-            fixed_window_for(room(false, false, false), false),
+            fixed_window_with_research(room(false, false, false), false, false),
             RECORDING_WINDOW
         );
         assert_eq!(
-            fixed_window_for(room(false, false, true), true),
+            fixed_window_with_research(room(false, false, true), true, false),
             RECORDING_WINDOW
         );
     }

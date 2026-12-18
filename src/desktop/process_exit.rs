@@ -114,6 +114,7 @@ pub(crate) fn finish_with(drain: &Drain, code: i32) -> ! {
 
 fn finish_within(drain: &Drain, deadline: Duration, code: i32) -> ! {
     QUITTING.store(true, Ordering::Release);
+    crate::meeting::research::cancel_all();
     let started = std::time::Instant::now();
     let _ = std::thread::Builder::new()
         .name("hex-exit-deadline".into())

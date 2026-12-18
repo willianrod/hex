@@ -426,6 +426,11 @@ pub struct LabsSettings {
     pub meeting_radar: bool,
     /// Watched names or topics for Labs › Meeting radar.
     pub meeting_radar_terms: Vec<String>,
+    /// While a meeting records, saying the research trigger phrase asks the
+    /// running OpenCode service a read-only research question and shows the
+    /// answer on a research card beside the recording capsule (macOS
+    /// developer builds; Labs › Meeting research).
+    pub meeting_research: bool,
     /// `meetings.hotkey` starts a meeting recording when idle and stops the
     /// active one when recording (every OS; Labs › Meeting shortcut).
     pub meeting_shortcut: bool,
@@ -889,6 +894,7 @@ impl Default for LabsSettings {
             meeting_audio_source_choice: crate::meeting::audio_source::SourceChoice::All,
             meeting_radar: false,
             meeting_radar_terms: Vec::new(),
+            meeting_research: false,
             meeting_shortcut: false,
             groups: std::collections::BTreeMap::new(),
             stop_when_call_ends: None,

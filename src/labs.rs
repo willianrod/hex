@@ -407,6 +407,8 @@ pub(crate) fn apply(settings: &LabsSettings) {
     crate::shortcut_pause::reconcile(pause_menu());
     // Labs › Meeting radar: turning it off immediately restores call audio.
     crate::meeting::radar::reconcile_lab(meeting_radar());
+    // Labs › Meeting research: turning it off cancels in-flight requests.
+    crate::meeting::research::reconcile_lab(meeting_research());
     #[cfg(target_os = "macos")]
     {
         crate::dictation::audio::notify_policy_changed();
@@ -828,6 +830,27 @@ mod tests {
         assert!(!feature.on(&AppSettings::default()));
         assert_eq!(feature.on_this_os(), cfg!(target_os = "macos"));
         assert_eq!(Feature::from_name("liquid-glass-hud"), Some(feature));
+    }
+
+    #[test]
+    fn the_meeting_research_lab_is_a_dev_macos_meetings_lab_off_by_default() {
+        let feature = Feature::MeetingResearch;
+        assert_eq!(feature.name(), "meeting-research");
+        assert_eq!(feature.settings_key(), "labs.meeting_research");
+        assert_eq!(feature.title(), "Meeting research");
+        assert_eq!(feature.group(), Group::Meetings);
+        assert_eq!(feature.audience(), Audience::Dev);
+        assert_eq!(feature.oses(), &[Os::Macos]);
+        assert_eq!(feature.added(), 20261218);
+        assert!(!feature.on(&AppSettings::default()));
+        assert_eq!(feature.on_this_os(), cfg!(target_os = "macos"));
+        assert!(resolve(feature.name(), |f| f.audience().reaches(false)).is_err());
+        assert_eq!(Feature::from_name("meeting-research"), Some(feature));
+        assert_eq!(
+            Feature::for_settings_key("labs.meeting_research"),
+            Some(feature)
+        );
+        assert_eq!(feature.lock(), Some(crate::policy::Lock::Meetings));
     }
 
     #[test]

@@ -194,3 +194,41 @@ fn close_with_ring(p: Paint, stay: &stay::Stay) -> El {
         .child(super::super::auto_started::dismiss_button(p, CLOSE_BOX))
         .child(stay::ring(p, stay))
 }
+
+/// Places a capsule's body in its window's corner, with any active Labs ›
+/// Meeting radar alert card and Meeting research card stacked quietly beside
+/// the recording pill.
+pub(super) fn in_corner(capsule: &Capsule, body: El) -> El {
+    let recording = matches!(capsule.drawn(), Some(State::Recording { .. }));
+    let alert = recording
+        .then(|| super::radar::card(glass::paint(true, capsule.scale.get()), capsule))
+        .flatten();
+    let research = recording
+        .then(|| super::research::card(glass::paint(true, capsule.scale.get()), capsule))
+        .flatten();
+    let column = col()
+        .key("capsule")
+        .w_full()
+        .h_full()
+        .padding(CAPSULE_INSET);
+    let column = if capsule.corner.is_right() {
+        column.items_end()
+    } else {
+        column.items_start()
+    };
+    if capsule.corner.is_top() {
+        column
+            .justify_start()
+            .gap(8.0)
+            .child(body)
+            .children(research)
+            .children(alert)
+    } else {
+        column
+            .justify_end()
+            .gap(8.0)
+            .children(alert)
+            .children(research)
+            .child(body)
+    }
+}

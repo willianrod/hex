@@ -74,6 +74,7 @@ pub mod query;
 pub mod radar;
 mod recording;
 mod recovery;
+pub mod research;
 mod retention;
 pub mod retranscribe;
 #[cfg(any(target_os = "linux", target_os = "windows"))]

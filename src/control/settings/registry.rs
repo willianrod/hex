@@ -891,6 +891,11 @@ pub(super) const KEYS: &[Key] = &[
         "Labs: mute call playback to your ears while Hex keeps recording and transcribing, and alert on watched names or topics in remote speech (macOS, developer builds)",
     ),
     key(
+        "labs.meeting_research",
+        Kind::Bool,
+        "Labs: while a meeting records, saying the research trigger phrase asks the running OpenCode service a read-only question and shows the answer on a card beside the recording capsule (macOS, developer builds)",
+    ),
+    key(
         "labs.meeting_radar_terms",
         Kind::Json,
         "Labs: watched names or topics for Meeting radar, as a JSON list of strings or comma-separated text (macOS, developer builds)",
