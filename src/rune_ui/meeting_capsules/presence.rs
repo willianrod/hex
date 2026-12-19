@@ -161,6 +161,7 @@ impl Capsule {
         timer: Option<offer::After>,
         tx: &mut Tx,
     ) {
+        let preserve_research = matches!(&kind, Kind::CallEnded { .. });
         self.deadlines = Default::default();
         self.state = State::from_kind(kind, false, timer);
         self.presentation = presentation;
@@ -171,7 +172,9 @@ impl Capsule {
         self.arm_offer_timeout();
         self.live = Live::default();
         self.radar.clear();
-        self.research.stop();
+        if !preserve_research {
+            self.research.stop();
+        }
         self.waveform = None;
         self.corner = anchor.corner;
         self.display = anchor.display;

@@ -530,7 +530,7 @@ fn result(
                 .child(contents),
         )
         .on_hover_change(|c: &mut Capsule, inside, _| c.set_hovered(inside));
-    finished::in_corner(capsule, presence::anchored(capsule, body))
+    super::stack::in_corner(capsule, presence::anchored(capsule, body))
 }
 
 /// A fast worker can report every phase within a few frames. Keep one text
@@ -1162,7 +1162,7 @@ pub(super) fn recording(p: Paint, capsule: &Capsule, shown: &Recording, held: Op
     } else {
         body
     };
-    let surface = finished::in_corner(capsule, presence::anchored(capsule, body));
+    let surface = super::stack::in_corner(capsule, presence::anchored(capsule, body));
     // Windows sizes this window to what it draws, so it is only as large as
     // the pill at rest: the drawn pill opens the recording, and the whole
     // window keeps it open. A pointer that outruns the opening pill, or
@@ -1290,22 +1290,11 @@ pub(super) fn agent_prompt(hex: &str, id: &str, title: &str, recording: Option<u
 /// stays at its largest, and only the `.hit()` pill takes the pointer.
 pub(super) fn recording_window_size(open: Option<f32>, shown: Option<&Recording>) -> (f32, f32) {
     if cfg!(target_os = "windows") {
-        let (w, h) = match open {
+        let base = match open {
             Some(foot) => open_window(shown, foot),
             None => rest_window(shown),
         };
-        let mut size = if crate::labs::meeting_radar() {
-            (w.max(RECORDING_WINDOW.0), h + super::radar::WINDOW_EXTRA)
-        } else {
-            (w, h)
-        };
-        if crate::labs::meeting_research() {
-            size = (
-                size.0.max(PANEL_WIDTH + 2.0 * CAPSULE_INSET),
-                size.1 + RESEARCH_WINDOW_EXTRA,
-            );
-        }
-        size
+        WindowLabs::current().fit_cards(base)
     } else {
         super::recording_switches::fixed_window()
     }

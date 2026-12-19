@@ -73,11 +73,9 @@ pub fn trigger_in_text(text: &str, phrase: &str) -> Option<Trigger> {
 /// Parses a `Question:` header line, tolerating markdown headings, quotes,
 /// emphasis (`**Question:**`, `**Question**:`), and case differences.
 fn question_header(line: &str) -> Option<Option<String>> {
-    let trimmed = line
-        .trim()
-        .trim_start_matches(|character: char| {
-            matches!(character, '#' | '>' | '-' | '+' | '*' | '_') || character.is_whitespace()
-        });
+    let trimmed = line.trim().trim_start_matches(|character: char| {
+        matches!(character, '#' | '>' | '-' | '+' | '*' | '_') || character.is_whitespace()
+    });
     if !trimmed
         .get(.."question".len())
         .is_some_and(|head| head.eq_ignore_ascii_case("question"))
@@ -111,9 +109,7 @@ pub fn parse_reply(raw: &str) -> (Option<String>, String) {
     let mut answer_lines = Vec::new();
     let mut found_header = false;
     for line in raw.lines() {
-        if !found_header
-            && let Some(parsed) = question_header(line)
-        {
+        if !found_header && let Some(parsed) = question_header(line) {
             found_header = true;
             question = parsed;
             continue;
@@ -284,11 +280,6 @@ pub fn load_metadata(meeting_id: &str, fallback_title: &str) -> MeetingMetadata 
         title: fallback_title.to_owned(),
         ..Default::default()
     })
-}
-
-/// Reads the meeting manifest metadata for a recording when it exists.
-pub fn meeting_metadata(meeting_id: &str, fallback_title: &str) -> MeetingMetadata {
-    load_metadata(meeting_id, fallback_title)
 }
 
 fn manifest_metadata(meeting_id: &str) -> Option<MeetingMetadata> {

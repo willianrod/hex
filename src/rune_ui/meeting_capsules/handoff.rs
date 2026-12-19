@@ -53,14 +53,12 @@ impl Capsule {
     }
 
     pub(super) fn mark_stopping(&mut self) {
-        if matches!(self.state, State::Recording { .. }) {
-            if let State::Recording { stopping, .. } = &mut self.state {
-                *stopping = true;
-            }
-            self.research.stop();
-            #[cfg(target_os = "windows")]
-            self.fit_recording_window();
+        if let State::Recording { stopping, .. } = &mut self.state {
+            *stopping = true;
         }
+        self.research.stop();
+        #[cfg(target_os = "windows")]
+        self.fit_recording_window();
     }
 
     pub(super) fn capture_stopped(&mut self) {
@@ -97,6 +95,7 @@ impl Capsule {
         // that brought it (or is its offer's), not by the last recording.
         #[cfg(target_os = "windows")]
         self.recording_window.reset();
+        let same_recording = self.research.is_for(&recording.id);
         self.state = State::Recording {
             recording,
             hovered: false,
@@ -108,7 +107,9 @@ impl Capsule {
         self.waveform = Some(Box::new(waveform::Listening::new(Instant::now())));
         self.live = Live::default();
         self.radar.clear();
-        self.research.stop();
+        if !same_recording {
+            self.research.stop();
+        }
         self.throw.stop();
         // Nothing here mounts with an entrance of its own: the surface
         // carries the change.

@@ -1,27 +1,12 @@
 use std::sync::atomic::AtomicBool;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde_json::Value;
 
 use super::*;
 use crate::desktop::opencode_service::Missing;
 use crate::desktop::opencode_service::tests::{fixture, serve};
-use crate::meeting::research::Agent;
-
-struct LabGuard;
-
-impl LabGuard {
-    fn enable() -> Self {
-        crate::meeting::research::set_test_lab(true);
-        Self
-    }
-}
-
-impl Drop for LabGuard {
-    fn drop(&mut self) {
-        crate::meeting::research::set_test_lab(false);
-    }
-}
+use crate::meeting::research::{Agent, LabGuard};
 
 const EMPTY_MESSAGES: &str = r#"{"data":[],"cursor":{"previous":null,"next":null}}"#;
 
@@ -49,9 +34,17 @@ fn baseline_routes(
 
 fn message(id: &str, created: u64, finish: &str, text: &str) -> String {
     format!(
-        r#"{{"id":"{id}","type":"assistant","time":{{"created":{created},"completed":{}},"finish":"{finish}","content":[{{"type":"text","text":{}}}]}}"#,
-        created + 1,
-        serde_json::to_string(text).unwrap()
+        r#"{{"id":"{id}","type":"assistant","time":{{"created":{created},"completed":{completed}}},"finish":"{finish}","content":[{{"type":"text","text":{text}}}]}}"#,
+        completed = created + 1,
+        text = serde_json::to_string(text).unwrap()
+    )
+}
+
+fn completed_session(session: &str, outcome: &str) -> (String, u16, String) {
+    (
+        format!("GET /api/session/{session}"),
+        200,
+        format!(r#"{{"data":{{"outcome":"{outcome}","time":{{"created":1,"updated":10}}}}}}"#),
     )
 }
 
@@ -244,6 +237,7 @@ fn ask_sends_prompt_waits_and_reads_the_final_assistant_text() {
             204,
             String::new(),
         ),
+        completed_session("ses_test", "succeeded"),
         (
             "GET /api/session/ses_test/message?order=desc&limit=8&type=assistant".into(),
             200,
@@ -262,7 +256,7 @@ fn ask_sends_prompt_waits_and_reads_the_final_assistant_text() {
         .unwrap();
     assert_eq!(answer, "Question: Where is the launch doc?\nIn Confluence.");
     let received = server.join().unwrap();
-    assert_eq!(received.len(), 5);
+    assert_eq!(received.len(), 6);
     let prompt: Value = serde_json::from_slice(&received[2].1).unwrap();
     assert_eq!(prompt["text"], "Research prompt");
 }
@@ -352,6 +346,7 @@ fn ask_maps_empty_answer_reused_history_model_failure_timeout_and_session_loss()
                 204,
                 String::new(),
             ),
+            completed_session("ses_test", "succeeded"),
             (
                 "GET /api/session/ses_test/message?order=desc&limit=8&type=assistant".into(),
                 200,
@@ -365,7 +360,7 @@ fn ask_maps_empty_answer_reused_history_model_failure_timeout_and_session_loss()
             Err(Failure::EmptyAnswer),
             "old {old_finish} history must be filtered"
         );
-        assert_eq!(server.join().unwrap().len(), 5);
+        assert_eq!(server.join().unwrap().len(), 6);
     }
 
     // New text after an old error message is the answer; the old error is ignored.
@@ -387,6 +382,7 @@ fn ask_maps_empty_answer_reused_history_model_failure_timeout_and_session_loss()
             204,
             String::new(),
         ),
+        completed_session("ses_test", "succeeded"),
         (
             "GET /api/session/ses_test/message?order=desc&limit=8&type=assistant".into(),
             200,
@@ -415,6 +411,7 @@ fn ask_maps_empty_answer_reused_history_model_failure_timeout_and_session_loss()
             204,
             String::new(),
         ),
+        completed_session("ses_test", "succeeded"),
         (
             "GET /api/session/ses_test/message?order=desc&limit=8&type=assistant".into(),
             200,
@@ -442,6 +439,7 @@ fn ask_maps_empty_answer_reused_history_model_failure_timeout_and_session_loss()
             204,
             String::new(),
         ),
+        completed_session("ses_test", "succeeded"),
         (
             "GET /api/session/ses_test/message?order=desc&limit=8&type=assistant".into(),
             200,
@@ -509,4 +507,244 @@ fn interrupt_posts_with_resume_false() {
             .0
             .starts_with("POST /api/session/ses_test/interrupt?resume=false HTTP/1.1")
     );
+}
+
+#[test]
+fn interrupt_posts_when_the_lab_is_off() {
+    let (url, server) = serve(vec![(
+        "POST /api/session/ses_test/interrupt?resume=false".into(),
+        200,
+        r#"{"interrupted":false}"#.into(),
+    )]);
+    let agent = OpenCodeAgent::new().with_service(fixture(&url));
+    agent.interrupt("ses_test");
+    let received = server.join().unwrap();
+    assert_eq!(received.len(), 1);
+    assert!(
+        received[0]
+            .0
+            .starts_with("POST /api/session/ses_test/interrupt?resume=false HTTP/1.1")
+    );
+}
+
+#[test]
+fn interrupt_posts_while_quitting_in_a_clean_child_process() {
+    if std::env::var_os("HEX_RESEARCH_QUIT_INTERRUPT_CHILD").is_none() {
+        let status = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "meeting::research::opencode::tests::interrupt_posts_while_quitting_in_a_clean_child_process",
+                "--nocapture",
+            ])
+            .env("HEX_RESEARCH_QUIT_INTERRUPT_CHILD", "1")
+            .status()
+            .unwrap();
+        assert!(status.success());
+        return;
+    }
+    crate::desktop::process_exit::begin_quitting_for_test();
+    assert!(crate::desktop::process_exit::quitting());
+    assert!(!crate::meeting::research::lab_enabled());
+    let (url, server) = serve(vec![(
+        "POST /api/session/ses_test/interrupt?resume=false".into(),
+        200,
+        r#"{"interrupted":false}"#.into(),
+    )]);
+    let agent = OpenCodeAgent::new().with_service(fixture(&url));
+    agent.interrupt("ses_test");
+    let received = server.join().unwrap();
+    assert_eq!(received.len(), 1);
+    assert!(
+        received[0]
+            .0
+            .starts_with("POST /api/session/ses_test/interrupt?resume=false HTTP/1.1")
+    );
+}
+
+#[test]
+fn interrupt_is_best_effort_bounded_when_the_service_stalls() {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}/", listener.local_addr().unwrap());
+    let server = std::thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        let mut request = [0u8; 512];
+        let _ = std::io::Read::read(&mut stream, &mut request);
+        std::thread::sleep(Duration::from_millis(2_500));
+    });
+    let agent = OpenCodeAgent::new().with_service(fixture(&url));
+    let started = Instant::now();
+    agent.interrupt("ses_test");
+    assert!(
+        started.elapsed() < Duration::from_secs(4),
+        "interrupt exceeded its short budget: {:?}",
+        started.elapsed()
+    );
+    server.join().unwrap();
+}
+
+#[test]
+fn outcomes_failed_interrupted_and_empty_final_answers_map_clearly() {
+    let _lab = LabGuard::enable();
+    let cancel = AtomicBool::new(false);
+    let deadline = Deadline::after(Duration::from_secs(30));
+
+    for (outcome, expected) in [
+        ("failed", Failure::ModelFailed),
+        ("interrupted", Failure::Cancelled),
+    ] {
+        let mut routes = baseline_routes("ses_test", None, 0, EMPTY_MESSAGES);
+        routes.extend([
+            (
+                "POST /api/session/ses_test/prompt".into(),
+                200,
+                r#"{"data":{"id":"msg_prompt"}}"#.into(),
+            ),
+            (
+                "POST /api/experimental/session/ses_test/wait".into(),
+                204,
+                String::new(),
+            ),
+            completed_session("ses_test", outcome),
+        ]);
+        let (url, server) = serve(routes);
+        let agent = OpenCodeAgent::new().with_service(fixture(&url));
+        assert_eq!(
+            agent.ask("ses_test", "prompt", deadline, &cancel),
+            Err(expected),
+            "wait outcome {outcome}"
+        );
+        assert_eq!(server.join().unwrap().len(), 5);
+    }
+
+    // Polling fallback also maps a failed outcome instead of falling through
+    // to an empty answer.
+    let old_messages = format!(
+        r#"{{"data":[{}],"cursor":{{"previous":null,"next":null}}}}"#,
+        message("msg_old", 10, "stop", "Old answer")
+    );
+    let mut routes = baseline_routes("ses_test", Some("succeeded"), 100, &old_messages);
+    routes.extend([
+        (
+            "POST /api/session/ses_test/prompt".into(),
+            200,
+            r#"{"data":{"id":"msg_prompt"}}"#.into(),
+        ),
+        (
+            "POST /api/experimental/session/ses_test/wait".into(),
+            404,
+            "Not Found".into(),
+        ),
+        (
+            "GET /api/session/ses_test".into(),
+            200,
+            r#"{"data":{"outcome":"failed","time":{"created":1,"updated":200}}}"#.into(),
+        ),
+    ]);
+    let (url, server) = serve(routes);
+    let agent = OpenCodeAgent::new().with_service(fixture(&url));
+    assert_eq!(
+        agent.ask("ses_test", "prompt", deadline, &cancel),
+        Err(Failure::ModelFailed)
+    );
+    assert_eq!(server.join().unwrap().len(), 5);
+
+    // A final stop message with empty text must not fall back to earlier
+    // tool-call intermediate text.
+    let tool_then_empty = format!(
+        r#"{{"data":[{},{}],"cursor":{{"previous":null,"next":null}}}}"#,
+        message("msg_final", 20, "stop", ""),
+        message("msg_tool", 10, "tool-calls", "Searching the workspace...")
+    );
+    let mut routes = baseline_routes("ses_test", None, 0, EMPTY_MESSAGES);
+    routes.extend([
+        (
+            "POST /api/session/ses_test/prompt".into(),
+            200,
+            r#"{"data":{"id":"msg_prompt"}}"#.into(),
+        ),
+        (
+            "POST /api/experimental/session/ses_test/wait".into(),
+            204,
+            String::new(),
+        ),
+        completed_session("ses_test", "succeeded"),
+        (
+            "GET /api/session/ses_test/message?order=desc&limit=8&type=assistant".into(),
+            200,
+            tool_then_empty,
+        ),
+    ]);
+    let (url, server) = serve(routes);
+    let agent = OpenCodeAgent::new().with_service(fixture(&url));
+    assert_eq!(
+        agent.ask("ses_test", "prompt", deadline, &cancel),
+        Err(Failure::EmptyAnswer)
+    );
+    assert_eq!(server.join().unwrap().len(), 6);
+}
+
+#[test]
+fn session_start_and_post_session_request_failures_are_distinct() {
+    let _lab = LabGuard::enable();
+    let cancel = AtomicBool::new(false);
+    let deadline = Deadline::after(Duration::from_secs(30));
+
+    // Session creation failure keeps the session-start copy.
+    let (url, server) = serve(vec![
+        (
+            "GET /api/session?order=desc&limit=50".into(),
+            200,
+            r#"{"data":[],"cursor":{"previous":null,"next":null}}"#.into(),
+        ),
+        ("POST /api/session".into(), 500, "nope".into()),
+    ]);
+    let agent = OpenCodeAgent::new().with_service(fixture(&url));
+    assert_eq!(
+        agent.create_session("Hex research · Broken", deadline, &cancel),
+        Err(Failure::SessionFailed)
+    );
+    assert_eq!(server.join().unwrap().len(), 2);
+
+    // A post-session prompt failure is not misreported as a session start failure.
+    let mut routes = baseline_routes("ses_test", None, 0, EMPTY_MESSAGES);
+    routes.push((
+        "POST /api/session/ses_test/prompt".into(),
+        500,
+        "nope".into(),
+    ));
+    let (url, server) = serve(routes);
+    let agent = OpenCodeAgent::new().with_service(fixture(&url));
+    assert_eq!(
+        agent.ask("ses_test", "prompt", deadline, &cancel),
+        Err(Failure::RequestFailed)
+    );
+    assert_eq!(server.join().unwrap().len(), 3);
+
+    // A message-read failure after a completed run is also RequestFailed.
+    let mut routes = baseline_routes("ses_test", None, 0, EMPTY_MESSAGES);
+    routes.extend([
+        (
+            "POST /api/session/ses_test/prompt".into(),
+            200,
+            r#"{"data":{"id":"msg_prompt"}}"#.into(),
+        ),
+        (
+            "POST /api/experimental/session/ses_test/wait".into(),
+            204,
+            String::new(),
+        ),
+        completed_session("ses_test", "succeeded"),
+        (
+            "GET /api/session/ses_test/message?order=desc&limit=8&type=assistant".into(),
+            500,
+            "nope".into(),
+        ),
+    ]);
+    let (url, server) = serve(routes);
+    let agent = OpenCodeAgent::new().with_service(fixture(&url));
+    assert_eq!(
+        agent.ask("ses_test", "prompt", deadline, &cancel),
+        Err(Failure::RequestFailed)
+    );
+    assert_eq!(server.join().unwrap().len(), 6);
 }

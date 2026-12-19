@@ -8,7 +8,8 @@ use rune::{El, Tx};
 
 use super::super::controls::{PAUSE, Paint};
 use super::metrics::{
-    CAPSULE_INSET, NOTICE_HEIGHT, RECORDING_WINDOW, RESEARCH_WINDOW_EXTRA, ROW_GAP, ROW_HEIGHT,
+    CAPSULE_INSET, NOTICE_HEIGHT, RECORDING_WINDOW, ROW_GAP, ROW_HEIGHT, WindowLabs,
+    fixed_window_height,
 };
 use super::{Capsule, ControllerCommand};
 use crate::desktop::i18n::tr;
@@ -38,36 +39,25 @@ pub(super) fn room(pause: bool, mute: bool, radar: bool) -> f32 {
 /// notice, foot and switch rows) and a Labs › Meeting radar alert card
 /// stacked beside it would not fit. With the switch labs off it never grows.
 pub(super) fn fixed_window() -> (f32, f32) {
-    fixed_window_for(height(), crate::labs::meeting_radar())
+    fixed_window_with(height(), WindowLabs::current())
 }
 
-/// [`fixed_window`] with the switch rows' room and Meeting radar given.
-pub(super) fn fixed_window_for(switches: f32, radar: bool) -> (f32, f32) {
-    fixed_window_with_research(switches, radar, crate::labs::meeting_research())
-}
-
-/// [`fixed_window_for`] with Meeting research's card room given explicitly.
-pub(super) fn fixed_window_with_research(switches: f32, radar: bool, research: bool) -> (f32, f32) {
+/// [`fixed_window`] with the switch rows' room and the card labs given explicitly.
+pub(super) fn fixed_window_with(switches: f32, labs: WindowLabs) -> (f32, f32) {
     let open = super::panel::open_height_without_notice()
         + switches
         + NOTICE_HEIGHT
         + super::panel::LINK_FOOT
         + 2. * CAPSULE_INSET;
-    let card = if radar {
-        super::radar::WINDOW_EXTRA
-    } else {
-        0.
-    };
-    let research_extra = if research {
-        RESEARCH_WINDOW_EXTRA
-    } else {
-        0.
-    };
-    let window = RECORDING_WINDOW
-        .1
-        .max(super::panel::rest_window(None).1 + research_extra)
-        + research_extra;
-    (RECORDING_WINDOW.0, window.max(open + card + research_extra))
+    (
+        RECORDING_WINDOW.0,
+        fixed_window_height(
+            open,
+            RECORDING_WINDOW.1,
+            super::panel::rest_window(None).1,
+            labs,
+        ),
+    )
 }
 
 /// The switch rows the open pill draws over its copies, in order.
@@ -181,12 +171,12 @@ mod tests {
                 super::super::panel::LINK_FOOT,
                 switches,
             );
-            let card = if radar {
-                super::super::radar::WINDOW_EXTRA
-            } else {
-                0.
+            let labs = WindowLabs {
+                radar,
+                research: false,
             };
-            let window = fixed_window_with_research(switches, radar, false);
+            let card = labs.radar_extra();
+            let window = fixed_window_with(switches, labs);
             assert!(open.1 + card <= window.1, "{pause} {mute} {radar}");
             assert_eq!(window.0, RECORDING_WINDOW.0);
         }
@@ -196,11 +186,23 @@ mod tests {
     #[test]
     fn the_window_is_unchanged_with_the_switch_labs_off() {
         assert_eq!(
-            fixed_window_with_research(room(false, false, false), false, false),
+            fixed_window_with(
+                room(false, false, false),
+                WindowLabs {
+                    radar: false,
+                    research: false,
+                }
+            ),
             RECORDING_WINDOW
         );
         assert_eq!(
-            fixed_window_with_research(room(false, false, true), true, false),
+            fixed_window_with(
+                room(false, false, true),
+                WindowLabs {
+                    radar: true,
+                    research: false,
+                }
+            ),
             RECORDING_WINDOW
         );
     }

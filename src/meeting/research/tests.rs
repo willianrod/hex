@@ -25,34 +25,29 @@ fn system(start_ms: u64, end_ms: u64, text: &str) -> TranscriptEntry {
     entry(MeetingSource::System, start_ms, end_ms, text)
 }
 
-struct LabGuard;
-
-impl LabGuard {
-    fn enable() -> Self {
-        super::set_test_lab(true);
-        Self
-    }
-}
-
-impl Drop for LabGuard {
-    fn drop(&mut self) {
-        super::set_test_lab(false);
-    }
-}
-
 #[derive(Clone, Default)]
 struct Cards {
-    inner: Arc<(Mutex<Vec<Option<Card>>>, Condvar)>,
+    inner: Arc<(Mutex<Vec<CardUpdate>>, Condvar)>,
 }
 
 impl Cards {
-    fn push(&self, card: Option<Card>) {
+    fn push(&self, update: CardUpdate) {
         let (lock, cvar) = &*self.inner;
-        lock.lock().unwrap().push(card);
+        lock.lock().unwrap().push(update);
         cvar.notify_all();
     }
 
     fn all(&self) -> Vec<Option<Card>> {
+        self.inner
+            .0
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|update| update.card.clone())
+            .collect()
+    }
+
+    fn updates(&self) -> Vec<CardUpdate> {
         self.inner.0.lock().unwrap().clone()
     }
 
@@ -65,7 +60,7 @@ impl Cards {
         let started = Instant::now();
         let mut guard = lock.lock().unwrap();
         loop {
-            if let Some(last) = guard.last()
+            if let Some(last) = guard.last().map(|update| &update.card)
                 && ready(last)
             {
                 return Some(last.clone());
@@ -73,7 +68,12 @@ impl Cards {
             let left = timeout.checked_sub(started.elapsed())?;
             let (next, result) = cvar.wait_timeout(guard, left).unwrap();
             guard = next;
-            if result.timed_out() && guard.last().is_none_or(|last| !ready(last)) {
+            if result.timed_out()
+                && guard
+                    .last()
+                    .map(|update| &update.card)
+                    .is_none_or(|last| !ready(last))
+            {
                 return None;
             }
         }
@@ -293,13 +293,22 @@ fn detector_extension_does_not_retrigger_and_detects_a_spanning_phrase() {
 
     let extended = vec![mic(0, 2_000, "hello let me take a look at pricing")];
     let trigger = detector
-        .observe("m", &extended, DEFAULT_PHRASE, t0 + Duration::from_millis(100))
+        .observe(
+            "m",
+            &extended,
+            DEFAULT_PHRASE,
+            t0 + Duration::from_millis(100),
+        )
         .expect("a phrase spanning the extension triggers");
     assert_eq!(trigger.question.as_deref(), Some("at pricing"));
 
     // Extending or revising the tail after the phrase was consumed never
     // rescans and retriggers it, even well past the cooldown.
-    let revised = vec![mic(0, 3_000, "hello let me take a look at pricing and billing")];
+    let revised = vec![mic(
+        0,
+        3_000,
+        "hello let me take a look at pricing and billing",
+    )];
     assert_eq!(
         detector.observe(
             "m",
@@ -323,46 +332,6 @@ fn detector_extension_does_not_retrigger_and_detects_a_spanning_phrase() {
         ),
         None
     );
-}
-
-#[test]
-fn detector_cooldown_keys_the_normalized_phrase_and_question() {
-    let mut detector = Detector::new();
-    let t0 = Instant::now();
-    let seed = vec![mic(0, 1_000, "prime")];
-    assert_eq!(detector.observe("m", &seed, DEFAULT_PHRASE, t0), None);
-
-    let mut entries = vec![
-        mic(0, 1_000, "prime"),
-        mic(
-            1_000,
-            2_000,
-            "so um let me take a look at the billing decision",
-        ),
-    ];
-    let trigger = detector
-        .observe("m", &entries, DEFAULT_PHRASE, t0 + Duration::from_millis(100))
-        .expect("first trigger");
-    assert_eq!(trigger.question.as_deref(), Some("at the billing decision"));
-
-    // Different surrounding words and punctuation but the same normalized
-    // phrase/question are the repeated recognition the cooldown holds.
-    entries.push(mic(
-        2_000,
-        3_000,
-        "Okay, let me take a look at the billing decision.",
-    ));
-    assert_eq!(
-        detector.observe("m", &entries, DEFAULT_PHRASE, t0 + Duration::from_secs(1)),
-        None
-    );
-
-    // A genuinely different trailing question is a new request.
-    entries.push(mic(3_000, 4_000, "let me take a look at the launch date"));
-    let trigger = detector
-        .observe("m", &entries, DEFAULT_PHRASE, t0 + Duration::from_secs(2))
-        .expect("different question triggers");
-    assert_eq!(trigger.question.as_deref(), Some("at the launch date"));
 }
 
 #[test]
@@ -404,7 +373,10 @@ fn prompt_carries_metadata_bounded_transcript_focus_and_language() {
         "Sources:",
         "very old discussion",
     ] {
-        assert!(!prompt.contains(absent), "unexpected {absent:?} in {prompt}");
+        assert!(
+            !prompt.contains(absent),
+            "unexpected {absent:?} in {prompt}"
+        );
     }
     assert!(
         prompt.contains("You: earlier context line")
@@ -918,9 +890,12 @@ fn lab_off_and_meeting_change_invalidate_late_finish_results() {
             "{branch}: old generation invalidated"
         );
         let before = cards.all();
-        controller
-            .inner
-            .finish(generation, "m", "ses_test", Ok("Question: stale\nStale answer."));
+        controller.inner.finish(
+            generation,
+            "m",
+            "ses_test",
+            Ok("Question: stale\nStale answer."),
+        );
         assert_eq!(
             cards.all(),
             before,
@@ -981,3 +956,6 @@ fn closing_cancels_the_request_and_keeps_the_meeting_session_for_a_later_trigger
     assert_eq!(agent.asks().len(), 2);
     assert_eq!(agent.asks()[0].0, agent.asks()[1].0);
 }
+
+#[path = "tests/lifecycle.rs"]
+mod lifecycle;

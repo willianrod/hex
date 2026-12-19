@@ -1,0 +1,274 @@
+use std::sync::atomic::Ordering;
+use std::time::Duration;
+
+use super::*;
+
+fn wait_until(mut ready: impl FnMut() -> bool) {
+    let started = Instant::now();
+    while !ready() && started.elapsed() < Duration::from_secs(2) {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert!(ready(), "condition not met before timeout");
+}
+
+#[test]
+fn timeout_interrupts_the_remote_session_and_a_later_trigger_recreates_it() {
+    let _lab = LabGuard::enable();
+    let cards = Cards::default();
+    let sink = cards.clone();
+    let agent = Arc::new(
+        FakeAgent::default()
+            .with_creates([Ok("ses_timeout".into()), Ok("ses_retry".into())])
+            .with_asks([
+                Ask::Fail(Failure::TimedOut),
+                Ask::Reply("Question: retried\nSecond answer."),
+            ]),
+    );
+    let controller = Controller::new(agent.clone(), Arc::new(move |update| sink.push(update)));
+    let meta = metadata();
+    let t0 = Instant::now();
+    let mut entries = vec![mic(0, 1_000, "let me take a look at first")];
+    controller.prime("m", &[]);
+    assert!(controller.observe("m", &entries, &meta, true, t0));
+    let failed = cards
+        .wait_for(Duration::from_secs(2), |card| {
+            matches!(
+                card,
+                Some(Card {
+                    status: CardStatus::Failed(Failure::TimedOut),
+                    ..
+                })
+            )
+        })
+        .expect("timeout card");
+    assert!(matches!(
+        failed.unwrap().status,
+        CardStatus::Failed(Failure::TimedOut)
+    ));
+    wait_until(|| agent.interrupted().contains(&"ses_timeout".to_owned()));
+
+    entries.push(mic(2_000, 3_000, "let me take a look at retry"));
+    assert!(controller.observe(
+        "m",
+        &entries,
+        &meta,
+        true,
+        t0 + TRIGGER_COOLDOWN + Duration::from_secs(1)
+    ));
+    cards
+        .wait_for(Duration::from_secs(2), |card| {
+            matches!(
+                card,
+                Some(Card {
+                    status: CardStatus::Complete { answer },
+                    ..
+                }) if answer == "Second answer."
+            )
+        })
+        .expect("retry answer");
+    assert_eq!(agent.created().len(), 2, "a timed out session is recreated");
+    assert_eq!(agent.asks()[1].0, "ses_retry");
+}
+
+#[test]
+fn reconcile_lab_off_is_immediate_resets_detector_and_never_replays_off_speech() {
+    let lab = LabGuard::enable();
+    let cards = Cards::default();
+    let sink = cards.clone();
+    let agent = Arc::new(FakeAgent::default().with_asks([
+        Ask::WaitCancel,
+        Ask::Reply("Question: after on\nFresh answer."),
+    ]));
+    let controller = Controller::new(agent.clone(), Arc::new(move |update| sink.push(update)));
+    let meta = metadata();
+    let t0 = Instant::now();
+    let mut entries = vec![mic(0, 1_000, "let me take a look at first")];
+    controller.prime("m", &[]);
+    assert!(controller.observe("m", &entries, &meta, true, t0));
+    wait_until(|| !agent.asks().is_empty());
+
+    drop(lab);
+    reconcile_lab(false);
+    assert_eq!(
+        cards
+            .wait_for(Duration::from_secs(2), |card| card.is_none())
+            .expect("card clears immediately on lab off"),
+        None
+    );
+    wait_until(|| agent.interrupted().contains(&"ses_test".to_owned()));
+    assert!(
+        controller
+            .inner
+            .lock()
+            .active
+            .as_ref()
+            .map(|active| active.cancel.load(Ordering::Acquire))
+            .unwrap_or(true),
+        "in-flight work is cancelled"
+    );
+
+    // Speech heard while the lab is off, and even a tick still passing
+    // lab_on=true, is never evaluated or replayed when the lab returns.
+    entries.push(mic(2_000, 3_000, "let me take a look while off"));
+    assert!(!controller.observe("m", &entries, &meta, true, t0 + Duration::from_secs(1)));
+    let _lab = LabGuard::enable();
+    assert!(!controller.observe("m", &entries, &meta, true, t0 + Duration::from_secs(2)));
+    assert_eq!(agent.asks().len(), 1, "speech while off never triggers");
+    assert!(
+        cards.all().last() == Some(&None),
+        "no stale card reappears after re-enabling"
+    );
+
+    entries.push(mic(4_000, 5_000, "let me take a look after on"));
+    assert!(controller.observe(
+        "m",
+        &entries,
+        &meta,
+        true,
+        t0 + TRIGGER_COOLDOWN + Duration::from_secs(3)
+    ));
+    cards
+        .wait_for(Duration::from_secs(2), |card| {
+            matches!(
+                card,
+                Some(Card {
+                    status: CardStatus::Complete { answer },
+                    ..
+                }) if answer == "Fresh answer."
+            )
+        })
+        .expect("new speech after re-enabling triggers");
+    assert_eq!(agent.asks().len(), 2);
+}
+
+#[test]
+fn dismiss_and_new_trigger_invalidate_older_card_updates() {
+    let _lab = LabGuard::enable();
+    let cards = Cards::default();
+    let sink = cards.clone();
+    let agent = Arc::new(FakeAgent::default().with_asks([Ask::WaitCancel, Ask::WaitCancel]));
+    let controller = Controller::new(agent.clone(), Arc::new(move |update| sink.push(update)));
+    let meta = metadata();
+    let t0 = Instant::now();
+    let mut entries = vec![mic(0, 1_000, "let me take a look at old")];
+    controller.prime("m", &[]);
+    assert!(controller.observe("m", &entries, &meta, true, t0));
+    let old_generation = controller.generation();
+
+    let closed_generation = controller.dismiss();
+    assert!(closed_generation > old_generation);
+    controller.inner.finish(
+        old_generation,
+        "m",
+        "ses_test",
+        Ok("Question: late\nLate answer."),
+    );
+    assert!(
+        cards
+            .updates()
+            .iter()
+            .all(|update| update.generation != old_generation
+                || update
+                    .card
+                    .as_ref()
+                    .is_none_or(|card| !matches!(card.status, CardStatus::Complete { .. }))),
+        "a late completion after Close is rejected"
+    );
+    assert!(controller.inner.lock().card.is_none());
+
+    entries.push(mic(2_000, 3_000, "let me take a look at new"));
+    assert!(controller.observe(
+        "m",
+        &entries,
+        &meta,
+        true,
+        t0 + TRIGGER_COOLDOWN + Duration::from_secs(1)
+    ));
+    let new_generation = controller.generation();
+    assert!(new_generation > closed_generation);
+    controller.inner.finish(
+        old_generation,
+        "m",
+        "ses_test",
+        Ok("Question: stale\nStale answer."),
+    );
+    let latest = cards.updates().last().cloned().expect("working update");
+    assert_eq!(latest.generation, new_generation);
+    assert!(matches!(
+        latest.card.as_ref().map(|card| &card.status),
+        Some(CardStatus::Working)
+    ));
+    assert!(matches!(
+        controller
+            .inner
+            .lock()
+            .card
+            .as_ref()
+            .map(|card| &card.status),
+        Some(CardStatus::Working)
+    ));
+    // New trigger's own completion still lands on the right generation.
+    controller.inner.finish(
+        new_generation,
+        "m",
+        "ses_test",
+        Ok("Question: fresh\nFresh answer."),
+    );
+    let completed = cards
+        .wait_for(Duration::from_secs(2), |card| {
+            matches!(
+                card,
+                Some(Card {
+                    status: CardStatus::Complete { answer },
+                    ..
+                }) if answer == "Fresh answer."
+            )
+        })
+        .expect("new completion");
+    assert_eq!(completed.unwrap().question.as_deref(), Some("at new"));
+}
+
+#[test]
+fn detector_cooldown_keys_the_normalized_phrase_and_question() {
+    let mut detector = Detector::new();
+    let t0 = Instant::now();
+    let seed = vec![mic(0, 1_000, "prime")];
+    assert_eq!(detector.observe("m", &seed, DEFAULT_PHRASE, t0), None);
+
+    let mut entries = vec![
+        mic(0, 1_000, "prime"),
+        mic(
+            1_000,
+            2_000,
+            "so um let me take a look at the billing decision",
+        ),
+    ];
+    let trigger = detector
+        .observe(
+            "m",
+            &entries,
+            DEFAULT_PHRASE,
+            t0 + Duration::from_millis(100),
+        )
+        .expect("first trigger");
+    assert_eq!(trigger.question.as_deref(), Some("at the billing decision"));
+
+    // Different surrounding words and punctuation but the same normalized
+    // phrase/question are the repeated recognition the cooldown holds.
+    entries.push(mic(
+        2_000,
+        3_000,
+        "Okay, let me take a look at the billing decision.",
+    ));
+    assert_eq!(
+        detector.observe("m", &entries, DEFAULT_PHRASE, t0 + Duration::from_secs(1)),
+        None
+    );
+
+    // A genuinely different trailing question is a new request.
+    entries.push(mic(3_000, 4_000, "let me take a look at the launch date"));
+    let trigger = detector
+        .observe("m", &entries, DEFAULT_PHRASE, t0 + Duration::from_secs(2))
+        .expect("different question triggers");
+    assert_eq!(trigger.question.as_deref(), Some("at the launch date"));
+}

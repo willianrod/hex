@@ -407,7 +407,7 @@ pub(crate) fn apply(settings: &LabsSettings) {
     crate::shortcut_pause::reconcile(pause_menu());
     // Labs › Meeting radar: turning it off immediately restores call audio.
     crate::meeting::radar::reconcile_lab(meeting_radar());
-    // Labs › Meeting research: turning it off cancels in-flight requests.
+    // Labs › Meeting research: turning it off immediately cancels, interrupts, and clears cards.
     crate::meeting::research::reconcile_lab(meeting_research());
     #[cfg(target_os = "macos")]
     {

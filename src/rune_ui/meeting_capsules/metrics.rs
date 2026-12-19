@@ -55,6 +55,8 @@ pub(super) const PANEL_WIDTH: f32 = CAPSULE.panel_w;
 pub(super) const PANEL_RADIUS: f32 = CAPSULE.radius;
 /// Around the open panel's rows.
 pub(super) const PANEL_PAD: f32 = CAPSULE.row_inset;
+/// Inside the Radar and research cards beside the recording pill.
+pub(super) const CARD_PAD: f32 = PANEL_PAD + 4.0;
 pub(super) const HEADER_HEIGHT: f32 = CAPSULE.header_h;
 pub(super) const ROW_HEIGHT: f32 = CAPSULE.row_h;
 pub(super) const OPEN_HEADER: f32 = REST_HEIGHT + ROW_HEIGHT;
@@ -97,6 +99,62 @@ pub(super) const RESEARCH_ANSWER_MAX_HEIGHT: f32 = 168.0;
 /// Room reserved in the recording window for the research card and its gap.
 pub(super) const RESEARCH_CARD_MAX_HEIGHT: f32 = 280.0;
 pub(super) const RESEARCH_WINDOW_EXTRA: f32 = RESEARCH_CARD_MAX_HEIGHT + 8.0;
+
+/// The labs that stack a card beside the recording pill, and the window room
+/// each needs.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) struct WindowLabs {
+    pub(super) radar: bool,
+    pub(super) research: bool,
+}
+
+impl WindowLabs {
+    pub(super) fn current() -> Self {
+        Self {
+            radar: crate::labs::meeting_radar(),
+            research: crate::labs::meeting_research(),
+        }
+    }
+
+    pub(super) fn radar_extra(self) -> f32 {
+        if self.radar {
+            super::radar::WINDOW_EXTRA
+        } else {
+            0.0
+        }
+    }
+
+    pub(super) fn research_extra(self) -> f32 {
+        if self.research {
+            RESEARCH_WINDOW_EXTRA
+        } else {
+            0.0
+        }
+    }
+
+    pub(super) fn card_height(self) -> f32 {
+        self.radar_extra() + self.research_extra()
+    }
+
+    /// Adds room for stacked cards to a window sized to its drawn body.
+    pub(super) fn fit_cards(self, size: (f32, f32)) -> (f32, f32) {
+        if !self.radar && !self.research {
+            return size;
+        }
+        (
+            size.0.max(PANEL_WIDTH + 2.0 * CAPSULE_INSET),
+            size.1 + self.card_height(),
+        )
+    }
+}
+
+/// The fixed recording window's height: room for the open pill, the radar card,
+/// and the research card, including a resting card when research is on.
+pub(super) fn fixed_window_height(open: f32, base: f32, rest: f32, labs: WindowLabs) -> f32 {
+    let research = labs.research_extra();
+    let window = base.max(rest + research) + research;
+    window.max(open + labs.card_height())
+}
 /// The finished meeting's title and summary grow the panel on this.
 pub(super) const RECORDING_OPEN: Spring = Spring::new(0.42, 0.0);
 /// A start this quick never says "Starting…": the offer contracts straight

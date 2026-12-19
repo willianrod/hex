@@ -7,8 +7,7 @@ use rune::{Anim, Cursor, El, Spring, Transition, Tx, col, row, text};
 use rune_kit::{Button, ButtonVariant};
 
 use super::super::controls::{CAPSULE, Paint, PushSize, status_dot};
-use super::super::glass;
-use super::metrics::{PANEL_PAD, PANEL_RADIUS, PANEL_WIDTH};
+use super::metrics::{CARD_PAD, PANEL_RADIUS, PANEL_WIDTH};
 use super::state::State;
 use super::stay::Stay;
 use super::{Capsule, ControllerCommand};
@@ -243,7 +242,7 @@ pub(super) fn card(p: Paint, capsule: &Capsule) -> Option<El> {
         .role("status")
         .label(&header)
         .w(PANEL_WIDTH)
-        .padding(PANEL_PAD + 4.0)
+        .padding(CARD_PAD)
         .gap(6.0)
         .radius(PANEL_RADIUS)
         .clip_rounded(PANEL_RADIUS)
@@ -293,13 +292,7 @@ pub(super) fn card(p: Paint, capsule: &Capsule) -> Option<El> {
             .child(dismiss)
             .child(primary),
     );
-    Some(glass::dress(body, glass::Lift::Card, |mut body| {
-        body = body.fill(p.k.c.bg_base).border(p.hair, p.k.c.border_base);
-        for shadow in &p.k.elevation.overlay {
-            body = body.box_shadow(*shadow);
-        }
-        body
-    }))
+    Some(super::stack::card_shell(p, body))
 }
 
 #[cfg(all(test, target_os = "macos"))]

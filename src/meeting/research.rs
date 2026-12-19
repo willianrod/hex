@@ -41,7 +41,27 @@ pub(crate) fn set_test_lab(on: bool) {
     }
 }
 
-pub use context::{DEFAULT_PHRASE, build_prompt, meeting_metadata, trigger_in_text};
+#[cfg(test)]
+pub(crate) struct LabGuard;
+
+#[cfg(test)]
+impl LabGuard {
+    pub(crate) fn enable() -> Self {
+        set_test_lab(true);
+        Self
+    }
+}
+
+#[cfg(test)]
+impl Drop for LabGuard {
+    fn drop(&mut self) {
+        set_test_lab(false);
+    }
+}
+
+#[cfg(test)]
+pub use context::trigger_in_text;
+pub use context::{DEFAULT_PHRASE, build_prompt, load_metadata};
 pub use detector::Detector;
 
 /// Minimum wait before a repeated microphone recognition of the phrase can
@@ -94,6 +114,7 @@ pub enum Failure {
     NotRunning,
     Outdated,
     SessionFailed,
+    RequestFailed,
     WorkspaceUnavailable,
     ModelFailed,
     EmptyAnswer,
@@ -114,6 +135,14 @@ pub enum CardStatus {
 pub struct Card {
     pub question: Option<String>,
     pub status: CardStatus,
+}
+
+/// A card change stamped with the controller generation so late callbacks
+/// from a dismissed or replaced request can be rejected.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct CardUpdate {
+    pub generation: u64,
+    pub card: Option<Card>,
 }
 
 impl Card {
@@ -215,7 +244,7 @@ struct State {
 
 struct ControllerInner {
     agent: Arc<dyn Agent>,
-    on_card: Arc<dyn Fn(Option<Card>) + Send + Sync>,
+    on_card: Arc<dyn Fn(CardUpdate) + Send + Sync>,
     state: Mutex<State>,
     /// Set when the owning recording begins stopping, so no later tick of the
     /// same controller can prime or trigger again.
@@ -225,6 +254,16 @@ struct ControllerInner {
     session_create: Mutex<()>,
 }
 
+static CONTROLLERS: Mutex<Vec<Weak<ControllerInner>>> = Mutex::new(Vec::new());
+
+fn register_controller(inner: &Arc<ControllerInner>) {
+    let mut registry = CONTROLLERS
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    registry.retain(|weak| weak.strong_count() > 0);
+    registry.push(Arc::downgrade(inner));
+}
+
 impl ControllerInner {
     fn lock(&self) -> std::sync::MutexGuard<'_, State> {
         self.state
@@ -232,8 +271,8 @@ impl ControllerInner {
             .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
-    fn notify(&self, card: Option<Card>) {
-        (self.on_card)(card);
+    fn notify(&self, generation: u64, card: Option<Card>) {
+        (self.on_card)(CardUpdate { generation, card });
     }
 
     /// Cancels and forgets the active request, invalidating any late result.
@@ -254,14 +293,15 @@ impl ControllerInner {
         session: &str,
         result: Result<&str, Failure>,
     ) {
-        let notify = {
+        let (notify, interrupt) = {
             let mut state = self.lock();
             if state.generation != generation || state.meeting_id.as_deref() != Some(meeting_id) {
                 return;
             }
             state.active = None;
             let explicit = state.card.as_ref().and_then(|card| card.question.clone());
-            match result {
+            let mut interrupt = None;
+            let card = match result {
                 Ok(raw) => {
                     let mut card = state
                         .card
@@ -269,27 +309,54 @@ impl ControllerInner {
                         .unwrap_or_else(|| Card::working(explicit.clone()));
                     let _ = context::apply_reply(&mut card, explicit.as_deref(), raw)
                         .map_err(|failure| card.status = CardStatus::Failed(failure));
-                    state.card = Some(card.clone());
-                    Some(Some(card))
+                    card
                 }
                 Err(failure) => {
                     if failure == Failure::SessionLost && state.session.as_deref() == Some(session)
                     {
                         state.session = None;
                     }
+                    if failure == Failure::TimedOut && state.session.as_deref() == Some(session) {
+                        state.session = None;
+                        if !session.is_empty() {
+                            interrupt = Some((Arc::clone(&self.agent), session.to_owned()));
+                        }
+                    }
                     let mut card = state
                         .card
                         .clone()
                         .unwrap_or_else(|| Card::working(explicit));
                     card.status = CardStatus::Failed(failure);
-                    state.card = Some(card.clone());
-                    Some(Some(card))
+                    card
                 }
-            }
+            };
+            state.card = Some(card.clone());
+            (Some(card), interrupt)
         };
-        if let Some(card) = notify {
-            self.notify(card);
+        if let Some((agent, session)) = interrupt {
+            interrupt_async(agent, session);
         }
+        if let Some(card) = notify {
+            self.notify(generation, Some(card));
+        }
+    }
+
+    /// Turns matching off immediately: cancels in-flight work, clears the
+    /// card, and resets the detector so re-enabling never replays old speech.
+    /// Returns the remote session to interrupt when one may be running.
+    fn lab_off_now(&self) -> Option<(Arc<dyn Agent>, String)> {
+        let (generation, cleared, interrupt) = {
+            let mut state = self.lock();
+            state.detector.reset();
+            let interrupt = ControllerInner::cancel_active(&mut state);
+            let generation = state.generation;
+            let cleared = state.card.take().is_some();
+            (generation, cleared, interrupt)
+        };
+        if cleared {
+            self.notify(generation, None);
+        }
+        interrupt
     }
 }
 
@@ -312,16 +379,21 @@ pub struct Controller {
 }
 
 impl Controller {
-    pub fn new(agent: Arc<dyn Agent>, on_card: Arc<dyn Fn(Option<Card>) + Send + Sync>) -> Self {
-        Self {
-            inner: Arc::new(ControllerInner {
-                agent,
-                on_card,
-                state: Mutex::new(State::default()),
-                halted: AtomicBool::new(false),
-                session_create: Mutex::new(()),
-            }),
-        }
+    pub fn new(agent: Arc<dyn Agent>, on_card: Arc<dyn Fn(CardUpdate) + Send + Sync>) -> Self {
+        let inner = Arc::new(ControllerInner {
+            agent,
+            on_card,
+            state: Mutex::new(State::default()),
+            halted: AtomicBool::new(false),
+            session_create: Mutex::new(()),
+        });
+        register_controller(&inner);
+        Self { inner }
+    }
+
+    /// The controller's current card-update generation.
+    pub fn generation(&self) -> u64 {
+        self.inner.lock().generation
     }
 
     /// Records the current transcript edge without triggering.
@@ -346,15 +418,20 @@ impl Controller {
         if self.inner.halted.load(Ordering::Acquire) {
             return false;
         }
+        let lab_on = lab_on && lab_enabled();
         let mut interrupt: Option<(Arc<dyn Agent>, String)> = None;
-        let mut notify_clear = false;
+        let mut clear = None;
+        let mut working_update = None;
         let mut previous_session = None;
         let plan = {
             let mut state = self.inner.lock();
             if !lab_on {
                 state.detector.reset();
                 interrupt = ControllerInner::cancel_active(&mut state);
-                notify_clear = state.card.take().is_some();
+                let generation = state.generation;
+                if state.card.take().is_some() {
+                    clear = Some(generation);
+                }
                 None
             } else {
                 if state.meeting_id.as_deref() != Some(meeting_id) {
@@ -362,7 +439,10 @@ impl Controller {
                     state.meeting_id = Some(meeting_id.to_owned());
                     state.session = None;
                     state.detector.reset();
-                    notify_clear = state.card.take().is_some();
+                    let generation = state.generation;
+                    if state.card.take().is_some() {
+                        clear = Some(generation);
+                    }
                 }
                 let trigger = state
                     .detector
@@ -390,6 +470,10 @@ impl Controller {
                     });
                     state.active = Some(Arc::clone(&request));
                     state.card = Some(card.clone());
+                    working_update = Some(CardUpdate {
+                        generation,
+                        card: Some(card.clone()),
+                    });
                     Plan {
                         generation,
                         meeting_id: meeting_id.to_owned(),
@@ -405,13 +489,15 @@ impl Controller {
         if let Some((agent, session)) = interrupt {
             interrupt_async(agent, session);
         }
-        if notify_clear {
-            self.inner.notify(None);
+        if let Some(generation) = clear {
+            self.inner.notify(generation, None);
         }
         let Some(plan) = plan else {
             return false;
         };
-        self.inner.notify(Some(plan.card.clone()));
+        if let Some(update) = working_update {
+            self.inner.notify(update.generation, update.card);
+        }
         register_active(&plan.request);
         let inner = Arc::clone(&self.inner);
         let interrupt_session = previous_session;
@@ -422,18 +508,21 @@ impl Controller {
     }
 
     /// Closes the card from the capsule's Close button: cancels any in-flight
-    /// request without touching the UI thread, discards the card, and keeps
-    /// the meeting's research session for a later trigger. The caller clears
-    /// its local card; this deliberately does not invoke the card callback.
-    pub fn dismiss(&self) {
-        let interrupt = {
+    /// request without touching the UI thread, discards the card, keeps the
+    /// meeting's research session for a later trigger, and returns the new
+    /// generation so late callbacks can be rejected. The caller clears its
+    /// local card; this deliberately does not invoke the card callback.
+    pub fn dismiss(&self) -> u64 {
+        let (generation, interrupt) = {
             let mut state = self.inner.lock();
             state.card = None;
-            ControllerInner::cancel_active(&mut state)
+            let interrupt = ControllerInner::cancel_active(&mut state);
+            (state.generation, interrupt)
         };
         if let Some((agent, session)) = interrupt {
             interrupt_async(agent, session);
         }
+        generation
     }
 
     /// Stops work and clears state without invoking the card callback, for a
@@ -464,13 +553,7 @@ impl Controller {
     /// in-flight work, invalidates late results, clears the card, and resets
     /// the detector so re-enabling never replays old speech.
     pub fn lab_off(&self) {
-        let interrupt = {
-            let mut state = self.inner.lock();
-            state.detector.reset();
-            state.card = None;
-            ControllerInner::cancel_active(&mut state)
-        };
-        if let Some((agent, session)) = interrupt {
+        if let Some((agent, session)) = self.inner.lab_off_now() {
             interrupt_async(agent, session);
         }
     }
@@ -515,11 +598,10 @@ fn run_request(inner: Arc<ControllerInner>, plan: Plan, interrupt_session: Optio
         match existing {
             Some(session) => session,
             None => {
-                match inner.agent.create_session(
-                    &plan.title,
-                    plan.deadline,
-                    &plan.request.cancel,
-                ) {
+                match inner
+                    .agent
+                    .create_session(&plan.title, plan.deadline, &plan.request.cancel)
+                {
                     Ok(session) => {
                         let mut state = inner.lock();
                         if state.meeting_id.as_deref() == Some(&plan.meeting_id)
@@ -564,12 +646,9 @@ fn run_request(inner: Arc<ControllerInner>, plan: Plan, interrupt_session: Optio
         );
         return;
     }
-    let result = inner.agent.ask(
-        &session,
-        &plan.prompt,
-        plan.deadline,
-        &plan.request.cancel,
-    );
+    let result = inner
+        .agent
+        .ask(&session, &plan.prompt, plan.deadline, &plan.request.cancel);
     if cancelled(&plan.request.cancel) {
         return;
     }
@@ -620,11 +699,29 @@ fn active_interrupts() -> Vec<(Arc<dyn Agent>, String)> {
 }
 
 /// Keeps in-flight research in step with Labs › Meeting research: turning it
-/// off cancels active requests at once, before the next transcript pass
-/// clears the card.
+/// off immediately cancels active requests, interrupts their remote sessions,
+/// clears their cards, and resets detector state so re-enabling never replays
+/// speech heard while off.
 pub(crate) fn reconcile_lab(on: bool) {
-    if !on {
-        cancel_active_tokens();
+    if on {
+        return;
+    }
+    cancel_active_tokens();
+    let controllers: Vec<Arc<ControllerInner>> = {
+        let mut registry = CONTROLLERS
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        registry.retain(|weak| weak.strong_count() > 0);
+        registry.iter().filter_map(Weak::upgrade).collect()
+    };
+    let mut interrupts = Vec::new();
+    for controller in controllers {
+        if let Some(target) = controller.lab_off_now() {
+            interrupts.push(target);
+        }
+    }
+    for (agent, session) in interrupts {
+        interrupt_async(agent, session);
     }
 }
 

@@ -11,6 +11,7 @@ pub(super) const TRANSLATIONS: &[(&str, [&str; 6])] = &[
     ("Checking the meeting and workspace…", ["Sprawdzanie spotkania i obszaru roboczego…", "正在检查会议和工作区…", "会議とワークスペースを確認中…", "Meeting und Arbeitsbereich werden geprüft…", "Revisando la reunión y el espacio de trabajo…", "Перевіряю зустріч і робочий простір…"]),
     ("Update OpenCode 2 to use meeting research", ["Zaktualizuj OpenCode 2, aby korzystać z badania spotkań", "更新 OpenCode 2 以使用会议研究", "会議リサーチを使うには OpenCode 2 を更新してください", "Aktualisiere OpenCode 2, um die Meeting-Recherche zu nutzen", "Actualiza OpenCode 2 para usar la investigación de reuniones", "Оновіть OpenCode 2, щоб користуватися дослідженням зустрічей"]),
     ("Couldn't start the research session", ["Nie udało się rozpocząć sesji badania", "无法启动研究会话", "リサーチセッションを開始できませんでした", "Die Recherche-Sitzung konnte nicht gestartet werden", "No se pudo iniciar la sesión de investigación", "Не вдалося запустити сеанс дослідження"]),
+    ("The research request failed", ["Żądanie badania nie powiodło się", "研究请求失败", "リサーチリクエストに失敗しました", "Die Rechercheanfrage ist fehlgeschlagen", "La solicitud de investigación falló", "Не вдалося виконати запит дослідження"]),
     ("The research workspace isn't available", ["Obszar roboczy badania jest niedostępny", "研究工作区不可用", "リサーチ作業領域を利用できません", "Der Recherche-Arbeitsbereich ist nicht verfügbar", "El espacio de trabajo de investigación no está disponible", "Робоча область дослідження недоступна"]),
     ("The research model couldn't answer", ["Model badania nie mógł odpowiedzieć", "研究模型无法回答", "リサーチモデルが回答できませんでした", "Das Recherchemodell konnte nicht antworten", "El modelo de investigación no pudo responder", "Модель дослідження не змогла відповісти"]),
     ("The research agent returned no answer", ["Agent badania nie zwrócił odpowiedzi", "研究智能体没有返回回答", "リサーチエージェントが回答を返しませんでした", "Der Recherche-Agent hat keine Antwort geliefert", "El agente de investigación no devolvió una respuesta", "Агент дослідження не повернув відповіді"]),
@@ -38,6 +39,10 @@ pub(super) const FRENCH: &[(&str, &str)] = &[
     (
         "Couldn't start the research session",
         "Impossible de démarrer la session de recherche",
+    ),
+    (
+        "The research request failed",
+        "La demande de recherche a échoué",
     ),
     (
         "The research workspace isn't available",
@@ -83,6 +88,10 @@ pub(super) const PORTUGUESE: &[(&str, &str)] = &[
         "Não foi possível iniciar a sessão de pesquisa",
     ),
     (
+        "The research request failed",
+        "A solicitação de pesquisa falhou",
+    ),
+    (
         "The research workspace isn't available",
         "A área de trabalho de pesquisa não está disponível",
     ),
@@ -124,6 +133,10 @@ pub(super) const RUSSIAN: &[(&str, &str)] = &[
     (
         "Couldn't start the research session",
         "Не удалось запустить сеанс исследования",
+    ),
+    (
+        "The research request failed",
+        "Не удалось выполнить запрос исследования",
     ),
     (
         "The research workspace isn't available",
@@ -169,6 +182,10 @@ pub(super) const HUNGARIAN: &[(&str, &str)] = &[
         "Nem sikerült elindítani a kutatási munkamenetet",
     ),
     (
+        "The research request failed",
+        "A kutatási kérés nem sikerült",
+    ),
+    (
         "The research workspace isn't available",
         "A kutatási munkaterület nem érhető el",
     ),
@@ -210,6 +227,10 @@ pub(super) const TURKISH: &[(&str, &str)] = &[
     (
         "Couldn't start the research session",
         "Araştırma oturumu başlatılamadı",
+    ),
+    (
+        "The research request failed",
+        "Araştırma isteği başarısız oldu",
     ),
     (
         "The research workspace isn't available",

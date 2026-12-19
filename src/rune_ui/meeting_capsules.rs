@@ -72,6 +72,7 @@ mod radar;
 mod recording_switches;
 mod research;
 mod screen;
+mod stack;
 mod stage;
 mod state;
 mod stay;
@@ -422,8 +423,9 @@ impl Capsule {
     }
 
     /// Closed from this moment; the window hides once the surface has gone.
+    /// Research work is stopped by the lifecycle events that actually end the
+    /// recording, so a call-ended prompt hiding the pill does not kill it.
     fn close(&mut self) {
-        self.research.stop();
         let mut state = std::mem::replace(&mut self.state, State::Empty);
         if let State::Offer { rearm, .. } = &mut state {
             *rearm = None;
@@ -692,23 +694,19 @@ impl Pill {
             let mut installed = false;
             while pill.records(&id) {
                 std::thread::sleep(Duration::from_secs(1));
-                if pill.reconcile().as_ref() != Some(&id) {
-                    continue;
-                }
+                let visible = pill.reconcile().as_ref() == Some(&id);
                 let lab_on = crate::labs::meeting_research();
                 let stopping = pill.lock().stopping(&id);
-                if !lab_on || stopping {
-                    if let Some(current) = &controller {
-                        if stopping {
-                            current.halt();
-                        } else if installed {
-                            current.lab_off();
-                        }
+                if stopping {
+                    if let Some(current) = controller.take() {
+                        current.halt();
                     }
-                    if installed {
-                        research::uninstall(&pill.handle);
-                        installed = false;
-                    }
+                } else if !lab_on && let Some(current) = &controller {
+                    current.lab_off();
+                }
+                if (!lab_on || stopping) && installed {
+                    research::uninstall(&pill.handle);
+                    installed = false;
                 }
                 let (entries, changed) = match reader.read_shared(&id) {
                     Ok(read) => read,
@@ -728,27 +726,23 @@ impl Pill {
                         controller = Some(current);
                         fresh = true;
                     }
-                    if !installed
-                        && let Some(current) = &controller
-                    {
-                        research::install(&pill.handle, current.clone());
+                    if !installed && let Some(current) = &controller {
+                        research::install(&pill.handle, current.clone(), &id);
                         installed = true;
                     }
-                    if !fresh
-                        && let Some(current) = &controller
-                    {
+                    if !fresh && let Some(current) = &controller {
                         let title = pill
                             .lock()
                             .recording
                             .as_ref()
                             .map(|recording| recording.title.clone())
                             .unwrap_or_default();
-                        let metadata = meeting::research::meeting_metadata(&id, &title);
+                        let metadata = meeting::research::load_metadata(&id, &title);
                         current.observe(&id, &entries, &metadata, true, Instant::now());
                     }
                 }
                 let radar_update = radar_session.observe(&id, &entries, changed);
-                if !changed && radar_update.is_none() {
+                if !visible || (!changed && radar_update.is_none()) {
                     continue;
                 }
                 let id = id.clone();
@@ -817,6 +811,11 @@ impl MeetingCapsules {
                 // recording of the screen leaves them out, as far as the OS can.
                 .options(rune::OverlayOptions {
                     exclude_from_capture: capsule_exclude_from_capture(),
+                    keys: if cfg!(target_os = "macos") {
+                        rune::KeyPolicy::OnDemand
+                    } else {
+                        rune::KeyPolicy::None
+                    },
                     ..Default::default()
                 })
                 // Hidden meeting capsules hold no GPU surface, swapchain, or HWND
@@ -828,7 +827,7 @@ impl MeetingCapsules {
                 spec
             };
             let handle = app.overlay(
-                spec.poll(poll),
+                spec.on_key(research::overlay_key).poll(poll),
                 Capsule {
                     state: State::Empty,
                     presentation: Default::default(),
@@ -3365,7 +3364,13 @@ mod tests {
             let theme = if dark { "dark" } else { "light" };
             let file = format!("meeting-capsule-research-{theme}");
             let path = folder.join(format!("{file}.png"));
-            let size = recording_switches::fixed_window_with_research(0.0, false, true);
+            let size = recording_switches::fixed_window_with(
+                0.0,
+                WindowLabs {
+                    radar: false,
+                    research: true,
+                },
+            );
             let (mut rt, _, _) = runtime(live_recording("fixture"), false, dark, size);
             rt.update(|c, _| {
                 fixture_scope(c);

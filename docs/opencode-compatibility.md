@@ -117,8 +117,13 @@ authenticated HTTP transport above, never starting or probing anything:
   payloads are ignored, and only messages newer than the pre-prompt baseline
   count.
 - `POST /api/session/{id}/interrupt?resume=false` cancels a running request.
-  A 404 `SessionNotFoundError` clears the cached session so a later trigger
-  creates a new one.
+  Interrupts are best effort, bounded by a short transport deadline, and still
+  attempt the loopback POST while the lab is off or Hex is quitting. A 404
+  `SessionNotFoundError` clears the cached session so a later trigger creates a
+  new one. A `failed` outcome maps to a model failure, `interrupted` to a
+  cancelled request, and a timeout interrupts and forgets the session so the
+  next trigger recreates it. Earlier `tool-calls` messages are never returned
+  as the final answer.
 
 Verified against the published OpenAPI reference and a running OpenCode
 2.5.1 service (session creation with `agent`, `location`, and `permissions`
