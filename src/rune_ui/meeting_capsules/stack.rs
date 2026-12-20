@@ -1,24 +1,34 @@
-//! Shared placement and shell for the cards stacked beside the recording
-//! pill: Radar's alert card and the research card.
+//! Shared placement, header, and shell for the cards stacked beside the
+//! recording pill: Radar's alert card and the research card.
 
-use rune::{Cursor, El, Tx, col};
+use rune::{Color, Cursor, El, Tx, col, row, text};
 use rune_kit::{Button, ButtonVariant};
 
-use super::super::controls::{CAPSULE, Paint, PushSize};
+use super::super::controls::{CAPSULE, Paint, PushSize, status_dot};
 use super::super::glass;
-use super::metrics::CAPSULE_INSET;
+use super::metrics::{CAPSULE_INSET, CARD_PAD, PANEL_RADIUS, PANEL_WIDTH};
 use super::{Capsule, State};
+
+/// Whether a stacked card's push button is the card's one accent action or a
+/// neutral secondary action.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum CardEmphasis {
+    Primary,
+    Secondary,
+}
 
 /// Places a capsule's body in its window's corner, stacking any active
 /// Labs › Meeting radar alert card and Meeting research card quietly
-/// beside the recording pill.
-pub(super) fn in_corner(capsule: &Capsule, body: El) -> El {
+/// beside the recording pill or call-ended notice.
+pub(super) fn in_corner(p: Paint, capsule: &Capsule, body: El) -> El {
     let recording = matches!(capsule.drawn(), Some(State::Recording { .. }));
-    let alert = recording
-        .then(|| super::radar::card(glass::paint(true, capsule.scale.get()), capsule))
-        .flatten();
-    let research = recording
-        .then(|| super::research::card(glass::paint(true, capsule.scale.get()), capsule))
+    let showing_research = matches!(
+        capsule.drawn(),
+        Some(State::Recording { .. } | State::CallEnded { .. })
+    );
+    let alert = recording.then(|| super::radar::card(p, capsule)).flatten();
+    let research = showing_research
+        .then(|| super::research::card(p, capsule))
         .flatten();
     let column = col()
         .key("capsule")
@@ -47,6 +57,45 @@ pub(super) fn in_corner(capsule: &Capsule, body: El) -> El {
     }
 }
 
+/// The common surface of a stacked card body: width, padding, corner, and
+/// pointer hit area. Callers add their own role, gap, and content.
+pub(super) fn card_body(key: &'static str) -> El {
+    col()
+        .key(key)
+        .w(PANEL_WIDTH)
+        .padding(CARD_PAD)
+        .radius(PANEL_RADIUS)
+        .clip_rounded(PANEL_RADIUS)
+        .hit()
+}
+
+/// The status dot and first text line shared by the stacked cards.
+pub(super) fn card_header(
+    p: Paint,
+    row_key: &'static str,
+    header_key: &'static str,
+    dot: Color,
+    header: String,
+) -> El {
+    row()
+        .key(row_key)
+        .w_full()
+        .gap(8.0)
+        .center_y()
+        .child(status_dot(dot))
+        .child(
+            text(header)
+                .key(header_key)
+                .font(p.strong())
+                .color(p.text())
+                .max_lines(2)
+                .wrap()
+                .grow(1.0)
+                .min_w(0.0)
+                .a11y_hidden(),
+        )
+}
+
 /// Dresses a card body in the capsule's card surface: plain base fill, border,
 /// and overlay elevation, or the glass shell when that lab is on.
 pub(super) fn card_shell(p: Paint, body: El) -> El {
@@ -65,15 +114,15 @@ pub(super) fn card_button(
     p: Paint,
     key: &'static str,
     label: &str,
-    primary: bool,
+    emphasis: CardEmphasis,
     on_press: impl Fn(&mut Capsule, &mut Tx) + 'static,
 ) -> El {
+    let variant = match emphasis {
+        CardEmphasis::Primary => ButtonVariant::Contrast,
+        CardEmphasis::Secondary => ButtonVariant::Neutral,
+    };
     Button::new(label)
-        .variant(if primary {
-            ButtonVariant::Contrast
-        } else {
-            ButtonVariant::Neutral
-        })
+        .variant(variant)
         .build_small_push(p.k)
         .key(key)
         .radius(CAPSULE.inner(CAPSULE.button_inset))

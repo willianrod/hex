@@ -232,6 +232,7 @@ stacks in a column; reserve `ty.mono` for code, paths, and commands only.
 | Confirmation | `capsule_confirm`: no icon, title + description on the 16 pt rail, equal-width Keep (neutral) and Danger buttons at inset 8, hugs content |
 | Countdown | Ring round the control that will act (✕, Undo, app icon); no drain bars |
 | Hint | `p.meta()` in `success` with a 12 pt check ("Copied") |
+| Research card | Beside the recording pill or call-ended notice: 252 wide (`CAPSULE.panel_w`), 10 padding (`CARD_PAD`, the capsule row inset plus 4), `p.strong()` question and `p.description()` status, answer, and failure copy; the answer scrolls within `RESEARCH_ANSWER_MAX_HEIGHT` (168), the whole card within `RESEARCH_CARD_MAX_HEIGHT` (280), and the recording/call-ended window reserves `RESEARCH_WINDOW_EXTRA` (280 + 8 gap) while Labs › Meeting research is on. Named tokens live in `meeting_capsules/metrics.rs`. |
 
 ## Hex pieces
 

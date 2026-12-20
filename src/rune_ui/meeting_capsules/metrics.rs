@@ -112,7 +112,7 @@ impl WindowLabs {
     pub(super) fn current() -> Self {
         Self {
             radar: crate::labs::meeting_radar(),
-            research: crate::labs::meeting_research(),
+            research: crate::meeting::research::lab_enabled(),
         }
     }
 
@@ -146,6 +146,22 @@ impl WindowLabs {
             size.1 + self.card_height(),
         )
     }
+
+    /// Adds the research card's room to an accepted offer's window, whose
+    /// height already reserves the Radar card the recording window includes.
+    pub(super) fn fit_inherited(self, size: (f32, f32)) -> (f32, f32) {
+        (size.0, size.1 + self.research_extra())
+    }
+}
+
+/// The call-ended capsule's window, with room for the research card while
+/// the meeting still records.
+pub(super) fn call_ended_window_size() -> (f32, f32) {
+    WindowLabs {
+        radar: false,
+        research: crate::meeting::research::lab_enabled(),
+    }
+    .fit_cards((CALL_ENDED_PANEL_WIDTH, MEETING_PANEL_HEIGHT))
 }
 
 /// The three heights the fixed recording window balances: the fully open

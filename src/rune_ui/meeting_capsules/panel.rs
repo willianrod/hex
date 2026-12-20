@@ -530,7 +530,7 @@ fn result(
                 .child(contents),
         )
         .on_hover_change(|c: &mut Capsule, inside, _| c.set_hovered(inside));
-    super::stack::in_corner(capsule, presence::anchored(capsule, body))
+    super::stack::in_corner(p, capsule, presence::anchored(capsule, body))
 }
 
 /// A fast worker can report every phase within a few frames. Keep one text
@@ -1162,7 +1162,7 @@ pub(super) fn recording(p: Paint, capsule: &Capsule, shown: &Recording, held: Op
     } else {
         body
     };
-    let surface = super::stack::in_corner(capsule, presence::anchored(capsule, body));
+    let surface = super::stack::in_corner(p, capsule, presence::anchored(capsule, body));
     // Windows sizes this window to what it draws, so it is only as large as
     // the pill at rest: the drawn pill opens the recording, and the whole
     // window keeps it open. A pointer that outruns the opening pill, or
@@ -1425,13 +1425,6 @@ impl Capsule {
     }
 
     fn ask_recording_window(&mut self, at_rest: bool) {
-        // A recording an offer opened keeps that window while it records;
-        // once capture ends the finished panel sizes its own.
-        if matches!(self.state, State::Recording { .. })
-            && self.presentation.inherits_offer_window()
-        {
-            return;
-        }
         let Some(want) = self.recording_window_want() else {
             return;
         };
@@ -1446,6 +1439,11 @@ impl Capsule {
     /// The window this capsule's surface needs: the pill, the open panel,
     /// the finalizing panel, or the ready panel.
     fn recording_window_want(&self) -> Option<(f32, f32)> {
+        if matches!(self.state, State::Recording { .. })
+            && self.presentation.inherits_offer_window()
+        {
+            return Some(WindowLabs::current().fit_inherited(self.presentation.window()));
+        }
         match &self.state {
             State::Recording {
                 recording: shown,

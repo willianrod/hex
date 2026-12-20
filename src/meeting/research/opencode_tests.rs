@@ -5,7 +5,7 @@ use serde_json::Value;
 
 use super::*;
 use crate::desktop::opencode_service::Missing;
-use crate::desktop::opencode_service::tests::{fixture, serve};
+use crate::desktop::opencode_service::tests::{fixture, register, serve};
 use crate::meeting::research::{Agent, Deadline, LabGuard, RequestContext, SessionId};
 
 const EMPTY_MESSAGES: &str = r#"{"data":[],"cursor":{"previous":null,"next":null}}"#;
@@ -95,6 +95,70 @@ fn completed_session(session: &str, outcome: &str) -> (String, u16, String) {
     )
 }
 
+fn read_only_permissions() -> Value {
+    Value::Array(
+        READ_ONLY_PERMISSIONS
+            .iter()
+            .map(|rule| {
+                serde_json::json!({
+                    "action": rule.action,
+                    "resource": rule.resource,
+                    "effect": rule.effect,
+                })
+            })
+            .collect(),
+    )
+}
+
+fn verified_session(id: &str) -> (String, u16, String) {
+    verified_session_response(id, Some("plan"), Some(read_only_permissions()))
+}
+
+fn verified_session_response(
+    id: &str,
+    agent: Option<&str>,
+    permissions: Option<Value>,
+) -> (String, u16, String) {
+    let mut data = serde_json::Map::new();
+    if let Some(agent) = agent {
+        data.insert("agent".into(), Value::String(agent.into()));
+    }
+    if let Some(permissions) = permissions {
+        data.insert("permissions".into(), permissions);
+    }
+    (
+        format!("GET /api/session/{id}"),
+        200,
+        serde_json::json!({ "data": Value::Object(data) }).to_string(),
+    )
+}
+
+struct StateHome {
+    previous: Option<std::ffi::OsString>,
+}
+
+impl StateHome {
+    fn set(root: &std::path::Path) -> Self {
+        let previous = std::env::var_os("XDG_STATE_HOME");
+        // SAFETY: nextest runs each test in its own process, and this guard
+        // restores the variable before the test process exits.
+        unsafe { std::env::set_var("XDG_STATE_HOME", root) };
+        Self { previous }
+    }
+}
+
+impl Drop for StateHome {
+    fn drop(&mut self) {
+        // SAFETY: this test process owns the variable while the guard lives.
+        unsafe {
+            match &self.previous {
+                Some(previous) => std::env::set_var("XDG_STATE_HOME", previous),
+                None => std::env::remove_var("XDG_STATE_HOME"),
+            }
+        }
+    }
+}
+
 #[test]
 fn create_session_uses_the_latest_workspace_plan_agent_and_read_only_rules() {
     let _lab = LabGuard::enable();
@@ -121,6 +185,7 @@ fn create_session_uses_the_latest_workspace_plan_agent_and_read_only_rules() {
             200,
             r#"{"data":{"id":"ses_research"}}"#.into(),
         ),
+        verified_session("ses_research"),
     ]);
     let agent = OpenCodeAgent::new().with_service(fixture(&url));
     let id = agent
@@ -132,7 +197,12 @@ fn create_session_uses_the_latest_workspace_plan_agent_and_read_only_rules() {
         .unwrap();
     assert_eq!(id.as_str(), "ses_research");
     let received = server.join().unwrap();
-    assert_eq!(received.len(), 2);
+    assert_eq!(received.len(), 3);
+    assert!(
+        received[2]
+            .0
+            .starts_with("GET /api/session/ses_research HTTP/1.1")
+    );
     let body: Value = serde_json::from_slice(&received[1].1).unwrap();
     assert_eq!(body["title"], "Hex research · Design sync");
     assert_eq!(body["agent"], "plan");
@@ -193,6 +263,83 @@ fn create_session_uses_the_latest_workspace_plan_agent_and_read_only_rules() {
 }
 
 #[test]
+fn create_session_refuses_when_read_only_enforcement_is_not_verified() {
+    let _lab = LabGuard::enable();
+    let deadline = Deadline::after(Duration::from_secs(30));
+    let cancel = AtomicBool::new(false);
+    let list = || {
+        (
+            "GET /api/session?order=desc&limit=50".into(),
+            200,
+            r#"{"data":[],"cursor":{"previous":null,"next":null}}"#.into(),
+        )
+    };
+    let created = || {
+        (
+            "POST /api/session".into(),
+            200,
+            r#"{"data":{"id":"ses_research"}}"#.into(),
+        )
+    };
+    let mut reordered = read_only_permissions();
+    reordered.as_array_mut().unwrap().swap(1, 2);
+    let mut extra_allow = read_only_permissions();
+    extra_allow.as_array_mut().unwrap().push(serde_json::json!({
+        "action": "edit",
+        "resource": "*",
+        "effect": "allow"
+    }));
+    let cases = [
+        (
+            "agent mismatch",
+            verified_session_response("ses_research", Some("build"), Some(read_only_permissions())),
+        ),
+        (
+            "missing agent",
+            verified_session_response("ses_research", None, Some(read_only_permissions())),
+        ),
+        (
+            "missing permissions",
+            verified_session_response("ses_research", Some("plan"), None),
+        ),
+        (
+            "reordered permissions",
+            verified_session_response("ses_research", Some("plan"), Some(reordered)),
+        ),
+        (
+            "extra allow",
+            verified_session_response("ses_research", Some("plan"), Some(extra_allow)),
+        ),
+        (
+            "read-back HTTP failure",
+            ("GET /api/session/ses_research".into(), 500, "nope".into()),
+        ),
+        (
+            "read-back parse failure",
+            (
+                "GET /api/session/ses_research".into(),
+                200,
+                "not json".into(),
+            ),
+        ),
+    ];
+    for (label, verification) in cases {
+        let (url, server) = serve(vec![list(), created(), verification]);
+        let agent = OpenCodeAgent::new().with_service(fixture(&url));
+        assert_eq!(
+            agent.create_for("Hex research · Verify", deadline, &cancel),
+            Err(Failure::ReadOnlyUnverified),
+            "{label}"
+        );
+        assert_eq!(
+            server.join().unwrap().len(),
+            3,
+            "{label}: an unverified session is reported before any prompt"
+        );
+    }
+}
+
+#[test]
 fn workspace_lookup_and_location_failures_surface_workspace_unavailable() {
     let _lab = LabGuard::enable();
     let deadline = Deadline::after(Duration::from_secs(30));
@@ -210,6 +357,7 @@ fn workspace_lookup_and_location_failures_surface_workspace_unavailable() {
             200,
             r#"{"data":{"id":"ses_empty"}}"#.into(),
         ),
+        verified_session("ses_empty"),
     ]);
     let agent = OpenCodeAgent::new().with_service(fixture(&url));
     assert_eq!(
@@ -220,7 +368,7 @@ fn workspace_lookup_and_location_failures_surface_workspace_unavailable() {
         "ses_empty"
     );
     let received = server.join().unwrap();
-    assert_eq!(received.len(), 2);
+    assert_eq!(received.len(), 3);
     let body: Value = serde_json::from_slice(&received[1].1).unwrap();
     assert!(body.get("location").is_none());
 
@@ -582,15 +730,46 @@ fn missing_service_kinds_map_to_not_running_and_outdated() {
 }
 
 #[test]
-fn interrupt_posts_with_resume_false() {
+fn discovery_maps_missing_registration_and_outdated_service() {
     let _lab = LabGuard::enable();
+    let root = std::env::temp_dir().join(format!(
+        "hex-research-discovery-{}-{:?}",
+        std::process::id(),
+        std::thread::current().id()
+    ));
+    let _ = std::fs::remove_dir_all(&root);
+    let _home = StateHome::set(&root);
+    let deadline = Deadline::after(Duration::from_secs(30));
+    let cancel = AtomicBool::new(false);
+    let agent = OpenCodeAgent::new();
+
+    // No registration at all: the adapter reports OpenCode isn't running.
+    assert_eq!(
+        agent.create_for("Hex research · Missing", deadline, &cancel),
+        Err(Failure::NotRunning)
+    );
+
+    // A registered loopback service that lacks /api/info is outdated.
+    let state = root.join("opencode");
+    std::fs::create_dir_all(&state).unwrap();
+    let (url, server) = serve(vec![("GET /api/info".into(), 404, "Not Found".into())]);
+    register(&state, "service.json", &url, 42);
+    assert_eq!(
+        agent.create_for("Hex research · Outdated", deadline, &cancel),
+        Err(Failure::Outdated)
+    );
+    server.join().unwrap();
+    drop(_home);
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+fn post_interrupt_with(agent: impl FnOnce(&str) -> OpenCodeAgent) {
     let (url, server) = serve(vec![(
         "POST /api/session/ses_test/interrupt?resume=false".into(),
         200,
         r#"{"interrupted":false}"#.into(),
     )]);
-    let agent = OpenCodeAgent::new().with_service(fixture(&url));
-    agent.interrupt(&session("ses_test"));
+    agent(&url).interrupt(&session("ses_test"));
     let received = server.join().unwrap();
     assert_eq!(received.len(), 1);
     assert!(
@@ -601,21 +780,14 @@ fn interrupt_posts_with_resume_false() {
 }
 
 #[test]
+fn interrupt_posts_with_resume_false() {
+    let _lab = LabGuard::enable();
+    post_interrupt_with(|url| OpenCodeAgent::new().with_service(fixture(url)));
+}
+
+#[test]
 fn interrupt_posts_when_the_lab_is_off() {
-    let (url, server) = serve(vec![(
-        "POST /api/session/ses_test/interrupt?resume=false".into(),
-        200,
-        r#"{"interrupted":false}"#.into(),
-    )]);
-    let agent = OpenCodeAgent::new().with_service(fixture(&url));
-    agent.interrupt(&session("ses_test"));
-    let received = server.join().unwrap();
-    assert_eq!(received.len(), 1);
-    assert!(
-        received[0]
-            .0
-            .starts_with("POST /api/session/ses_test/interrupt?resume=false HTTP/1.1")
-    );
+    post_interrupt_with(|url| OpenCodeAgent::new().with_service(fixture(url)));
 }
 
 #[test]
@@ -636,20 +808,7 @@ fn interrupt_posts_while_quitting_in_a_clean_child_process() {
     crate::desktop::process_exit::begin_quitting_for_test();
     assert!(crate::desktop::process_exit::quitting());
     assert!(!crate::meeting::research::lab_enabled());
-    let (url, server) = serve(vec![(
-        "POST /api/session/ses_test/interrupt?resume=false".into(),
-        200,
-        r#"{"interrupted":false}"#.into(),
-    )]);
-    let agent = OpenCodeAgent::new().with_service(fixture(&url));
-    agent.interrupt(&session("ses_test"));
-    let received = server.join().unwrap();
-    assert_eq!(received.len(), 1);
-    assert!(
-        received[0]
-            .0
-            .starts_with("POST /api/session/ses_test/interrupt?resume=false HTTP/1.1")
-    );
+    post_interrupt_with(|url| OpenCodeAgent::new().with_service(fixture(url)));
 }
 
 #[test]

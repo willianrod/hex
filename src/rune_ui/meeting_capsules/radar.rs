@@ -3,11 +3,10 @@
 
 use std::time::{Duration, Instant};
 
-use rune::{Anim, El, Spring, Transition, Tx, col, row, text};
+use rune::{Anim, El, Spring, Transition, Tx, row, text};
 
-use super::super::controls::{Paint, status_dot};
-use super::metrics::{CARD_PAD, PANEL_RADIUS, PANEL_WIDTH};
-use super::stack::card_button;
+use super::super::controls::Paint;
+use super::stack::{self, CardEmphasis, card_button};
 use super::state::State;
 use super::stay::Stay;
 use super::{Capsule, ControllerCommand};
@@ -194,64 +193,65 @@ pub(super) fn card(p: Paint, capsule: &Capsule) -> Option<El> {
     let header = alert_header(&active.alert);
     let muted = crate::meeting::playback_muted();
     let primary = if muted {
-        card_button(p, "radar-unmute", tr("Unmute"), true, |c, tx| {
-            crate::meeting::radar::set_playback_muted(false);
-            c.send(ControllerCommand::SetPlaybackMuted(false));
-            c.radar.dismiss();
-            c.stir(tx);
-        })
+        card_button(
+            p,
+            "radar-unmute",
+            tr("Unmute"),
+            CardEmphasis::Primary,
+            |c, tx| {
+                crate::meeting::radar::set_playback_muted(false);
+                c.send(ControllerCommand::SetPlaybackMuted(false));
+                c.radar.dismiss();
+                c.stir(tx);
+            },
+        )
     } else {
-        card_button(p, "radar-open", tr("Open"), true, |c, tx| {
-            if let (Some(open), Some(State::Recording { recording, .. })) =
-                (&c.open_meeting, c.drawn())
-            {
-                open(recording.id.clone());
-            }
+        card_button(
+            p,
+            "radar-open",
+            tr("Open"),
+            CardEmphasis::Primary,
+            |c, tx| {
+                if let (Some(open), Some(State::Recording { recording, .. })) =
+                    (&c.open_meeting, c.drawn())
+                {
+                    open(recording.id.clone());
+                }
+                c.radar.dismiss();
+                c.stir(tx);
+            },
+        )
+    };
+    let dismiss = card_button(
+        p,
+        "radar-dismiss",
+        tr("Dismiss"),
+        CardEmphasis::Secondary,
+        |c, tx| {
             c.radar.dismiss();
             c.stir(tx);
-        })
-    };
-    let dismiss = card_button(p, "radar-dismiss", tr("Dismiss"), false, |c, tx| {
-        c.radar.dismiss();
-        c.stir(tx);
-    });
+        },
+    );
 
-    let mut body = col()
-        .key("radar-alert")
+    let mut body = stack::card_body("radar-alert")
         .role("status")
         .label(&header)
-        .w(PANEL_WIDTH)
-        .padding(CARD_PAD)
         .gap(6.0)
-        .radius(PANEL_RADIUS)
-        .clip_rounded(PANEL_RADIUS)
         .opacity(opacity)
         .opacity_motion(Anim::INSTANT)
         .motion(Spring::NONE)
         .transition(Transition::none())
-        .hit()
         .on_hover_change(|c: &mut Capsule, inside, tx| {
             c.radar.set_hovered(inside);
             c.stir(tx);
         })
-        .child(
-            row()
-                .key("radar-header-row")
-                .gap(8.0)
-                .center_y()
-                .child(status_dot(p.accent()))
-                .child(
-                    text(header)
-                        .key("radar-header")
-                        .font(p.k.ty.ui_medium)
-                        .color(p.text())
-                        .max_lines(2)
-                        .wrap()
-                        .grow(1.0)
-                        .min_w(0.0)
-                        .a11y_hidden(),
-                ),
-        );
+        .child(stack::card_header(
+            p,
+            "radar-header-row",
+            "radar-header",
+            p.accent(),
+            header,
+        ));
     if !active.alert.context.is_empty() {
         body = body.child(
             text(active.alert.context.clone())

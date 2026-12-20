@@ -159,6 +159,41 @@ unsafe extern "C" {
     static kCFRunLoopCommonModes: *const c_void;
 }
 
+fn note_research_escape_key(event_type: u32, event: EventRef) {
+    if event_type != EVENT_KEY_DOWN
+        || !crate::labs::meeting_research()
+        || crate::app_settings::shortcuts_suspended()
+    {
+        return;
+    }
+    // SAFETY: CoreGraphics supplied a valid keyboard event.
+    let code = unsafe { CGEventGetIntegerValueField(event, KEYBOARD_EVENT_KEYCODE) } as u16;
+    // SAFETY: CoreGraphics supplied a valid keyboard event.
+    let repeat = unsafe { CGEventGetIntegerValueField(event, KEYBOARD_EVENT_AUTOREPEAT) } != 0;
+    if code != ESCAPE_KEY_CODE || repeat {
+        return;
+    }
+    let hook = RESEARCH_ESCAPE_HOOK
+        .lock()
+        .unwrap_or_else(|error| error.into_inner())
+        .clone();
+    if let Some(hook) = hook {
+        hook();
+    }
+}
+
+/// A callback the meeting capsule registers for the research card's Escape
+/// key while the lab is on. Rune fixes an overlay's key policy at creation;
+/// this lets a lab enabled after launch close the card without giving the
+/// capsule keys when the lab or card is inactive.
+static RESEARCH_ESCAPE_HOOK: Mutex<Option<Arc<dyn Fn() + Send + Sync>>> = Mutex::new(None);
+
+pub(crate) fn set_research_escape_hook(hook: Option<Arc<dyn Fn() + Send + Sync>>) {
+    *RESEARCH_ESCAPE_HOOK
+        .lock()
+        .unwrap_or_else(|error| error.into_inner()) = hook;
+}
+
 #[repr(C)]
 struct RunLoopTimerContext {
     version: isize,
@@ -759,6 +794,7 @@ unsafe extern "C" fn event_callback(
         return if chord_breaker {
             ptr::null_mut()
         } else {
+            note_research_escape_key(event_type, event);
             event
         };
     }

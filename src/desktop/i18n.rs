@@ -763,6 +763,7 @@ mod tests {
         include_str!("../rune_ui/meeting_capsules/panel.rs"),
         include_str!("../rune_ui/meeting_capsules/radar.rs"),
         include_str!("../rune_ui/meeting_capsules/research.rs"),
+        include_str!("../rune_ui/meeting_capsules/research/card.rs"),
         include_str!("../rune_ui/meetings.rs"),
         include_str!("../rune_ui/meetings/detail.rs"),
         include_str!("../rune_ui/meetings/radar_terms.rs"),

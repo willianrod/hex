@@ -17,6 +17,7 @@ pub(super) const TRANSLATIONS: &[(&str, [&str; 6])] = &[
     ("The research agent returned no answer", ["Agent badania nie zwrócił odpowiedzi", "研究智能体没有返回回答", "リサーチエージェントが回答を返しませんでした", "Der Recherche-Agent hat keine Antwort geliefert", "El agente de investigación no devolvió una respuesta", "Агент дослідження не повернув відповіді"]),
     ("Research took too long and stopped", ["Badanie trwało zbyt długo i zostało zatrzymane", "研究耗时过长，已停止", "リサーチに時間がかかりすぎたため停止しました", "Die Recherche hat zu lange gedauert und wurde beendet", "La investigación tardó demasiado y se detuvo", "Дослідження тривало занадто довго й було зупинено"]),
     ("The research session disappeared", ["Sesja badania zniknęła", "研究会话已消失", "リサーチセッションが見つからなくなりました", "Die Recherche-Sitzung ist verschwunden", "La sesión de investigación desapareció", "Сеанс дослідження зник"]),
+    ("Couldn't verify the research session is read-only", ["Nie udało się zweryfikować, że sesja badania jest tylko do odczytu", "无法验证研究会话是否为只读", "リサーチセッションが読み取り専用であることを確認できませんでした", "Es konnte nicht bestätigt werden, dass die Recherche-Sitzung schreibgeschützt ist", "No se pudo verificar que la sesión de investigación sea de solo lectura", "Не вдалося перевірити, що сеанс дослідження доступний лише для читання"]),
     ("Research was cancelled", ["Badanie zostało anulowane", "研究已取消", "リサーチはキャンセルされました", "Die Recherche wurde abgebrochen", "La investigación se canceló", "Дослідження скасовано"]),
 ];
 
@@ -63,6 +64,10 @@ pub(super) const FRENCH: &[(&str, &str)] = &[
     (
         "The research session disappeared",
         "La session de recherche a disparu",
+    ),
+    (
+        "Couldn't verify the research session is read-only",
+        "Impossible de vérifier que la session de recherche est en lecture seule",
     ),
     ("Research was cancelled", "La recherche a été annulée"),
 ];
@@ -111,6 +116,10 @@ pub(super) const PORTUGUESE: &[(&str, &str)] = &[
         "The research session disappeared",
         "A sessão de pesquisa desapareceu",
     ),
+    (
+        "Couldn't verify the research session is read-only",
+        "Não foi possível verificar se a sessão de pesquisa é somente leitura",
+    ),
     ("Research was cancelled", "A pesquisa foi cancelada"),
 ];
 
@@ -157,6 +166,10 @@ pub(super) const RUSSIAN: &[(&str, &str)] = &[
     (
         "The research session disappeared",
         "Сеанс исследования исчез",
+    ),
+    (
+        "Couldn't verify the research session is read-only",
+        "Не удалось проверить, что сеанс исследования доступен только для чтения",
     ),
     ("Research was cancelled", "Исследование отменено"),
 ];
@@ -205,6 +218,10 @@ pub(super) const HUNGARIAN: &[(&str, &str)] = &[
         "The research session disappeared",
         "A kutatási munkamenet eltűnt",
     ),
+    (
+        "Couldn't verify the research session is read-only",
+        "Nem sikerült ellenőrizni, hogy a kutatási munkamenet csak olvasható-e",
+    ),
     ("Research was cancelled", "A kutatás megszakadt"),
 ];
 
@@ -251,6 +268,10 @@ pub(super) const TURKISH: &[(&str, &str)] = &[
     (
         "The research session disappeared",
         "Araştırma oturumu kayboldu",
+    ),
+    (
+        "Couldn't verify the research session is read-only",
+        "Araştırma oturumunun salt okunur olduğu doğrulanamadı",
     ),
     ("Research was cancelled", "Araştırma iptal edildi"),
 ];

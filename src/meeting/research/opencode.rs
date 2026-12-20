@@ -13,7 +13,10 @@
 //! denied first, then only read-only local workspace search and web reads are
 //! allowed. Mutating tools (edits, shell, subagents, writes, sends, comments,
 //! issue creation) stay denied and need no promise from the prompt, and all
-//! MCP tools/resources stay denied in the first pass.
+//! MCP tools/resources stay denied in the first pass. After creating a
+//! session, Hex reads it back from `GET /api/session/{id}` and refuses to
+//! prompt unless the `plan` agent and the complete read-only ruleset were
+//! retained.
 
 use std::collections::HashSet;
 use std::sync::atomic::AtomicBool;
@@ -29,6 +32,8 @@ const DISCOVERY_BUDGET: Duration = Duration::from_secs(3);
 const SESSION_CREATE_BUDGET: Duration = Duration::from_secs(20);
 const INTERRUPT_BUDGET: Duration = Duration::from_secs(2);
 const POLL_INTERVAL: Duration = Duration::from_millis(250);
+/// The OpenCode agent whose tool access stays limited to the session rules.
+const READ_ONLY_AGENT: &str = "plan";
 
 #[derive(Clone, Copy, Debug, Serialize)]
 struct PermissionRule {
@@ -213,11 +218,22 @@ struct SessionInfoResponse {
 }
 
 #[derive(Deserialize)]
+struct WirePermissionRule {
+    action: String,
+    resource: String,
+    effect: String,
+}
+
+#[derive(Deserialize)]
 struct SessionInfo {
     #[serde(default)]
     outcome: Option<String>,
     #[serde(default)]
     time: WireTime,
+    #[serde(default)]
+    agent: Option<String>,
+    #[serde(default)]
+    permissions: Option<Vec<WirePermissionRule>>,
 }
 
 struct SessionBaseline {
@@ -382,7 +398,7 @@ fn create_session(
     let workspace = resolve_workspace(&service, create)?;
     let body = CreateBody {
         title,
-        agent: "plan",
+        agent: READ_ONLY_AGENT,
         location: workspace.as_deref().map(|directory| Location { directory }),
         permissions: READ_ONLY_PERMISSIONS,
     };
@@ -402,7 +418,51 @@ fn create_session(
     }
     let created: CreateResponse =
         serde_json::from_slice(&response.body).map_err(|_| Failure::SessionFailed)?;
-    SessionId::parse(created.data.id)
+    let session = SessionId::parse(created.data.id)?;
+    verify_read_only(&service, &session, create)?;
+    Ok(session)
+}
+
+fn permissions_retained(returned: Option<&[WirePermissionRule]>) -> bool {
+    returned.is_some_and(|returned| {
+        returned.len() == READ_ONLY_PERMISSIONS.len()
+            && returned
+                .iter()
+                .zip(READ_ONLY_PERMISSIONS)
+                .all(|(actual, expected)| {
+                    actual.action == expected.action
+                        && actual.resource == expected.resource
+                        && actual.effect == expected.effect
+                })
+    })
+}
+
+/// Reads the created session back before any prompt is sent. A service that
+/// drops the `plan` agent or changes the read-only rules must not run a
+/// research request; the caller gets a clear failure and creates no prompt.
+fn verify_read_only(
+    service: &Service,
+    session: &SessionId,
+    call: RequestContext<'_>,
+) -> Result<(), Failure> {
+    let path = format!("/api/session/{session}");
+    let response =
+        send_request(service, "GET", &path, None, call).map_err(|failure| match failure {
+            Failure::Cancelled | Failure::TimedOut => failure,
+            _ => Failure::ReadOnlyUnverified,
+        })?;
+    if response.status != 200 {
+        return Err(Failure::ReadOnlyUnverified);
+    }
+    let created: SessionInfoResponse =
+        serde_json::from_slice(&response.body).map_err(|_| Failure::ReadOnlyUnverified)?;
+    let retained = created.data.agent.as_deref() == Some(READ_ONLY_AGENT)
+        && permissions_retained(created.data.permissions.as_deref());
+    if retained {
+        Ok(())
+    } else {
+        Err(Failure::ReadOnlyUnverified)
+    }
 }
 
 /// Reads one JSON resource from a session, mapping missing sessions and

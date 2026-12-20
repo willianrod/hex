@@ -65,6 +65,10 @@ impl Presentation {
             departure.begun = Some(now);
         }
     }
+    #[cfg(test)]
+    pub(super) fn inherit_for_test(&mut self) {
+        self.inherited = true;
+    }
     /// The offer and "Starting…" have left a recording's surface: the
     /// recording draws itself from here.
     pub(super) fn arrived(&mut self, stage: &stage::Stage) {

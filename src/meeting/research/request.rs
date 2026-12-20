@@ -48,6 +48,7 @@ pub enum Failure {
     EmptyAnswer,
     TimedOut,
     SessionLost,
+    ReadOnlyUnverified,
     Cancelled,
 }
 

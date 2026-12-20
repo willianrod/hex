@@ -1,7 +1,8 @@
 use std::sync::atomic::Ordering;
 use std::time::Duration;
 
-use super::*;
+use super::super::*;
+use super::support::*;
 
 #[test]
 fn timeout_interrupts_the_remote_session_and_a_later_trigger_recreates_it() {
@@ -21,7 +22,7 @@ fn timeout_interrupts_the_remote_session_and_a_later_trigger_recreates_it() {
     let t0 = Instant::now();
     let mut entries = vec![mic(0, 1_000, "let me take a look at first")];
     controller.prime("m", &[]);
-    assert!(controller.observe("m", &entries, &meta, true, t0));
+    assert!(controller.observe("m", &entries, &meta, t0));
     let failed = cards
         .wait_for(Duration::from_secs(2), |card| {
             matches!(
@@ -44,7 +45,6 @@ fn timeout_interrupts_the_remote_session_and_a_later_trigger_recreates_it() {
         "m",
         &entries,
         &meta,
-        true,
         t0 + TRIGGER_COOLDOWN + Duration::from_secs(1)
     ));
     cards
@@ -76,7 +76,7 @@ fn reconcile_lab_off_is_immediate_resets_detector_and_never_replays_off_speech()
     let t0 = Instant::now();
     let mut entries = vec![mic(0, 1_000, "let me take a look at first")];
     controller.prime("m", &[]);
-    assert!(controller.observe("m", &entries, &meta, true, t0));
+    assert!(controller.observe("m", &entries, &meta, t0));
     wait_until(|| !agent.asks().is_empty());
 
     drop(lab);
@@ -102,9 +102,9 @@ fn reconcile_lab_off_is_immediate_resets_detector_and_never_replays_off_speech()
     // Speech heard while the lab is off, and even a tick still passing
     // lab_on=true, is never evaluated or replayed when the lab returns.
     entries.push(mic(2_000, 3_000, "let me take a look while off"));
-    assert!(!controller.observe("m", &entries, &meta, true, t0 + Duration::from_secs(1)));
+    assert!(!controller.observe("m", &entries, &meta, t0 + Duration::from_secs(1)));
     let _lab = LabGuard::enable();
-    assert!(!controller.observe("m", &entries, &meta, true, t0 + Duration::from_secs(2)));
+    assert!(!controller.observe("m", &entries, &meta, t0 + Duration::from_secs(2)));
     assert_eq!(agent.asks().len(), 1, "speech while off never triggers");
     assert!(
         cards.all().last() == Some(&None),
@@ -116,7 +116,6 @@ fn reconcile_lab_off_is_immediate_resets_detector_and_never_replays_off_speech()
         "m",
         &entries,
         &meta,
-        true,
         t0 + TRIGGER_COOLDOWN + Duration::from_secs(3)
     ));
     cards
@@ -144,7 +143,7 @@ fn dismiss_and_new_trigger_invalidate_older_card_updates() {
     let t0 = Instant::now();
     let mut entries = vec![mic(0, 1_000, "let me take a look at old")];
     controller.prime("m", &[]);
-    assert!(controller.observe("m", &entries, &meta, true, t0));
+    assert!(controller.observe("m", &entries, &meta, t0));
     let old_generation = controller.generation();
 
     let closed_generation = controller.dismiss();
@@ -173,7 +172,6 @@ fn dismiss_and_new_trigger_invalidate_older_card_updates() {
         "m",
         &entries,
         &meta,
-        true,
         t0 + TRIGGER_COOLDOWN + Duration::from_secs(1)
     ));
     let new_generation = controller.generation();

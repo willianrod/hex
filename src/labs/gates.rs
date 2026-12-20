@@ -121,7 +121,7 @@ pub fn meeting_radar_terms() -> Vec<String> {
 /// Labs › Meeting research: while a meeting records, a spoken research
 /// trigger phrase asks the running OpenCode service a read-only question and
 /// shows the answer on a research card beside the recording capsule (macOS
-/// developer builds; read where transcript matching, research threads, and
+/// developer builds; read where transcript matching, research sessions, and
 /// the capsule draw).
 pub fn meeting_research() -> bool {
     feature_on(Feature::MeetingResearch)

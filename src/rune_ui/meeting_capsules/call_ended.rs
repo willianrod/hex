@@ -18,7 +18,7 @@ use rune::{Color, Cursor, El, LineCap, Live, Shape, Tween, canvas, col, el, row,
 
 use super::super::controls::{CAPSULE, Paint};
 use super::super::glass;
-use super::{ACTIONS_INSET, CAPSULE_INSET, Capsule, button, panel_radius, presence};
+use super::{ACTIONS_INSET, CAPSULE_INSET, Capsule, button, panel_radius, presence, stack};
 use crate::calendar::CallProvider;
 use crate::desktop::i18n::{tr, tr_fill};
 use crate::meeting::detection::AUTO_STOP_GRACE;
@@ -189,7 +189,7 @@ pub(super) fn view(
         .role("status")
         .label(title)
         .w_full()
-        .h_full()
+        .h(BODY_H)
         .center_y()
         .pl(body_pl)
         .pr(ACTIONS_INSET)
@@ -205,13 +205,12 @@ pub(super) fn view(
         .hit()
         .cursor(Cursor::Grab)
         .on_drag(|c: &mut Capsule, drag, tx| c.drag(drag, tx));
-    row()
-        .key("capsule")
+    let body = row()
+        .key("call-ended")
         .w_full()
-        .h_full()
-        .px(CAPSULE_INSET)
-        .py(BODY_PY)
-        .child(presence::anchored(capsule, body))
+        .py(BODY_PY - CAPSULE_INSET)
+        .child(presence::anchored(capsule, body));
+    stack::in_corner(p, capsule, body)
 }
 
 pub(super) fn app_icon(p: Paint, app: &str, icon: Option<&rune::Pixels>) -> El {

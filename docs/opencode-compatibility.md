@@ -104,7 +104,15 @@ authenticated HTTP transport above, never starting or probing anything:
   write-capable MCP tools). Because the broad `read` allow would otherwise
   override the base policy's `*.env` and `*.env.*` ask rules, later `read`
   rules deny both sensitive env patterns and keep `*.env.example` allowed.
-  Session ids from this route start with `ses_`.
+  Session ids from this route start with `ses_`. Immediately after
+  creation Hex reads `GET /api/session/{id}`, whose `data` carries the session
+  (`agent` string and the ordered `permissions` array of
+  `{action, resource, effect}` rules; `permissions` is omitted when none are
+  set), and verifies `agent == "plan"` and that the returned permissions
+  exactly match the ordered read-only ruleset before any prompt is queued. A
+  missing/mismatched agent or ruleset, or any read-back failure, surfaces
+  "Couldn't verify the research session is read-only", leaves the session
+  uncached, and runs no prompt; a later trigger creates a fresh session.
 - `POST /api/session/{id}/prompt` accepts `{"text": ...}` and returns once the
   prompt is queued. `POST /api/experimental/session/{id}/wait` waits until the
   run stops (the adapter falls back to polling `GET /api/session/{id}` when an

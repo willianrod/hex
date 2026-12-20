@@ -225,6 +225,13 @@ impl PillModel {
             .as_ref()
             .filter(|_| indicator && !self.call_ended)
     }
+
+    /// The recording title the model holds, while any recording is known.
+    fn title(&self) -> Option<&str> {
+        self.recording
+            .as_ref()
+            .map(|recording| recording.title.as_str())
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -515,7 +522,12 @@ impl Capsule {
             return size;
         }
         if self.presentation.inherits_offer_window() {
-            return self.presentation.window();
+            let size = self.presentation.window();
+            return if matches!(self.state, State::Recording { .. }) {
+                WindowLabs::current().fit_inherited(size)
+            } else {
+                size
+            };
         }
         match &self.state {
             State::Finalizing { .. } => finalizing_window_size(),
@@ -531,7 +543,7 @@ impl Capsule {
             State::Ready { manifest, .. } => ready_window_size(manifest),
             State::Offer { .. } => self.presentation.window(),
             State::Reminder { .. } => (REMINDER_PANEL_WIDTH, MEETING_PANEL_HEIGHT),
-            State::CallEnded { .. } => (CALL_ENDED_PANEL_WIDTH, MEETING_PANEL_HEIGHT),
+            State::CallEnded { .. } => call_ended_window_size(),
             State::AutoStarted { .. } => (AUTO_STARTED_PANEL_WIDTH, MEETING_PANEL_HEIGHT),
             State::Empty => (MEETING_PANEL_WIDTH, MEETING_PANEL_HEIGHT),
         }
@@ -594,6 +606,9 @@ pub(crate) struct MeetingCapsules {
 #[derive(Clone)]
 struct Pill {
     handle: OverlayHandle<Capsule>,
+    /// The panel capsule shares the recording's research card state.
+    panel: OverlayHandle<Capsule>,
+    research: research::State,
     model: Arc<Mutex<PillModel>>,
 }
 
@@ -605,6 +620,26 @@ impl Pill {
 
     fn lock(&self) -> std::sync::MutexGuard<'_, PillModel> {
         self.model.lock().unwrap_or_else(|error| error.into_inner())
+    }
+
+    /// The recording title, while the model knows one.
+    fn title(&self) -> String {
+        self.lock().title().unwrap_or_default().to_owned()
+    }
+
+    /// Resizes the recording and call-ended windows to fit the active card
+    /// labs after a lab toggle or a card appearing mid-recording.
+    fn fit_research_windows(&self) {
+        self.handle
+            .update(|capsule, _| capsule.fit_research_window());
+        self.panel
+            .update(|capsule, _| capsule.fit_research_window());
+    }
+
+    /// Wakes both capsule windows so a shared research card change redraws.
+    fn stir_research_views(&self) {
+        self.handle.update(|capsule, tx| capsule.stir(tx));
+        self.panel.update(|capsule, tx| capsule.stir(tx));
     }
 
     /// Shows, refreshes, or hides the pill to match the model; returns the
@@ -651,6 +686,9 @@ impl Pill {
                     display: c.display.clone(),
                 };
                 c.start_recording(recording, anchor, tx);
+                if WindowLabs::current().research {
+                    c.fit_research_window();
+                }
             });
             return Some(id);
         }
@@ -690,13 +728,19 @@ impl Pill {
         std::thread::spawn(move || {
             let mut reader = meeting::TranscriptReader::default();
             let mut radar_session = meeting::radar::RadarSession::new();
-            let mut research = research::Ticker::default();
+            let mut research = research::ResearchWiring::default();
+            let mut fitted_labs = WindowLabs::current();
             while pill.records(&id) {
                 std::thread::sleep(Duration::from_secs(1));
+                let labs = WindowLabs::current();
+                if labs != fitted_labs {
+                    pill.fit_research_windows();
+                    fitted_labs = labs;
+                }
                 let visible = pill.reconcile().as_ref() == Some(&id);
                 let lab_on = crate::labs::meeting_research();
                 let stopping = pill.lock().stopping(&id);
-                research.sync(&pill.handle, lab_on, stopping);
+                research.sync(&pill, lab_on, stopping);
                 let (entries, changed) = match reader.read_shared(&id) {
                     Ok(read) => read,
                     Err(error) => {
@@ -740,7 +784,7 @@ impl Pill {
                     }
                 });
             }
-            research.stop(&pill.handle);
+            research.stop(&pill);
         });
     }
 }
@@ -760,6 +804,10 @@ impl MeetingCapsules {
         let choose: Choose = Arc::new(choose);
         let open_meeting: OpenMeeting = Arc::new(open_meeting);
         let save_anchor: SaveAnchor = Arc::new(save_anchor);
+        // The pill and panel windows share one research card state so the
+        // card stays visible beside the call-ended notice and returns with
+        // Keep recording.
+        let research_state = research::State::default();
         let overlay = |app: &mut rune::App<S>, name, size: (f32, f32), recording: bool| {
             let spec = OverlaySpec::new(name, size, view)
                 .edge(ScreenEdge::Top)
@@ -773,8 +821,10 @@ impl MeetingCapsules {
                 .options(rune::OverlayOptions {
                     exclude_from_capture: capsule_exclude_from_capture(),
                     // The research card lives on the recording capsule;
-                    // only there, and only while its lab is on, does Escape
-                    // need capsule keys. Other capsules keep KeyPolicy::None.
+                    // only there, and only while its lab is on at launch,
+                    // does Escape need capsule keys. Other capsules keep
+                    // KeyPolicy::None. A lab enabled later is covered by the
+                    // macOS host key hook in `research`.
                     keys: if recording {
                         research::capsule_key_policy()
                     } else {
@@ -800,7 +850,7 @@ impl MeetingCapsules {
                     surface: Default::default(),
                     live: Live::default(),
                     radar: Default::default(),
-                    research: Default::default(),
+                    research: research_state.clone(),
                     waveform: None,
                     deadlines: Default::default(),
                     commands: commands.clone(),
@@ -861,8 +911,17 @@ impl MeetingCapsules {
                 recording_window_size(None, None),
                 true,
             ),
+            panel: panel.clone(),
+            research: research_state,
             model: Arc::default(),
         };
+        // Rune fixes an overlay's KeyPolicy when it is created. When the lab
+        // is off at launch the recording capsule keeps KeyPolicy::None, so a
+        // lab enabled later reaches Escape through the macOS host key hook.
+        #[cfg(target_os = "macos")]
+        if research::capsule_key_policy() == rune::KeyPolicy::None {
+            research::install_host_escape(panel.clone(), pill.handle.clone());
+        }
         let kept = pill.clone();
         let anchors = pill.model.clone();
         pill.handle.update(move |capsule, _| {
@@ -1061,6 +1120,7 @@ impl MeetingCapsules {
         panel.resize(match &kind {
             Kind::Offer(..) => presentation.window(),
             Kind::Ready(manifest) => ready_window_size(manifest),
+            Kind::CallEnded { .. } => call_ended_window_size(),
             kind => (panel_width(kind), MEETING_PANEL_HEIGHT),
         });
         let offer_id = match kind {
@@ -3339,12 +3399,12 @@ mod tests {
             let (mut rt, _, _) = runtime(live_recording("fixture"), false, dark, size);
             rt.update(|c, _| {
                 fixture_scope(c);
-                c.research.card = Some(crate::meeting::research::Card {
+                c.research.set_card(Some(crate::meeting::research::Card {
                     question: Some("What did we decide about pricing?".into()),
                     status: crate::meeting::research::CardStatus::Complete {
                         answer: "We chose the annual plan.\n\nThe billing team will confirm the renewal date.".into(),
                     },
-                });
+                }));
             });
             let (w, h, pixels) = render(&gpu, &mut rt, size);
             if let Err(miss) =

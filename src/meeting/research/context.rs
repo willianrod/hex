@@ -66,7 +66,7 @@ pub(super) fn triggers_in_text(text: &str, phrase: &str) -> Vec<Trigger> {
 /// trailing question when the phrase is followed by words in the same line.
 /// Matching is word-aligned and ignores case, punctuation, and joining
 /// apostrophes/hyphens.
-pub fn trigger_in_text(text: &str, phrase: &str) -> Option<Trigger> {
+pub(super) fn trigger_in_text(text: &str, phrase: &str) -> Option<Trigger> {
     triggers_in_text(text, phrase).into_iter().next()
 }
 
@@ -104,7 +104,7 @@ fn question_header(line: &str) -> Option<Option<String>> {
 /// Parses the agent's reply into the interpreted question and answer.
 /// The agent starts with a `Question:` line; replies without one keep their
 /// whole text as the answer.
-pub fn parse_reply(raw: &str) -> (Option<String>, String) {
+pub(super) fn parse_reply(raw: &str) -> (Option<String>, String) {
     let mut question = None;
     let mut answer_lines = Vec::new();
     let mut found_header = false;
@@ -150,7 +150,10 @@ fn truncated(text: &str) -> String {
 /// The recent transcript lines in chronological order, bounded to
 /// [`CONTEXT_WINDOW_MS`], [`MAX_CONTEXT_CHARS`], and newest-last; lines in
 /// the final [`FOCUS_WINDOW_MS`] carry a `[FOCUS]` marker.
-pub fn transcript_context(entries: &[TranscriptEntry], metadata: &MeetingMetadata) -> String {
+pub(super) fn transcript_context(
+    entries: &[TranscriptEntry],
+    metadata: &MeetingMetadata,
+) -> String {
     let latest_ms = entries.iter().map(|entry| entry.end_ms).max().unwrap_or(0);
     let window_start = latest_ms.saturating_sub(CONTEXT_WINDOW_MS);
     let focus_start = latest_ms.saturating_sub(FOCUS_WINDOW_MS);
@@ -236,6 +239,7 @@ pub fn build_prompt(
         "\nInstructions:\n\
          - Answer in the same language as the meeting transcript{}.\n\
          - Use only read-only local workspace tools and read-only web tools. Never send messages, post comments, create issues, edit files, or take any other write action.\n\
+         - MCP tools and resources are excluded: do not use MCP tools or resources.\n\
          - Keep the answer concise and grounded in what you found.\n\
          - Start your reply with one line `Question: <the question you are answering>`, then give the answer.\n\n",
         metadata
@@ -253,7 +257,7 @@ pub fn build_prompt(
 
 /// Applies a completed reply to a card, keeping the explicit question when
 /// the user stated one and otherwise using the agent's interpreted question.
-pub fn apply_reply(
+pub(super) fn apply_reply(
     card: &mut Card,
     explicit_question: Option<&str>,
     raw: &str,
@@ -291,7 +295,7 @@ fn manifest_metadata(meeting_id: &str) -> Option<MeetingMetadata> {
 }
 
 /// Reads a meeting manifest's metadata when available.
-pub fn metadata_from_manifest_file(path: &Path) -> Option<MeetingMetadata> {
+fn metadata_from_manifest_file(path: &Path) -> Option<MeetingMetadata> {
     let bytes = std::fs::read(path).ok()?;
     let manifest: crate::meeting::MeetingManifest = serde_json::from_slice(&bytes).ok()?;
     Some(MeetingMetadata::from_manifest(&manifest))
