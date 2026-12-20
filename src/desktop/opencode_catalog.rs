@@ -43,6 +43,30 @@ pub(crate) enum OpenCodeFeature {
     MeetingResearch,
 }
 
+impl OpenCodeFeature {
+    fn loading_description(self) -> &'static str {
+        match self {
+            Self::Transformation => {
+                tr("OpenCode transformation will be available after Hex connects to OpenCode.")
+            }
+            Self::MeetingSummary => tr("Summary models show once Hex connects to OpenCode."),
+            Self::MeetingResearch => tr("Research models show once Hex connects to OpenCode."),
+        }
+    }
+
+    fn not_running_description(self) -> &'static str {
+        match self {
+            Self::Transformation => tr("Install or start OpenCode to transform dictated text."),
+            Self::MeetingSummary => {
+                tr("Start OpenCode to choose a summary model. Hex keeps the saved one.")
+            }
+            Self::MeetingResearch => {
+                tr("Start OpenCode to choose a research model. Hex keeps the saved one.")
+            }
+        }
+    }
+}
+
 pub(crate) fn opencode_unavailable_copy(
     state: &ModelCatalogState,
     feature: OpenCodeFeature,
@@ -51,17 +75,7 @@ pub(crate) fn opencode_unavailable_copy(
         ModelCatalogState::Loading => Some(OpenCodeUnavailableCopy {
             reason: tr("Checking for OpenCode"),
             title: tr("Checking for OpenCode"),
-            description: match feature {
-                OpenCodeFeature::MeetingSummary => {
-                    tr("Summary models show once Hex connects to OpenCode.")
-                }
-                OpenCodeFeature::MeetingResearch => {
-                    tr("Research models show once Hex connects to OpenCode.")
-                }
-                OpenCodeFeature::Transformation => {
-                    tr("OpenCode transformation will be available after Hex connects to OpenCode.")
-                }
-            },
+            description: feature.loading_description(),
             error: None,
             can_retry: false,
             retry_label: tr("Retry"),
@@ -70,17 +84,7 @@ pub(crate) fn opencode_unavailable_copy(
         ModelCatalogState::NotRunning => Some(OpenCodeUnavailableCopy {
             reason: tr("OpenCode isn't running"),
             title: tr("OpenCode isn't running"),
-            description: match feature {
-                OpenCodeFeature::MeetingSummary => {
-                    tr("Start OpenCode to choose a summary model. Hex keeps the saved one.")
-                }
-                OpenCodeFeature::MeetingResearch => {
-                    tr("Start OpenCode to choose a research model. Hex keeps the saved one.")
-                }
-                OpenCodeFeature::Transformation => {
-                    tr("Install or start OpenCode to transform dictated text.")
-                }
-            },
+            description: feature.not_running_description(),
             error: None,
             can_retry: true,
             retry_label: tr("Check again"),

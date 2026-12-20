@@ -104,14 +104,7 @@ pub struct OpenCodeAgent {
     #[cfg(test)]
     service: Option<Service>,
     #[cfg(test)]
-    research: Option<TestResearchConfig>,
-}
-
-#[cfg(test)]
-#[derive(Clone, Debug, Default)]
-struct TestResearchConfig {
-    workspace: Option<std::path::PathBuf>,
-    model: Option<String>,
+    research: Option<ResearchConfig>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -137,7 +130,7 @@ impl OpenCodeAgent {
         workspace: Option<std::path::PathBuf>,
         model: Option<&str>,
     ) -> Self {
-        self.research = Some(TestResearchConfig {
+        self.research = Some(ResearchConfig {
             workspace,
             model: model.map(str::to_owned),
         });
@@ -147,10 +140,7 @@ impl OpenCodeAgent {
     fn research_config(&self) -> ResearchConfig {
         #[cfg(test)]
         if let Some(research) = &self.research {
-            return ResearchConfig {
-                workspace: research.workspace.clone(),
-                model: research.model.clone(),
-            };
+            return research.clone();
         }
         ResearchConfig {
             workspace: crate::app_settings::meeting_research_workspace(),
@@ -459,28 +449,32 @@ fn find_service(call: RequestContext<'_>) -> Result<Service, Failure> {
     }
 }
 
-fn body_has_tag(body: &[u8], tag: &str) -> bool {
-    serde_json::from_slice::<Value>(body)
-        .ok()
-        .and_then(|value| value.get("_tag").and_then(Value::as_str).map(str::to_owned))
+fn error_body(body: &[u8]) -> Option<Value> {
+    serde_json::from_slice::<Value>(body).ok()
+}
+
+fn value_has_tag(value: &Value, tag: &str) -> bool {
+    value
+        .get("_tag")
+        .and_then(Value::as_str)
         .is_some_and(|value| value.contains(tag))
 }
 
+fn body_has_tag(body: &[u8], tag: &str) -> bool {
+    error_body(body).is_some_and(|value| value_has_tag(&value, tag))
+}
+
 fn body_is_model_error(body: &[u8]) -> bool {
-    if body_has_tag(body, "Model") {
-        return true;
-    }
-    serde_json::from_slice::<Value>(body)
-        .ok()
-        .and_then(|value| {
-            value
-                .get("message")
-                .and_then(Value::as_str)
-                .map(str::to_owned)
-        })
-        .is_some_and(|message| {
-            message.starts_with("Model unavailable") || message.starts_with("Model not found")
-        })
+    let Some(value) = error_body(body) else {
+        return false;
+    };
+    value_has_tag(&value, "Model")
+        || value
+            .get("message")
+            .and_then(Value::as_str)
+            .is_some_and(|message| {
+                message.starts_with("Model unavailable") || message.starts_with("Model not found")
+            })
 }
 
 fn encode_body<T: Serialize>(value: &T) -> Result<Vec<u8>, Failure> {
@@ -761,11 +755,15 @@ fn ask_session(
     let path = api.path("/prompt");
     let response = send_request(&service, "POST", &path, Some(&body), request)?;
     drop(gate);
-    if response.status == 404 {
-        return Err(Failure::SessionLost);
-    }
     if !(200..300).contains(&response.status) {
-        return Err(Failure::RequestFailed);
+        if body_is_model_error(&response.body) {
+            return Err(Failure::ModelFailed);
+        }
+        return Err(if response.status == 404 {
+            Failure::SessionLost
+        } else {
+            Failure::RequestFailed
+        });
     }
     api.wait(&baseline)?;
     let messages = api.assistant_messages()?;

@@ -43,7 +43,7 @@ pub(super) enum Target {
 
 /// The meeting settings pickers' default entry, and the field while it is
 /// chosen.
-pub(super) const SUMMARY_AUTOMATIC: &str = "OpenCode's default model";
+pub(super) const MEETING_DEFAULT_LABEL: &str = "OpenCode's default model";
 
 pub(super) struct Models {
     state: ModelCatalogState,
@@ -363,7 +363,7 @@ pub(super) fn rows(ui: &Ui, p: Paint, target: Target, layer: &mut Vec<El>) -> Ve
                 .build(p.k)
             })),
         None if meeting => field.child(
-            text(tr(SUMMARY_AUTOMATIC))
+            text(tr(MEETING_DEFAULT_LABEL))
                 .key("name")
                 .font(p.k.ty.ui_medium)
                 .color(p.text())
@@ -474,7 +474,7 @@ fn model_picker(ui: &Ui, p: Paint, target: Target, field: El, layer: &mut Vec<El
     if let Some(catalog) = catalog {
         if matches!(target, Target::MeetingSummary | Target::ResearchModel) {
             keys.push(None);
-            options.push(ComboboxOption::new("0", tr(SUMMARY_AUTOMATIC)));
+            options.push(ComboboxOption::new("0", tr(MEETING_DEFAULT_LABEL)));
         } else if let Some(name) = &catalog.default_name {
             keys.push(None);
             let mut option = ComboboxOption::new("0", default_entry_label(catalog));

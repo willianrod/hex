@@ -7,13 +7,9 @@ use super::{Request, tr};
 /// Opens the folder panel beside the window, starting at the current
 /// meetings folder.
 pub(super) fn choose_folder() -> crate::desktop::file_dialog::Pending {
-    use crate::desktop::file_dialog::{Dialog, Target};
-    crate::desktop::file_dialog::open(
-        Dialog {
-            title: tr("Transcript folder").into(),
-            target: Target::Folder,
-            directory: Some(crate::app_settings::meeting_output_folder()),
-        },
+    super::super::meetings_host::folder_panel(
+        tr("Transcript folder"),
+        Some(crate::app_settings::meeting_output_folder()),
         || crate::macos_rune::on_main_thread(|| {}),
     )
 }
@@ -21,18 +17,12 @@ pub(super) fn choose_folder() -> crate::desktop::file_dialog::Pending {
 /// Opens the research workspace folder panel, starting at the pinned folder
 /// when it still exists and the home folder otherwise.
 pub(super) fn choose_research_folder() -> crate::desktop::file_dialog::Pending {
-    use crate::desktop::file_dialog::{Dialog, Target};
     let directory = crate::app_settings::meeting_research_workspace()
         .filter(|folder| folder.is_dir())
         .or_else(crate::app_paths::home_dir);
-    crate::desktop::file_dialog::open(
-        Dialog {
-            title: tr("Research workspace").into(),
-            target: Target::Folder,
-            directory,
-        },
-        || crate::macos_rune::on_main_thread(|| {}),
-    )
+    super::super::meetings_host::folder_panel(tr("Research workspace"), directory, || {
+        crate::macos_rune::on_main_thread(|| {})
+    })
 }
 
 /// Saves the chosen meetings folder; the runtime publishes it to the window.

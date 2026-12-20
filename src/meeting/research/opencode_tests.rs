@@ -586,6 +586,49 @@ fn unavailable_research_models_map_to_the_model_failure() {
 }
 
 #[test]
+fn prompt_model_errors_map_to_the_model_failure() {
+    let _lab = LabGuard::enable();
+    let cancel = AtomicBool::new(false);
+    let deadline = Deadline::after(Duration::from_secs(30));
+    for (status, error) in [
+        (
+            400,
+            serde_json::json!({"_tag": "ModelNotFoundError", "message": "missing"}),
+        ),
+        (
+            404,
+            serde_json::json!({"_tag": "ModelNotFoundError", "message": "missing"}),
+        ),
+        (
+            400,
+            serde_json::json!({"_tag": "UnsupportedModelError", "message": "missing"}),
+        ),
+        (
+            400,
+            serde_json::json!({
+                "_tag": "InvalidRequestError",
+                "message": "Model not found: openai/gpt-5.4-mini"
+            }),
+        ),
+    ] {
+        let mut routes = baseline_routes("ses_test", None, 0, EMPTY_MESSAGES);
+        routes.push((
+            "POST /api/session/ses_test/prompt".into(),
+            status,
+            error.to_string(),
+        ));
+        let (url, server) = serve(routes);
+        let agent = OpenCodeAgent::new().with_service(fixture(&url));
+        assert_eq!(
+            agent.ask_for("ses_test", "prompt", deadline, &cancel),
+            Err(Failure::ModelFailed),
+            "{status} {error}"
+        );
+        assert_eq!(server.join().unwrap().len(), 3);
+    }
+}
+
+#[test]
 fn ask_sends_prompt_waits_and_reads_the_final_assistant_text() {
     let _lab = LabGuard::enable();
     let final_messages = format!(

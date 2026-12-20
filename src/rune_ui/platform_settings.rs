@@ -932,15 +932,20 @@ fn audio_retention_row(ui: &Ui, p: Paint, layer: &mut Vec<El>) -> El {
     )
 }
 
-/// Whether the summary model picker shows: Meetings › Settings with
-/// Summaries set to OpenCode. The window reads the OpenCode catalog only
-/// while it does.
-pub(super) fn summary_model_shown(ui: &Ui) -> bool {
+/// Whether Meetings › Settings is visibly open on the Meetings pane.
+fn meeting_model_settings_shown(ui: &Ui) -> bool {
     ui.pane == Pane::Meetings
         && !ui.labs_open
         && super::meetings::available(ui)
         && ui.meetings.view == super::meetings::View::Settings
         && ui.settings.meetings.enabled
+}
+
+/// Whether the summary model picker shows: Meetings › Settings with
+/// Summaries set to OpenCode. The window reads the OpenCode catalog only
+/// while it does.
+pub(super) fn summary_model_shown(ui: &Ui) -> bool {
+    meeting_model_settings_shown(ui)
         && ui.settings.meetings.summaries == MeetingSummaries::OpenCode
         && !opencode_managed()
 }
@@ -949,12 +954,7 @@ pub(super) fn summary_model_shown(ui: &Ui) -> bool {
 /// while Labs › Meeting research is on. The window reads the OpenCode catalog
 /// only while it does.
 pub(super) fn research_model_shown(ui: &Ui) -> bool {
-    ui.pane == Pane::Meetings
-        && !ui.labs_open
-        && super::meetings::available(ui)
-        && ui.meetings.view == super::meetings::View::Settings
-        && ui.settings.meetings.enabled
-        && Feature::MeetingResearch.on(&ui.settings)
+    meeting_model_settings_shown(ui) && Feature::MeetingResearch.on(&ui.settings)
 }
 
 /// What a meeting settings model row says about a saved `provider/model` it

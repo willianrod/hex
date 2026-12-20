@@ -3,7 +3,6 @@
 //! own process (macOS's go through `macos_host`), and what the meeting
 //! capsules and controller tell the window.
 
-#[cfg(not(target_os = "macos"))]
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
@@ -83,33 +82,22 @@ impl LocalMeetings {
                 Ok(())
             }
             MeetingRequest::ChooseFolder => {
-                use crate::desktop::file_dialog::{Dialog, Target};
                 if self.folder_choice.is_none() {
-                    self.folder_choice = Some(crate::desktop::file_dialog::open(
-                        Dialog {
-                            title: tr("Transcript folder").into(),
-                            target: Target::Folder,
-                            directory: Some(crate::app_settings::meeting_output_folder()),
-                        },
+                    self.folder_choice = Some(folder_panel(
+                        tr("Transcript folder"),
+                        Some(crate::app_settings::meeting_output_folder()),
                         wake,
                     ));
                 }
                 Ok(())
             }
             MeetingRequest::ChooseResearchWorkspace => {
-                use crate::desktop::file_dialog::{Dialog, Target};
                 if self.research_folder_choice.is_none() {
                     let directory = crate::app_settings::meeting_research_workspace()
                         .filter(|folder| folder.is_dir())
                         .or_else(crate::app_paths::home_dir);
-                    self.research_folder_choice = Some(crate::desktop::file_dialog::open(
-                        Dialog {
-                            title: tr("Research workspace").into(),
-                            target: Target::Folder,
-                            directory,
-                        },
-                        wake,
-                    ));
+                    self.research_folder_choice =
+                        Some(folder_panel(tr("Research workspace"), directory, wake));
                 }
                 Ok(())
             }
@@ -134,6 +122,24 @@ impl LocalMeetings {
     pub(super) fn meetings(&mut self) -> Option<Result<Vec<Meeting>, String>> {
         self.feed.poll()
     }
+}
+
+/// Opens a folder panel with a title and starting folder, waking the window
+/// once it answers.
+pub(super) fn folder_panel(
+    title: &str,
+    directory: Option<PathBuf>,
+    wake: impl Fn() + Send + 'static,
+) -> crate::desktop::file_dialog::Pending {
+    use crate::desktop::file_dialog::{Dialog, Target};
+    crate::desktop::file_dialog::open(
+        Dialog {
+            title: title.into(),
+            target: Target::Folder,
+            directory,
+        },
+        wake,
+    )
 }
 
 /// Linux and Windows: the listing and chosen meeting folders, from the

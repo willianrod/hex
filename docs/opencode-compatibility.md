@@ -127,10 +127,12 @@ authenticated HTTP transport above, never starting or probing anything:
   A cancelled or timed-out read-back keeps its own failure state. A later
   trigger creates a fresh session.
 - `POST /api/session/{id}/prompt` accepts `{"text": ...}` and returns once the
-  prompt is queued. `POST /api/experimental/session/{id}/wait` waits until the
-  run stops (the adapter falls back to polling `GET /api/session/{id}` when the
-  experimental route answers 404 without `SessionNotFound`, or 503). That
-  session response is
+  prompt is queued. A model/unsupported-model error body (`_tag` containing
+  `Model`, or a `Model not found` / `Model unavailable` message) surfaces as
+  the card's model failure. `POST /api/experimental/session/{id}/wait` waits
+  until the run stops (the adapter falls back to polling `GET /api/session/{id}`
+  when the experimental route answers 404 without `SessionNotFound`, or 503).
+  That session response is
   `{"data": { ..., "time": { "created": ..., "updated": ..., ... }, "outcome": "succeeded" | "failed" | "interrupted" }}`;
   `outcome` is absent while the session is running and `time.updated` moves
   when a run finishes, so the fallback snapshots the previous outcome, update
@@ -152,10 +154,15 @@ authenticated HTTP transport above, never starting or probing anything:
   as the final answer.
 
 Verified against the published OpenAPI reference and a running OpenCode
-2.5.1 service (session creation with `agent`, `location`, and `permissions`
-retained and returned by `GET /api/session/{id}`; wait returned HTTP 204;
-assistant message reads and interrupt requests answered as documented). The
-permission-evaluation endpoint confirmed the ordered read rules on that
+2.5.1 service: session creation with `agent`, `location`, `permissions`, and
+`model` (`Model.Ref`, `{providerID, id}`) was retained and returned by
+`GET /api/session/{id}` (OpenCode also returned its resolved optional
+`variant` on the `model` object); the temporary verification session was
+deleted afterward. The wait endpoint returned HTTP 204, and assistant message
+reads returned `model` as a `Model.Ref` (`{providerID, id}` plus optional
+`variant`), required by the OpenAPI schema, and interrupt requests answered as
+documented. The permission-evaluation endpoint confirmed the ordered read
+rules on that
 service: `.env`, `foo.env`, `.env.local`, `.env.production`, and `foo.env.test`
 resolve to `deny`, while `.env.example` and `README.md` resolve to `allow`.
 
