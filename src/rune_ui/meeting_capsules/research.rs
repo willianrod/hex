@@ -11,8 +11,8 @@ use std::time::{Duration, Instant};
 
 use rune::{OverlayHandle, Tx};
 
-use super::metrics::{WindowLabs, call_ended_window_size, research_only_window_size};
-use super::{Capsule, Pill, Recording, State as CapsuleState, recording_window_size};
+use super::metrics::WindowLabs;
+use super::{Capsule, Pill, Recording, State as CapsuleState};
 use crate::meeting::research::{
     Card, CardUpdate, Controller, lab_enabled, load_metadata, opencode::OpenCodeAgent,
 };
@@ -208,43 +208,21 @@ impl Capsule {
     /// state and active labs, including a lab enabled after launch and an
     /// accepted offer's inherited window.
     pub(super) fn fit_research_window(&mut self) {
-        if !self.shows_research_card() {
-            return;
-        }
-        if self.research_only {
-            if let Some(resize) = &self.resize {
-                resize(research_only_window_size());
-            }
+        if !self.shows_research_card()
+            || !matches!(
+                self.state,
+                CapsuleState::Recording { .. } | CapsuleState::CallEnded { .. }
+            )
+        {
             return;
         }
         #[cfg(target_os = "windows")]
-        {
-            match &self.state {
-                CapsuleState::Recording { .. } => self.fit_recording_window(),
-                CapsuleState::CallEnded { .. } => {
-                    if let Some(resize) = &self.resize {
-                        resize(call_ended_window_size());
-                    }
-                }
-                _ => {}
-            }
+        if matches!(self.state, CapsuleState::Recording { .. }) {
+            self.fit_recording_window();
+            return;
         }
-        #[cfg(not(target_os = "windows"))]
-        {
-            let size = match &self.state {
-                CapsuleState::Recording { recording, .. } => {
-                    if self.presentation.inherits_offer_window() {
-                        WindowLabs::current().fit_inherited(self.presentation.window())
-                    } else {
-                        recording_window_size(None, Some(recording))
-                    }
-                }
-                CapsuleState::CallEnded { .. } => call_ended_window_size(),
-                _ => return,
-            };
-            if let Some(resize) = &self.resize {
-                resize(size);
-            }
+        if let Some(resize) = &self.resize {
+            resize(self.window_size());
         }
     }
 }

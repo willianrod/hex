@@ -149,8 +149,10 @@ fn dismiss_and_new_trigger_invalidate_older_card_updates() {
     let closed_generation = controller.dismiss();
     assert!(closed_generation > old_generation);
     controller.inner.finish(
-        old_generation,
-        "m",
+        &RequestIdentity {
+            generation: old_generation,
+            meeting_id: "m".into(),
+        },
         Some(&session("ses_test")),
         Ok("Question: late\nLate answer."),
     );
@@ -177,8 +179,10 @@ fn dismiss_and_new_trigger_invalidate_older_card_updates() {
     let new_generation = controller.generation();
     assert!(new_generation > closed_generation);
     controller.inner.finish(
-        old_generation,
-        "m",
+        &RequestIdentity {
+            generation: old_generation,
+            meeting_id: "m".into(),
+        },
         Some(&session("ses_test")),
         Ok("Question: stale\nStale answer."),
     );
@@ -199,8 +203,10 @@ fn dismiss_and_new_trigger_invalidate_older_card_updates() {
     ));
     // New trigger's own completion still lands on the right generation.
     controller.inner.finish(
-        new_generation,
-        "m",
+        &RequestIdentity {
+            generation: new_generation,
+            meeting_id: "m".into(),
+        },
         Some(&session("ses_test")),
         Ok("Question: fresh\nFresh answer."),
     );

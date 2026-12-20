@@ -165,7 +165,7 @@ fn research_card_is_visible_without_the_recording_indicator() {
 
     let (mut rt, _, _) = runtime(live_recording(), false, true, research_size());
     rt.update(|capsule, _| {
-        capsule.research_only = true;
+        capsule.card_only = true;
         capsule.research.set_card(Some(Card {
             question: Some("Visible without indicator?".into()),
             status: CardStatus::Working,

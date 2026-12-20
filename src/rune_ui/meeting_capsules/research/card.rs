@@ -10,7 +10,7 @@ use super::super::Capsule;
 use super::super::metrics::RESEARCH_ANSWER_MAX_HEIGHT;
 use super::super::stack::{self, CardEmphasis, HeaderWrap};
 use crate::desktop::i18n::tr;
-use crate::meeting::research::{CardStatus, Failure, lab_enabled};
+use crate::meeting::research::{CardStatus, Failure, lab_enabled, normalized_question};
 
 pub(super) fn failure_copy(failure: Failure) -> String {
     match failure {
@@ -125,12 +125,7 @@ pub(in crate::rune_ui::meeting_capsules) fn card(p: Paint, capsule: &Capsule) ->
             (p.danger(), el, copy)
         }
     };
-    let question = shown
-        .question
-        .as_deref()
-        .map(str::trim)
-        .filter(|question| !question.is_empty())
-        .map(str::to_owned);
+    let question = normalized_question(shown.question.as_deref()).map(str::to_owned);
     let header = question
         .clone()
         .unwrap_or_else(|| tr("Research").to_owned());

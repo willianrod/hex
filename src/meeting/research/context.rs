@@ -2,7 +2,7 @@
 //! reply header the agent returns so the card can name the interpreted
 //! question.
 
-use super::{MeetingMetadata, Trigger};
+use super::{MeetingMetadata, Trigger, normalized_question};
 use crate::dictation::voice_prompt::{trim_joining_end, words};
 use crate::meeting::TranscriptEntry;
 
@@ -237,7 +237,7 @@ pub fn build_prompt(
         prompt.push_str(&format!("- Attendees: {}\n", metadata.attendees.join(", ")));
     }
     prompt.push('\n');
-    match explicit_question.map(str::trim).filter(|q| !q.is_empty()) {
+    match normalized_question(explicit_question) {
         Some(question) => {
             prompt.push_str(&format!("Question from the user: {question}\n"));
         }

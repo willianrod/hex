@@ -6,8 +6,8 @@ use rune_kit::{Button, ButtonVariant};
 
 use super::super::controls::{CAPSULE, Paint, PushSize, status_dot};
 use super::super::glass;
+use super::Capsule;
 use super::metrics::{CAPSULE_INSET, CARD_PAD, PANEL_RADIUS, PANEL_WIDTH};
-use super::{Capsule, State};
 
 /// Whether a stacked card's push button is the card's one accent action or a
 /// neutral secondary action.
@@ -29,8 +29,7 @@ pub(super) enum HeaderWrap {
 /// Labs › Meeting radar alert card and Meeting research card quietly
 /// beside the recording pill or call-ended notice.
 pub(super) fn in_corner(p: Paint, capsule: &Capsule, body: Option<El>) -> El {
-    let recording =
-        !capsule.research_only && matches!(capsule.drawn(), Some(State::Recording { .. }));
+    let recording = capsule.shows_recording_pill();
     let alert = recording.then(|| super::radar::card(p, capsule)).flatten();
     let research = capsule
         .shows_research_card()

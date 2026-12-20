@@ -475,8 +475,10 @@ fn lab_off_and_meeting_change_invalidate_late_finish_results() {
         );
         let before = cards.all();
         controller.inner.finish(
-            generation,
-            "m",
+            &RequestIdentity {
+                generation,
+                meeting_id: "m".into(),
+            },
             Some(&session("ses_test")),
             Ok("Question: stale\nStale answer."),
         );

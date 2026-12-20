@@ -61,12 +61,24 @@ pub struct CardUpdate {
     pub card: Option<Card>,
 }
 
+/// A stated research question, trimmed, or `None` when absent or blank.
+pub(crate) fn normalized_question(question: Option<&str>) -> Option<&str> {
+    question
+        .map(str::trim)
+        .filter(|question| !question.is_empty())
+}
+
 impl Card {
     fn working(question: Option<String>) -> Self {
         Self {
             question,
             status: CardStatus::Working,
         }
+    }
+
+    /// Marks the card failed while keeping its explicit question.
+    pub(super) fn fail(&mut self, failure: Failure) {
+        self.status = CardStatus::Failed(failure);
     }
 
     /// Applies a completed reply, keeping the explicit question when the
@@ -77,9 +89,7 @@ impl Card {
         raw: &str,
     ) -> Result<(), Failure> {
         let (parsed_question, answer) = context::parse_reply(raw);
-        let question = explicit_question
-            .map(str::trim)
-            .filter(|question| !question.is_empty())
+        let question = normalized_question(explicit_question)
             .map(str::to_owned)
             .or(parsed_question)
             .or_else(|| self.question.clone());
@@ -294,14 +304,13 @@ impl ControllerInner {
 
     fn finish(
         self: &Arc<Self>,
-        generation: u64,
-        meeting_id: &str,
+        identity: &RequestIdentity,
         session: Option<&SessionId>,
         result: Result<&str, Failure>,
     ) {
         let (notify, interrupt) = {
             let mut state = self.lock();
-            if state.generation != generation || state.meeting_id.as_deref() != Some(meeting_id) {
+            if !identity.is_current(&state) {
                 return;
             }
             state.active = None;
@@ -314,7 +323,7 @@ impl ControllerInner {
             match result {
                 Ok(raw) => {
                     if let Err(failure) = card.apply_reply(explicit.as_deref(), raw) {
-                        card.status = CardStatus::Failed(failure);
+                        card.fail(failure);
                     }
                 }
                 Err(failure) => {
@@ -334,7 +343,7 @@ impl ControllerInner {
                             });
                         }
                     }
-                    card.status = CardStatus::Failed(failure);
+                    card.fail(failure);
                 }
             }
             state.card = Some(card.clone());
@@ -344,7 +353,7 @@ impl ControllerInner {
             self.spawn_interrupt(target);
         }
         if let Some(card) = notify {
-            self.notify(generation, Some(card));
+            self.notify(identity.generation, Some(card));
         }
     }
 
@@ -418,12 +427,8 @@ impl ControllerInner {
                 trigger.map(|trigger| {
                     let _ = state.cancel_active();
                     let generation = state.generation;
-                    let explicit = trigger
-                        .question
-                        .as_deref()
-                        .map(str::trim)
-                        .filter(|question| !question.is_empty())
-                        .map(str::to_owned);
+                    let explicit =
+                        normalized_question(trigger.question.as_deref()).map(str::to_owned);
                     let card = Card::working(explicit.clone());
                     let prompt = build_prompt(metadata, entries, explicit.as_deref());
                     let title = research_title(&metadata.title);
@@ -440,8 +445,10 @@ impl ControllerInner {
                         card: Some(card.clone()),
                     });
                     RequestPlan {
-                        generation,
-                        meeting_id: meeting_id.to_owned(),
+                        identity: RequestIdentity {
+                            generation,
+                            meeting_id: meeting_id.to_owned(),
+                        },
                         request,
                         deadline: Deadline::after(REQUEST_TIMEOUT),
                         prompt,
@@ -503,9 +510,23 @@ impl ControllerInner {
     }
 }
 
-struct RequestPlan {
+/// One request attempt's controller generation and meeting id, so a request
+/// plan and its late completion can be checked against the current state.
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct RequestIdentity {
     generation: u64,
     meeting_id: String,
+}
+
+impl RequestIdentity {
+    fn is_current(&self, state: &State) -> bool {
+        state.generation == self.generation
+            && state.meeting_id.as_deref() == Some(self.meeting_id.as_str())
+    }
+}
+
+struct RequestPlan {
+    identity: RequestIdentity,
     request: Arc<ActiveRequest>,
     deadline: Deadline,
     prompt: String,
@@ -514,8 +535,7 @@ struct RequestPlan {
 
 impl RequestPlan {
     fn is_current(&self, state: &State) -> bool {
-        state.generation == self.generation
-            && state.meeting_id.as_deref() == Some(self.meeting_id.as_str())
+        self.identity.is_current(state)
     }
 }
 
@@ -625,7 +645,7 @@ fn run_request(inner: Arc<ControllerInner>, plan: RequestPlan) {
             None => match inner.agent.create_session(&plan.title, context) {
                 Ok(session) => {
                     let mut state = inner.lock();
-                    if state.meeting_id.as_deref() == Some(&plan.meeting_id)
+                    if state.meeting_id.as_deref() == Some(plan.identity.meeting_id.as_str())
                         && state.session.is_none()
                     {
                         state.session = Some(session.clone());
@@ -641,7 +661,7 @@ fn run_request(inner: Arc<ControllerInner>, plan: RequestPlan) {
                         plan.is_current(&state) && !context.stopped()
                     };
                     if should_finish {
-                        inner.finish(plan.generation, &plan.meeting_id, None, Err(failure));
+                        inner.finish(&plan.identity, None, Err(failure));
                     }
                     return;
                 }
@@ -653,12 +673,7 @@ fn run_request(inner: Arc<ControllerInner>, plan: RequestPlan) {
     }
     plan.request.set_session(&session);
     if plan.deadline.expired() {
-        inner.finish(
-            plan.generation,
-            &plan.meeting_id,
-            Some(&session),
-            Err(Failure::TimedOut),
-        );
+        inner.finish(&plan.identity, Some(&session), Err(Failure::TimedOut));
         return;
     }
     let agent = Arc::clone(&inner.agent);
@@ -680,18 +695,8 @@ fn run_request(inner: Arc<ControllerInner>, plan: RequestPlan) {
         return;
     }
     match result {
-        Ok(reply) => inner.finish(
-            plan.generation,
-            &plan.meeting_id,
-            Some(&session),
-            Ok(&reply),
-        ),
-        Err(failure) => inner.finish(
-            plan.generation,
-            &plan.meeting_id,
-            Some(&session),
-            Err(failure),
-        ),
+        Ok(reply) => inner.finish(&plan.identity, Some(&session), Ok(&reply)),
+        Err(failure) => inner.finish(&plan.identity, Some(&session), Err(failure)),
     }
 }
 

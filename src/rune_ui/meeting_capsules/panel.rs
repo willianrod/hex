@@ -1439,8 +1439,8 @@ impl Capsule {
     /// The window this capsule's surface needs: the pill, the open panel,
     /// the finalizing panel, or the ready panel.
     fn recording_window_want(&self) -> Option<(f32, f32)> {
-        if self.research_only {
-            return Some(research_only_window_size());
+        if let Some(size) = self.card_only_window_size() {
+            return Some(size);
         }
         if matches!(self.state, State::Recording { .. })
             && self.presentation.inherits_offer_window()

@@ -334,7 +334,7 @@ mod tests {
             live: Live::default(),
             radar: Default::default(),
             research: Default::default(),
-            research_only: false,
+            card_only: false,
             waveform: None,
             deadlines: Default::default(),
             commands,

@@ -336,7 +336,7 @@ pub(super) fn feed(
     now: Instant,
     levels: impl FnOnce() -> [f32; 2],
 ) -> Option<(bool, bool)> {
-    if c.research_only {
+    if c.is_card_only() {
         return None;
     }
     let recording = matches!(c.state, State::Recording { .. });

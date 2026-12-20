@@ -281,7 +281,7 @@ struct Capsule {
     research: research::State,
     /// The indicator is off and only the research card is shown, without the
     /// recording pill.
-    research_only: bool,
+    card_only: bool,
     waveform: Option<Box<waveform::Listening>>,
     deadlines: deadlines::Deadlines,
     commands: SyncSender<ControllerCommand>,
@@ -352,6 +352,22 @@ impl Capsule {
 
     fn is_shown(&self) -> bool {
         !self.state.is_empty()
+    }
+
+    /// The indicator is off and only the research card is shown, without the
+    /// recording pill.
+    fn is_card_only(&self) -> bool {
+        self.card_only
+    }
+
+    /// The window size of a card-only capsule.
+    fn card_only_window_size(&self) -> Option<(f32, f32)> {
+        self.is_card_only().then(research_only_window_size)
+    }
+
+    /// Whether this capsule draws the recording pill beside any card.
+    fn shows_recording_pill(&self) -> bool {
+        !self.is_card_only() && matches!(self.drawn(), Some(State::Recording { .. }))
     }
 
     fn hovered(&self) -> bool {
@@ -536,8 +552,8 @@ impl Capsule {
         {
             return size;
         }
-        if self.research_only {
-            return research_only_window_size();
+        if let Some(size) = self.card_only_window_size() {
+            return size;
         }
         if self.presentation.inherits_offer_window() {
             let size = self.presentation.window();
@@ -655,7 +671,7 @@ impl Pill {
         let Some((recording, card_only)) = visible else {
             if model.shown.take().is_some() || inherit {
                 self.handle.update(|capsule, tx| {
-                    capsule.research_only = false;
+                    capsule.card_only = false;
                     capsule.dismiss(tx);
                 });
             }
@@ -664,9 +680,9 @@ impl Pill {
         let id = recording.id.clone();
         if model.shown.as_ref() == Some(&id) {
             self.handle.update(move |capsule, _| {
-                let changed = capsule.research_only != card_only;
+                let changed = capsule.card_only != card_only;
                 capsule.update_recording(recording);
-                capsule.research_only = card_only;
+                capsule.card_only = card_only;
                 if changed {
                     capsule.fit_research_window();
                 }
@@ -695,7 +711,7 @@ impl Pill {
                     corner: c.corner,
                     display: c.display.clone(),
                 };
-                c.research_only = card_only;
+                c.card_only = card_only;
                 c.start_recording(recording, anchor, tx);
                 if WindowLabs::current().research {
                     c.fit_research_window();
@@ -715,7 +731,7 @@ impl Pill {
         #[cfg(target_os = "windows")]
         self.handle.set_input(rune::OverlayInput::All);
         self.handle.update(move |capsule, tx| {
-            capsule.research_only = card_only;
+            capsule.card_only = card_only;
             capsule.presentation = Default::default();
             capsule.stage = Default::default();
             capsule.start_recording(recording, anchor, tx);
@@ -791,7 +807,7 @@ impl MeetingCapsules {
                     live: Live::default(),
                     radar: Default::default(),
                     research: research_state.clone(),
-                    research_only: false,
+                    card_only: false,
                     waveform: None,
                     deadlines: Default::default(),
                     commands: commands.clone(),
@@ -1204,7 +1220,7 @@ fn view_body(capsule: &Capsule, cx: &mut Cx<Capsule>) -> El {
     let Some(state) = capsule.drawn() else {
         return row().key("empty");
     };
-    if capsule.research_only {
+    if capsule.is_card_only() {
         return stack::in_corner(p, capsule, None);
     }
     let parts = match state {
@@ -1554,7 +1570,7 @@ mod tests {
             live: Live::default(),
             radar: Default::default(),
             research: Default::default(),
-            research_only: false,
+            card_only: false,
             waveform: None,
             deadlines: Default::default(),
             commands,
