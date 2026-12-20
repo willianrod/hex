@@ -64,7 +64,6 @@ pub(super) fn save_shortcut(
         ShortcutTarget::SecondDictation => settings.second_dictation_hotkey = Some(binding),
         ShortcutTarget::ModelSwitch => settings.model_switch_hotkey = Some(binding),
         ShortcutTarget::Meeting => settings.meetings.hotkey = Some(binding),
-        ShortcutTarget::MeetingResearch => settings.meetings.research_hotkey = Some(binding),
         ShortcutTarget::ScreenshotRecord => settings.screenshots.record_hotkey = Some(binding),
         ShortcutTarget::Cancel => settings.cancel_hotkey = binding,
     })

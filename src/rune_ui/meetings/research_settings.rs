@@ -7,8 +7,7 @@ use rune_kit::TextInput;
 use super::super::Ui;
 use super::super::controls::{CardRow, DESCRIPTION, Paint, SELECT_WIDTH, icon_row};
 use super::super::icons;
-use super::super::platform::Os;
-use super::super::{ShortcutTarget, general};
+use super::draft::Draft;
 use crate::app_settings::AppSettings;
 use crate::desktop::i18n::tr;
 use crate::dictation::voice_prompt::phrase_problem;
@@ -16,52 +15,50 @@ use crate::meeting::research::DEFAULT_PHRASE;
 
 /// A draft of the research trigger phrase: invalid or empty drafts stay in
 /// the field with a reason and never replace the saved phrase.
-pub(in crate::rune_ui) struct ResearchPhraseDraft {
-    pub(in crate::rune_ui) edit: TextEdit,
-    synced: bool,
-}
+pub(in crate::rune_ui) struct ResearchPhraseDraft(Draft);
 
 impl Default for ResearchPhraseDraft {
     fn default() -> Self {
-        Self {
+        Self(Draft {
             edit: TextEdit::new(DEFAULT_PHRASE.to_owned()),
             synced: false,
-        }
+        })
     }
 }
 
 impl ResearchPhraseDraft {
-    pub(in crate::rune_ui) fn sync(&mut self, saved: &str) {
-        self.edit = TextEdit::new(saved.to_owned());
-        self.synced = true;
+    fn sync(&mut self, saved: &str) {
+        self.0.sync(saved);
     }
 
     fn rebase(&mut self, before: &str, after: &str) {
-        if !self.synced || (self.edit.text.trim() == before && before != after) {
-            self.edit.replace_text(after.to_owned());
-            self.synced = true;
+        if !self.0.synced || (self.0.edit.text.trim() == before && before != after) {
+            self.0.replace(after);
         }
     }
 
-    fn project(&self, saved: &str) -> Option<String> {
-        if !self.synced {
-            return None;
-        }
-        let draft = self.edit.text.trim();
-        (phrase_problem(draft).is_none()).then(|| {
-            if draft == saved {
-                saved.to_owned()
-            } else {
-                draft.to_owned()
-            }
+    fn project(&self) -> Option<String> {
+        self.0.project(|text| {
+            let draft = text.trim();
+            phrase_problem(draft).is_none().then(|| draft.to_owned())
         })
     }
 
     fn dirty(&self, saved: &str) -> bool {
-        self.synced && {
-            let draft = self.edit.text.trim();
-            !draft.is_empty() && draft != saved
-        }
+        self.0.dirty_if(|text| text.trim() != saved)
+    }
+
+    fn edit(&self) -> &TextEdit {
+        &self.0.edit
+    }
+
+    #[cfg(test)]
+    fn edit_mut(&mut self) -> &mut TextEdit {
+        &mut self.0.edit
+    }
+
+    fn on_edit(&mut self) -> &mut TextEdit {
+        self.0.on_edit()
     }
 }
 
@@ -80,10 +77,7 @@ impl super::MeetingsPane {
         if let Some(terms) = self.radar_terms.project() {
             candidate.labs.meeting_radar_terms = terms;
         }
-        if let Some(phrase) = self
-            .research_phrase
-            .project(&candidate.meetings.research_phrase)
-        {
+        if let Some(phrase) = self.research_phrase.project() {
             candidate.meetings.research_phrase = phrase;
         }
     }
@@ -125,33 +119,38 @@ impl super::MeetingsPane {
 /// The research rows in Meetings › Settings when the lab is on: spoken phrase
 /// and, on macOS with configurable shortcuts, the global research shortcut.
 pub(in crate::rune_ui) fn rows(ui: &Ui, p: Paint) -> Vec<CardRow> {
-    let mut rows: Vec<CardRow> = vec![phrase_row(ui, p).into()];
-    if ui.platform.caps.os == Os::Macos && ui.records_shortcuts() {
-        rows.extend(general::shortcut_rows(
-            ui,
-            p,
-            "meeting-research-shortcut",
-            &icons::KEYBOARD,
-            tr("Shortcut"),
-            ShortcutTarget::MeetingResearch,
-            Some(tr("Start research during a recording")),
-        ));
+    let rows: Vec<CardRow> = vec![phrase_row(ui, p).into()];
+    #[cfg(target_os = "macos")]
+    {
+        let mut rows = rows;
+        if ui.records_shortcuts() {
+            rows.extend(super::super::general::shortcut_rows(
+                ui,
+                p,
+                "meeting-research-shortcut",
+                &icons::KEYBOARD,
+                tr("Shortcut"),
+                super::super::ShortcutTarget::MeetingResearch,
+                Some(tr("Start research during a recording")),
+            ));
+        }
+        rows
     }
-    rows
+    #[cfg(not(target_os = "macos"))]
+    {
+        rows
+    }
 }
 
 fn phrase_row(ui: &Ui, p: Paint) -> El {
     let draft = &ui.meetings.research_phrase;
-    let problem = phrase_problem(draft.edit.text.trim());
-    let field = TextInput::new(&draft.edit)
+    let problem = phrase_problem(draft.edit().text.trim());
+    let field = TextInput::new(draft.edit())
         .label(tr("Research phrase"))
         .placeholder(DEFAULT_PHRASE)
         .width(Some(SELECT_WIDTH))
         .invalid(problem.is_some())
-        .on_edit(|ui: &mut Ui| {
-            ui.meetings.research_phrase.synced = true;
-            &mut ui.meetings.research_phrase.edit
-        })
+        .on_edit(|ui: &mut Ui| ui.meetings.research_phrase.on_edit())
         .build(p.k)
         .key("meeting-research-phrase");
     let mut control = col().key("control").gap(4.0).child(field);
@@ -210,6 +209,7 @@ mod tests {
         rt.frame(0.0);
     }
 
+    #[cfg(target_os = "macos")]
     fn tap(rt: &mut Runtime<Ui>, key: &str) {
         let (x, y) = rt.find(key).unwrap_or_else(|| panic!("missing {key}"));
         rt.pointer_down(x, y);
@@ -220,24 +220,51 @@ mod tests {
     #[test]
     fn research_phrase_draft_validates_projects_and_rebases() {
         let saved = "let me take a look";
-        let mut draft = ResearchPhraseDraft {
-            edit: TextEdit::new(saved.to_owned()),
-            synced: true,
-        };
-        assert_eq!(draft.project(saved), Some(saved.to_owned()));
-        draft.edit = TextEdit::new("nope");
+        let mut draft = ResearchPhraseDraft::default();
+        draft.sync(saved);
+        assert_eq!(draft.project(), Some(saved.to_owned()));
+        *draft.edit_mut() = TextEdit::new("nope");
         assert!(draft.dirty(saved));
-        assert_eq!(draft.project(saved), None);
-        draft.edit = TextEdit::new("  check the docs ");
-        assert_eq!(draft.project(saved), Some("check the docs".into()));
+        assert_eq!(draft.project(), None);
+        *draft.edit_mut() = TextEdit::new("  check the docs ");
+        assert_eq!(draft.project(), Some("check the docs".into()));
 
         // External save while typing keeps the draft; once the field matches
-        // the old saved text it adopts the new one without replacing focus.
+        // the old saved text it adopts the new one.
         draft.rebase(saved, "say it clearer");
-        assert_eq!(draft.edit.text, "  check the docs ");
-        draft.edit = TextEdit::new("say it clearer");
+        assert_eq!(draft.edit().text, "  check the docs ");
+        *draft.edit_mut() = TextEdit::new("say it clearer");
         draft.rebase("say it clearer", "let me take a look");
-        assert_eq!(draft.edit.text, "let me take a look");
+        assert_eq!(draft.edit().text, "let me take a look");
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn managed_policy_hides_the_research_rows() {
+        use crate::policy::{Lock, Policy};
+        let mut rt_state = runtime(Ui::with(
+            AppSettings::default(),
+            Service::Fixture(Vec::new()),
+        ));
+        rt_state.update(|ui, _| {
+            ui.settings.labs.meeting_research = true;
+            ui.settings.meetings.enabled = true;
+        });
+        let _locked = Policy::forced_for_test(Policy::default().with(Lock::OpenCodeProcessing));
+        rt_state.invalidate();
+        settle(&mut rt_state);
+        assert!(
+            rt_state.find("meeting-research-phrase-row").is_none(),
+            "an OpenCode processing lock hides the research phrase"
+        );
+        assert!(
+            rt_state.find("meeting-research-shortcut").is_none(),
+            "an OpenCode processing lock hides the research shortcut"
+        );
+        drop(_locked);
+        rt_state.invalidate();
+        settle(&mut rt_state);
+        assert!(rt_state.find("meeting-research-phrase-row").is_some());
     }
 
     #[test]
@@ -258,17 +285,20 @@ mod tests {
         });
         settle(&mut rt_state);
         assert!(rt_state.find("meeting-research-phrase").is_some());
-        assert!(rt_state.find("meeting-research-shortcut").is_some());
-        assert!(rt_state.find("meeting-research-hotkey").is_some());
         assert_eq!(
-            rt_state.state.meetings.research_phrase.edit.text,
+            rt_state.state.meetings.research_phrase.edit().text,
             crate::meeting::research::DEFAULT_PHRASE
         );
+        #[cfg(target_os = "macos")]
+        {
+            assert!(rt_state.find("meeting-research-shortcut").is_some());
+            assert!(rt_state.find("meeting-research-hotkey").is_some());
+        }
 
         // Invalid draft stays in its field, reports why, and leaves the saved
         // phrase alone.
         rt_state.update(|ui, _| {
-            ui.meetings.research_phrase.edit = rune::TextEdit::new("nope");
+            *ui.meetings.research_phrase.edit_mut() = rune::TextEdit::new("nope");
         });
         rt_state.state.flush_drafts();
         settle(&mut rt_state);
@@ -280,7 +310,7 @@ mod tests {
 
         // A valid draft saves and updates what the next trigger uses.
         rt_state.update(|ui, _| {
-            ui.meetings.research_phrase.edit = rune::TextEdit::new("check the docs");
+            *ui.meetings.research_phrase.edit_mut() = rune::TextEdit::new("check the docs");
         });
         rt_state.state.flush_drafts();
         settle(&mut rt_state);
@@ -296,19 +326,23 @@ mod tests {
         assert!(rt_state.state.adopt(external));
         settle(&mut rt_state);
         assert_eq!(
-            rt_state.state.meetings.research_phrase.edit.text,
+            rt_state.state.meetings.research_phrase.edit().text,
             "say it clearer"
         );
 
         // The recorder starts for the new shortcut target.
-        tap(&mut rt_state, "meeting-research-hotkey");
-        assert!(matches!(
-            rt_state.state.capture,
-            crate::rune_ui::settings::Capture::Listening {
-                target: ShortcutTarget::MeetingResearch,
-                ..
-            }
-        ));
+        #[cfg(target_os = "macos")]
+        {
+            use crate::rune_ui::ShortcutTarget;
+            tap(&mut rt_state, "meeting-research-hotkey");
+            assert!(matches!(
+                rt_state.state.capture,
+                crate::rune_ui::settings::Capture::Listening {
+                    target: ShortcutTarget::MeetingResearch,
+                    ..
+                }
+            ));
+        }
 
         // Turning the lab off hides the research rows.
         rt_state.state.settings.labs.meeting_research = false;

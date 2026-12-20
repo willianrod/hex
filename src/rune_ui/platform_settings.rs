@@ -700,14 +700,9 @@ pub(super) fn meetings_settings(ui: &Ui, p: Paint, layer: &mut Vec<El>) -> Vec<E
     if meetings.enabled {
         sections.push(call_start_section(ui, p, layer));
         sections.push(section(p, "recording", tr("Recording"), recording));
-        if Feature::MeetingResearch.on(&ui.settings)
-            && Feature::MeetingResearch.shipped()
-            && ui.platform.caps.os == Os::Macos
-        {
+        if super::feature_shown(ui, Feature::MeetingResearch) {
             let research = super::meetings::research_settings::rows(ui, p);
-            if !research.is_empty() {
-                sections.push(section(p, "meeting-research", tr("Research"), research));
-            }
+            sections.push(section(p, "meeting-research", tr("Research"), research));
         }
         sections.push(section(p, "after-meeting", tr("After a meeting"), after));
         sections.push(section(p, "meeting-export", tr("Export"), export));

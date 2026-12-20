@@ -860,9 +860,6 @@ pub(super) const SCENES: &[Scene] = &[
                 label: "R".into(),
             }),
         });
-        ui.meetings
-            .research_phrase
-            .sync(&ui.settings.meetings.research_phrase);
         ui.meetings.view = meetings::View::Settings;
         ui.pane = Pane::Meetings;
         calls_fixture(ui, false);

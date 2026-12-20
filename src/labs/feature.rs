@@ -368,7 +368,6 @@ impl Feature {
     }
 
     /// Companion `hex settings` keys that belong to this feature.
-    #[cfg(test)]
     pub const fn extra_settings_keys(self) -> &'static [&'static str] {
         self.descriptor().extra_keys
     }

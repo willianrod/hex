@@ -29,6 +29,7 @@ use crate::desktop::i18n::{tr, tr_fill, tr_named};
 mod again;
 pub(in crate::rune_ui) mod audio_source;
 mod detail;
+mod draft;
 mod fixture;
 pub(in crate::rune_ui) mod radar_terms;
 pub(in crate::rune_ui) mod research_settings;

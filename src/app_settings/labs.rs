@@ -563,7 +563,7 @@ pub struct LabsSettings {
     /// The words that start a voice prompt: at least two words and six
     /// letters, or the default. Another value fails to load, so the field
     /// returns to its default.
-    #[serde(deserialize_with = "deserialize_phrase")]
+    #[serde(deserialize_with = "super::phrase::deserialize_phrase")]
     pub voice_prompt_phrase: String,
     /// Every normal dictation is written in `dictation_style_choice`'s
     /// style, after corrections and any rewrite and before transformations.
@@ -577,7 +577,7 @@ pub struct LabsSettings {
     /// The phrase that finishes a hands-free dictation: at least two words
     /// and six letters, or the default. Another value fails to load, so the
     /// field returns to its default.
-    #[serde(deserialize_with = "deserialize_phrase")]
+    #[serde(deserialize_with = "super::phrase::deserialize_phrase")]
     pub stop_phrase_text: String,
     /// Every normal dictation is signed with `signature_text` on its own line
     /// at the end (every OS).
@@ -596,7 +596,7 @@ pub struct LabsSettings {
     /// The words replaced while `clipboard_phrase` is on: at least two words
     /// and six letters, or the default. Another value fails to load, so the
     /// field returns to its default.
-    #[serde(deserialize_with = "deserialize_phrase")]
+    #[serde(deserialize_with = "super::phrase::deserialize_phrase")]
     pub clipboard_phrase_text: String,
     /// A key or click joining a held modifier-only shortcut a second or more
     /// after it went down reaches the app in front and leaves the dictation
@@ -695,6 +695,23 @@ impl LabsSettings {
     }
 }
 
+/// A saved `translate_target` must name one of [`super::TRANSLATE_TARGETS`];
+/// another value fails to load, so the field returns to its default.
+pub(super) fn translate_target<'de, D>(deserializer: D) -> Result<String, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let code = <String as serde::Deserialize>::deserialize(deserializer)?;
+    if super::TRANSLATE_TARGETS.contains(&code.as_str()) {
+        Ok(code)
+    } else {
+        Err(serde::de::Error::unknown_variant(
+            &code,
+            super::TRANSLATE_TARGETS,
+        ))
+    }
+}
+
 /// A saved `keep_microphone_open_seconds` must name one of
 /// [`KEEP_MICROPHONE_OPEN_SECONDS`]; another value fails to load, so the
 /// field returns to its default with the usual launch note.
@@ -712,22 +729,6 @@ where
                 .map(|seconds| seconds.to_string())
                 .join(", ")
         )))
-    }
-}
-
-/// A saved phrase (`voice_prompt_phrase`, `stop_phrase_text`,
-/// `clipboard_phrase_text`) must pass
-/// [`crate::dictation::voice_prompt::phrase_problem`]; another value fails to
-/// load, so the field returns to the default with the usual launch note.
-fn deserialize_phrase<'de, D>(deserializer: D) -> Result<String, D::Error>
-where
-    D: serde::Deserializer<'de>,
-{
-    let phrase = String::deserialize(deserializer)?;
-    let phrase = phrase.trim();
-    match crate::dictation::voice_prompt::phrase_problem(phrase) {
-        Some(problem) => Err(serde::de::Error::custom(problem.message())),
-        None => Ok(phrase.to_owned()),
     }
 }
 

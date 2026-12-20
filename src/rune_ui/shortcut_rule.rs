@@ -45,6 +45,7 @@ pub(super) fn slot_of(target: ShortcutTarget) -> HotkeySlot {
         ShortcutTarget::SecondDictation => HotkeySlot::SecondDictation,
         ShortcutTarget::ModelSwitch => HotkeySlot::ModelSwitch,
         ShortcutTarget::Meeting => HotkeySlot::Meeting,
+        #[cfg(target_os = "macos")]
         ShortcutTarget::MeetingResearch => HotkeySlot::MeetingResearch,
         #[cfg(target_os = "macos")]
         ShortcutTarget::ExtraDictation(index) => HotkeySlot::ExtraDictation(index),
@@ -94,7 +95,12 @@ pub(crate) fn shortcut_rule(slot: HotkeySlot, binding: &HotkeyBinding) -> Result
         // key on macOS too.
         HotkeySlot::ModelSwitch => ShortcutTarget::ModelSwitch,
         HotkeySlot::Meeting => ShortcutTarget::Meeting,
+        #[cfg(target_os = "macos")]
         HotkeySlot::MeetingResearch => ShortcutTarget::MeetingResearch,
+        // Meeting research is macOS-only. A saved binding meets the
+        // dictation shortcut's rules everywhere else.
+        #[cfg(not(target_os = "macos"))]
+        HotkeySlot::MeetingResearch => ShortcutTarget::Dictation,
         // Labs › More dictation shortcuts (macOS): each row records under its
         // own shortcut's rules where they exist, the dictation shortcut's
         // everywhere else.

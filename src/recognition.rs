@@ -1458,6 +1458,74 @@ mod tests {
     use crate::recognition::guards::release_for_press;
     use crate::suppression::InputEvent;
 
+    #[test]
+    fn meeting_research_shortcut_matches_only_while_recording_and_lab_on() {
+        static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        struct Reset;
+        impl Drop for Reset {
+            fn drop(&mut self) {
+                crate::app_settings::install_test_hotkeys(
+                    crate::app_settings::RuntimeHotkeys::default(),
+                );
+            }
+        }
+        let _lock = LOCK.lock().unwrap_or_else(|error| error.into_inner());
+        let _reset = Reset;
+        let base = CaptureInstant::from_nanos(100_000_000_000);
+        let option = RuntimeHotkey {
+            modifiers: HotkeyModifiers::option(),
+            key_code: Some(49),
+        };
+        let flags = CONTROL_KEY_MASK | SHIFT_KEY_MASK;
+        let chord = RuntimeHotkey {
+            modifiers: crate::app_settings::modifiers_from_flags(flags),
+            key_code: Some(15),
+        };
+        crate::app_settings::install_test_hotkeys(crate::app_settings::RuntimeHotkeys {
+            meeting_research: Some(chord),
+            ..crate::app_settings::RuntimeHotkeys::default()
+        });
+        let new_hotkeys = || Hotkeys {
+            dictation: DictationHotkey::new(base, true, option),
+            second: None,
+            raw: None,
+            translate: None,
+            extra: std::array::from_fn(|_| None),
+            caps_lock: DictationHotkey::new(base, false, RuntimeHotkey::default()),
+            caps_lock_enabled: false,
+            active: None,
+            suspended: false,
+        };
+        let press = InputEvent::Key {
+            code: 15,
+            down: true,
+            flags,
+        };
+
+        // Idle: no action and the dictation machine is untouched.
+        let mut idle = new_hotkeys();
+        assert_eq!(idle.process(press, base), []);
+        assert!(!idle.any_recording());
+
+        // Recording with the lab off: still no action.
+        let recording = crate::meeting::active::test_recording();
+        assert_eq!(idle.process(press, base), []);
+
+        // Recording with the lab on: the research action is emitted once
+        // under the dictation machine and leaves no dictation recording.
+        let _lab = crate::meeting::research::LabGuard::enable();
+        assert_eq!(
+            idle.process(press, base),
+            [(Shortcut::Dictation, HotkeyAction::MeetingResearch)]
+        );
+        assert!(!idle.any_recording());
+
+        // Stopped: inert again.
+        drop(recording);
+        let mut stopped = new_hotkeys();
+        assert_eq!(stopped.process(press, base), []);
+    }
+
     /// Labs › Second dictation shortcut (issue 627): each shortcut follows
     /// the same double-tap lock, the one that started a capture finishes
     /// it, and the other stands down while it records.

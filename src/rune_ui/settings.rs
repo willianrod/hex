@@ -1031,6 +1031,7 @@ pub(super) fn hotkey_key(target: ShortcutTarget) -> &'static str {
         #[cfg(target_os = "macos")]
         ShortcutTarget::Translate => "translate-hotkey",
         ShortcutTarget::Meeting => "meeting-hotkey",
+        #[cfg(target_os = "macos")]
         ShortcutTarget::MeetingResearch => "meeting-research-hotkey",
         // Settings keeps at most four rows, so every one has its own key.
         #[cfg(target_os = "macos")]
@@ -1441,6 +1442,7 @@ mod erase_tests {
         assert_eq!(ui.settings.paste_last_hotkey, Some(chord));
     }
 
+    #[cfg(target_os = "macos")]
     #[test]
     fn meeting_research_shortcut_requires_a_key_saves_and_clears_on_plain_erase() {
         let mut ui = recording(ShortcutTarget::MeetingResearch);

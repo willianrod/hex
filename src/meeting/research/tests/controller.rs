@@ -57,6 +57,7 @@ fn configured_phrase_changes_apply_to_subsequent_controller_triggers() {
 #[test]
 fn shortcut_trigger_shares_the_session_drives_inferred_question_and_supersedes_inflight() {
     let _lab = LabGuard::enable();
+    let _recording = crate::meeting::active::test_recording();
     let cards = Cards::default();
     let sink = cards.clone();
     let agent = Arc::new(
@@ -139,6 +140,53 @@ fn shortcut_trigger_shares_the_session_drives_inferred_question_and_supersedes_i
 }
 
 #[test]
+fn shortcut_trigger_works_from_the_first_recording_observation() {
+    let _lab = LabGuard::enable();
+    let _recording = crate::meeting::active::test_recording();
+    let cards = Cards::default();
+    let sink = cards.clone();
+    let agent = Arc::new(FakeAgent::default().with_asks([Ask::Reply(
+        "Question: What is the pricing decision?\nPricing answer.",
+    )]));
+    let controller = Controller::new(agent.clone(), Arc::new(move |card| sink.push(card)));
+    let meta = metadata();
+    let entries = vec![mic(0, 1_000, "We settled the pricing decision today.")];
+
+    // The target can be activated before the controller has observed the
+    // recording, but it is inert until the first observation arrives.
+    controller.activate_shortcut();
+    assert!(!crate::meeting::research::trigger_from_shortcut());
+    assert!(agent.asks().is_empty());
+
+    // The recording capsule's first transcript observation primes the
+    // detector and makes the meeting available, so the shortcut triggers
+    // immediately without another tick, prime, or one-second wait.
+    assert!(!controller.observe("m", &entries, &meta, Instant::now()));
+    assert!(crate::meeting::research::trigger_from_shortcut());
+    let completed = cards
+        .wait_for(Duration::from_secs(2), |card| {
+            matches!(
+                card,
+                Some(Card {
+                    status: CardStatus::Complete { answer },
+                    ..
+                }) if answer == "Pricing answer."
+            )
+        })
+        .expect("first-observation shortcut answer");
+    let card = completed.unwrap();
+    assert_eq!(
+        card.question.as_deref(),
+        Some("What is the pricing decision?")
+    );
+    let asks = agent.asks();
+    assert_eq!(asks.len(), 1);
+    assert!(asks[0].1.contains("Design sync"));
+    assert!(asks[0].1.contains("We settled the pricing decision today."));
+    controller.halt();
+}
+
+#[test]
 fn shortcut_trigger_is_inert_when_idle_lab_off_or_halted() {
     let _lab = LabGuard::enable();
     let cards = Cards::default();
@@ -159,6 +207,7 @@ fn shortcut_trigger_is_inert_when_idle_lab_off_or_halted() {
         "the global shortcut does nothing without an active recording target"
     );
 
+    let recording = crate::meeting::active::test_recording();
     controller.activate_shortcut();
     assert!(
         crate::meeting::research::trigger_from_shortcut(),
@@ -183,6 +232,20 @@ fn shortcut_trigger_is_inert_when_idle_lab_off_or_halted() {
         "stopping the recording clears the shortcut target"
     );
     assert_eq!(agent.asks().len(), asks_before);
+
+    // An active target is still inert once the recording stops.
+    controller.activate_shortcut();
+    drop(recording);
+    assert!(
+        !crate::meeting::research::trigger_from_shortcut(),
+        "an idle recording does not trigger"
+    );
+    assert!(
+        !controller.trigger_from_shortcut(),
+        "the controller ignores the shortcut while no meeting records"
+    );
+    assert_eq!(agent.asks().len(), asks_before);
+    controller.deactivate_shortcut();
 
     controller.halt();
     assert!(!controller.trigger_from_shortcut(), "halted is inert");

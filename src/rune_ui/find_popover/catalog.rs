@@ -631,10 +631,7 @@ fn meetings(ui: &Ui, c: &mut Catalog) {
             .about(tr("Start or stop recording a meeting"))
             .keywords("meeting shortcut hotkey keybind record");
     }
-    if Feature::MeetingResearch.on(&ui.settings)
-        && Feature::MeetingResearch.shipped()
-        && caps.os == platform::Os::Macos
-    {
+    if super::super::feature_shown(ui, Feature::MeetingResearch) {
         let research = Some(tr("Research"));
         c.add(
             m,

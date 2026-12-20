@@ -60,26 +60,43 @@ impl Detector {
         phrase: &str,
         now: Instant,
     ) -> Option<Trigger> {
-        let phrase = super::accepted_phrase(phrase);
+        let accepted = match &self.phrase {
+            Some(previous) if previous == phrase => None,
+            Some(_) => {
+                let accepted = crate::dictation::voice_prompt::accepted_phrase_or(
+                    phrase,
+                    super::DEFAULT_PHRASE,
+                );
+                (self.phrase.as_deref() != Some(accepted.as_str())).then_some(accepted)
+            }
+            None => Some(crate::dictation::voice_prompt::accepted_phrase_or(
+                phrase,
+                super::DEFAULT_PHRASE,
+            )),
+        };
         if !self.initialized {
-            self.prime(entries);
-            self.phrase = Some(phrase);
-            return None;
-        }
-        if let Some(previous) = &self.phrase
-            && previous != &phrase
-        {
-            // A changed phrase starts from the current transcript edge, so
-            // speech from before the edit is never matched with the new words.
             self.tail = capture_tail(entries);
-            self.phrase = Some(phrase);
             self.last_fired = None;
+            self.initialized = true;
+            self.phrase = accepted;
             return None;
         }
-        if self.phrase.is_none() {
-            self.phrase = Some(phrase);
+        if let Some(accepted) = accepted {
+            if self.phrase.is_some() {
+                // A changed phrase starts from the current transcript edge, so
+                // speech from before the edit is never matched with the new
+                // words.
+                self.phrase = Some(accepted);
+                self.tail = capture_tail(entries);
+                self.last_fired = None;
+                return None;
+            }
+            self.phrase = Some(accepted);
         }
-        let phrase = self.phrase.as_deref().unwrap_or_default();
+        let phrase = self
+            .phrase
+            .as_deref()
+            .expect("observation keeps a validated phrase");
         let microphone: Vec<&TranscriptEntry> = entries
             .iter()
             .filter(|entry| entry.source == MeetingSource::Microphone)

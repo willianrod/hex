@@ -274,6 +274,21 @@ fn managed_note() -> &'static str {
     tr("Managed by your organization")
 }
 
+/// Whether a Labs feature is on in the window's previewed OS, in this build,
+/// and not held off by a managed lock. The row gate shared by panes and
+/// settings search.
+pub(super) fn feature_shown(ui: &Ui, feature: crate::labs::Feature) -> bool {
+    let os = match ui.platform.caps.os {
+        platform::Os::Macos => crate::labs::Os::Macos,
+        platform::Os::Windows => crate::labs::Os::Windows,
+        platform::Os::Linux => crate::labs::Os::Linux,
+    };
+    feature.on(&ui.settings)
+        && feature.shipped()
+        && feature.managed().is_none()
+        && feature.oses().contains(&os)
+}
+
 /// A `hex://` link the system opened with Hex; anything else is ignored.
 #[cfg(target_os = "macos")]
 fn on_open_url(ui: &mut Ui, link: &str, tx: &mut Tx) {

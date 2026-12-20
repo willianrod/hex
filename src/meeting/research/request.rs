@@ -3,10 +3,12 @@
 //! the card/failure types returned across the boundary.
 
 use std::fmt;
-use std::sync::Mutex;
 use std::sync::MutexGuard;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
+
+use super::{ControllerInner, RequestPlan};
 
 /// One absolute deadline shared by every stage of a research request.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -158,5 +160,82 @@ impl<'a> RequestContext<'a> {
         } else {
             Ok(left)
         }
+    }
+}
+
+pub(super) fn run_request(inner: Arc<ControllerInner>, plan: RequestPlan) {
+    let context = RequestContext::new(plan.deadline, &plan.request.cancel, &inner.remote_gate);
+    if context.stopped() {
+        return;
+    }
+    let session = {
+        let _creating = inner
+            .session_create
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let existing = {
+            let state = inner.lock();
+            if !plan.identity.is_current(&state) {
+                return;
+            }
+            state.session.clone()
+        };
+        match existing {
+            Some(session) => session,
+            None => match inner.agent.create_session(&plan.title, context) {
+                Ok(session) => {
+                    let mut state = inner.lock();
+                    if state.meeting_id.as_deref() == Some(plan.identity.meeting_id.as_str())
+                        && state.session.is_none()
+                    {
+                        state.session = Some(session.clone());
+                    }
+                    if !plan.identity.is_current(&state) || context.stopped() {
+                        return;
+                    }
+                    session
+                }
+                Err(failure) => {
+                    let should_finish = {
+                        let state = inner.lock();
+                        plan.identity.is_current(&state) && !context.stopped()
+                    };
+                    if should_finish {
+                        inner.finish(&plan.identity, None, Err(failure));
+                    }
+                    return;
+                }
+            },
+        }
+    };
+    if context.stopped() {
+        return;
+    }
+    plan.request.set_session(&session);
+    if plan.deadline.expired() {
+        inner.finish(&plan.identity, Some(&session), Err(Failure::TimedOut));
+        return;
+    }
+    let agent = Arc::clone(&inner.agent);
+    inner.interrupt_under_gate(|state| {
+        if !plan.identity.is_current(state) || context.stopped() {
+            return None;
+        }
+        state
+            .pending_interrupt
+            .clone()
+            .map(|session| (Arc::clone(&agent), session))
+    });
+    if context.stopped() {
+        return;
+    }
+    plan.request.mark_prompted();
+    let result = inner.agent.ask(&session, &plan.prompt, context);
+    if context.stopped() {
+        return;
+    }
+    match result {
+        Ok(reply) => inner.finish(&plan.identity, Some(&session), Ok(&reply)),
+        Err(failure) => inner.finish(&plan.identity, Some(&session), Err(failure)),
     }
 }

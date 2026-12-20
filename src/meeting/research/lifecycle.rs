@@ -59,6 +59,12 @@ struct LiveSet<T> {
     entries: Mutex<Vec<Weak<T>>>,
 }
 
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
 impl<T> LiveSet<T> {
     const fn new() -> Self {
         Self {
@@ -67,9 +73,7 @@ impl<T> LiveSet<T> {
     }
 
     fn lock(&self) -> MutexGuard<'_, Vec<Weak<T>>> {
-        self.entries
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
+        lock(&self.entries)
     }
 
     fn register(&self, value: &Arc<T>) {
@@ -92,28 +96,21 @@ static ACTIVE: LiveSet<ActiveRequest> = LiveSet::new();
 static SHORTCUT_TARGET: Mutex<Option<Weak<ControllerInner>>> = Mutex::new(None);
 
 pub(super) fn set_shortcut_target(inner: &Arc<ControllerInner>) {
-    *SHORTCUT_TARGET
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(Arc::downgrade(inner));
+    *lock(&SHORTCUT_TARGET) = Some(Arc::downgrade(inner));
 }
 
 pub(super) fn clear_shortcut_target(inner: &Arc<ControllerInner>) {
-    let mut target = SHORTCUT_TARGET
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let mut target = lock(&SHORTCUT_TARGET);
     if target
         .as_ref()
-        .and_then(Weak::upgrade)
-        .is_some_and(|current| Arc::ptr_eq(&current, inner))
+        .is_some_and(|current| Weak::ptr_eq(current, &Arc::downgrade(inner)))
     {
         *target = None;
     }
 }
 
 pub(super) fn active_shortcut_controller() -> Option<Arc<ControllerInner>> {
-    let mut target = SHORTCUT_TARGET
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let mut target = lock(&SHORTCUT_TARGET);
     let current = target.as_ref().and_then(Weak::upgrade);
     if current.is_none() {
         *target = None;

@@ -128,9 +128,7 @@ pub(super) fn handle_hotkey_action(
             if crate::audio::recording_environment::intentional_recording_active() {
                 tracing::info!("the model switch shortcut was ignored while a capture records");
             } else {
-                context.cancel();
-                feedback::retract_start();
-                dictation.cancel()?;
+                withdraw_provisional_capture(context, dictation)?;
                 // The runtime owns model preparation, so the press only asks
                 // it for the swap.
                 crate::transcription::other_model::request();
@@ -140,27 +138,24 @@ pub(super) fn handle_hotkey_action(
         HotkeyAction::Meeting => {
             // The meeting chord's modifier press may have started a provisional
             // capture, withdrawn as Paste Last's is.
-            context.cancel();
-            feedback::retract_start();
-            dictation.cancel()?;
+            withdraw_provisional_capture(context, dictation)?;
             crate::meeting::toggle_from_shortcut();
             emit_engine_state(events, false, worker, device)
         }
         HotkeyAction::MeetingResearch => {
             // Like the meeting chord, withdraw any provisional capture from
-            // its modifier press; research runs in the capsule without
-            // activating Hex or taking focus from the call app.
-            context.cancel();
-            feedback::retract_start();
-            dictation.cancel()?;
-            crate::meeting::research::trigger_from_shortcut();
+            // its modifier press, but only while a meeting records with the
+            // lab on; otherwise the shortcut is inert. Research runs in the
+            // capsule without activating Hex or taking focus from the call app.
+            if crate::meeting::research::shortcut_active() {
+                withdraw_provisional_capture(context, dictation)?;
+                crate::meeting::research::trigger_from_shortcut();
+            }
             emit_engine_state(events, false, worker, device)
         }
         HotkeyAction::PasteLast => {
             // The paste chord's modifier press started a provisional capture.
-            context.cancel();
-            feedback::retract_start();
-            dictation.cancel()?;
+            withdraw_provisional_capture(context, dictation)?;
             if let Err(error) = worker.paste_last() {
                 feedback::play(Tone::Error);
                 events.dictation(DictationPhase::Failed(error.into()), "")?;
@@ -169,6 +164,18 @@ pub(super) fn handle_hotkey_action(
         }
     }?;
     Ok(true)
+}
+
+/// Withdraws a provisional capture a shortcut chord's modifier press may
+/// have started, before the shortcut acts.
+fn withdraw_provisional_capture(
+    context: &mut ContextWatch,
+    dictation: &DictationAudio,
+) -> Result<()> {
+    context.cancel();
+    feedback::retract_start();
+    dictation.cancel()?;
+    Ok(())
 }
 
 /// Ends a shortcut dictation at `action_at` and hands it to transcription.
