@@ -25,11 +25,32 @@ pub(in crate::meeting) enum RewriteOutcome {
     NotOwned,
 }
 
+/// The Markdown observed before a rewrite, and whether Hex still owns it
+/// (the observed bytes match `written`, or the file is new).
+pub(in crate::meeting) struct RewriteSource<'a> {
+    markdown: &'a str,
+    owned: bool,
+}
+
+impl RewriteSource<'_> {
+    /// The file's current Markdown, as read before this rewrite.
+    pub(in crate::meeting) fn markdown(&self) -> &str {
+        self.markdown
+    }
+
+    /// Whether Hex still owns the exported file and may refresh its managed
+    /// sections. A user-edited file is never claimed or rewritten as a whole.
+    pub(in crate::meeting) fn owned(&self) -> bool {
+        self.owned
+    }
+}
+
+/// Renders the updated document from the observed Markdown and its ownership.
 pub(in crate::meeting) fn rewrite(
     path: &Path,
     written: &mut Option<String>,
     policy: RewritePolicy,
-    render: impl FnOnce(&str) -> String,
+    render: impl FnOnce(RewriteSource<'_>) -> String,
 ) -> Result<RewriteOutcome> {
     let observed = observe(path)?;
     let owned = observed
@@ -45,7 +66,10 @@ pub(in crate::meeting) fn rewrite(
         _ => {}
     }
     let original = std::str::from_utf8(observed.as_deref().unwrap_or_default())?;
-    let updated = render(original);
+    let updated = render(RewriteSource {
+        markdown: original,
+        owned: owned || observed.is_none(),
+    });
     if observed.is_some() && updated == original {
         return Ok(RewriteOutcome::Unchanged);
     }
@@ -70,6 +94,16 @@ pub(in crate::meeting) fn rewrite(
     }
     crate::durable::sync_directory(folder)?;
     Ok(RewriteOutcome::Written)
+}
+
+/// Replaces a complete generated document while Hex still owns it, without
+/// needing the observed Markdown.
+pub(in crate::meeting) fn rewrite_whole_if_owned(
+    path: &Path,
+    written: &mut Option<String>,
+    render: impl FnOnce() -> String,
+) -> Result<RewriteOutcome> {
+    rewrite(path, written, RewritePolicy::WholeFileIfOwned, |_| render())
 }
 
 fn observe(path: &Path) -> Result<Option<Vec<u8>>> {

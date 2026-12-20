@@ -991,6 +991,136 @@ fn meetings_search_with_meeting_flag_scopes_to_that_meeting() {
     let _ = fs::remove_dir_all(&root);
 }
 
+#[test]
+fn meetings_show_markdown_includes_saved_research_and_json_is_unchanged() {
+    let meetings_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/meetings");
+    let root = temp();
+    let dest = root.join("meetings");
+    copy_dir_all(&meetings_dir, &dest);
+    let id = "1790000500000-1002";
+    let manifest_path = dest.join(id).join("manifest.json");
+    let mut manifest: serde_json::Value =
+        serde_json::from_slice(&fs::read(&manifest_path).unwrap()).unwrap();
+    let first_at = 1_790_000_520_000_u64;
+    let second_at = 1_790_000_540_000_u64;
+    manifest["saved_research"] = serde_json::json!([
+        {
+            "question": "Which launch plan did we choose?",
+            "answer": "The annual plan for the example workspace.",
+            "sources": [
+                {"service": "Confluence", "title": "Launch plan", "link": "https://example.com/launch"},
+                {"service": "Workspace", "title": "docs/launch.md", "link": null}
+            ],
+            "created_at_ms": first_at,
+            "model": "example/model",
+            "session_id": "ses_fixture"
+        },
+        {
+            "question": "Who owns the billing handoff?",
+            "answer": "The billing team confirms the renewal date.",
+            "sources": [
+                {"service": "GitHub", "title": "Issue #42", "link": "https://example.com/issues/42"}
+            ],
+            "created_at_ms": second_at,
+            "session_id": "ses_fixture"
+        }
+    ]);
+    fs::write(
+        &manifest_path,
+        serde_json::to_vec_pretty(&manifest).unwrap(),
+    )
+    .unwrap();
+
+    let show = |json: bool| {
+        let mut out = Vec::new();
+        meetings_to(
+            &root,
+            &MeetingsCommand::Show {
+                id: id.into(),
+                md: !json,
+                json,
+                srt: false,
+                vtt: false,
+                from: None,
+                to: None,
+                chapter: None,
+            },
+            NOW,
+            false,
+            &mut out,
+        )
+        .unwrap();
+        String::from_utf8(out).unwrap()
+    };
+
+    let markdown = show(false);
+    assert!(markdown.contains("## Research\n\n"), "{markdown}");
+    let first = markdown
+        .find("### Which launch plan did we choose?")
+        .unwrap();
+    let second = markdown.find("### Who owns the billing handoff?").unwrap();
+    assert!(first < second, "{markdown}");
+    assert!(
+        markdown.contains(&format!("- **Time:** {}", crate::meeting::clock(first_at))),
+        "{markdown}"
+    );
+    assert!(
+        markdown.contains(&format!("- **Time:** {}", crate::meeting::clock(second_at))),
+        "{markdown}"
+    );
+    assert!(
+        markdown.contains("The annual plan for the example workspace."),
+        "{markdown}"
+    );
+    assert!(
+        markdown.contains("- [Confluence: Launch plan](https://example.com/launch)"),
+        "{markdown}"
+    );
+    assert!(
+        markdown.contains("- Workspace: docs/launch.md"),
+        "{markdown}"
+    );
+    assert!(
+        markdown.contains("- [GitHub: Issue #42](https://example.com/issues/42)"),
+        "{markdown}"
+    );
+    let research = markdown.find("## Research").unwrap();
+    let transcript = markdown.find("## Transcript").unwrap();
+    assert!(research < transcript, "{markdown}");
+
+    // Show JSON has the same contract as before: no saved research field or
+    // version change.
+    let json = show(true);
+    let parsed: serde_json::Value = serde_json::from_str(&json).unwrap();
+    let expected: serde_json::Value =
+        serde_json::from_str(include_str!("../../tests/fixtures/meeting-cli.json")).unwrap();
+    assert_eq!(parsed, expected);
+    assert!(!json.contains("saved_research") && !json.contains("research"));
+
+    // A meeting with no saved research renders no Research section.
+    let mut plain = Vec::new();
+    meetings_to(
+        &root,
+        &MeetingsCommand::Show {
+            id: "1790000000000-1001".into(),
+            md: true,
+            json: false,
+            srt: false,
+            vtt: false,
+            from: None,
+            to: None,
+            chapter: None,
+        },
+        NOW,
+        false,
+        &mut plain,
+    )
+    .unwrap();
+    let plain = String::from_utf8(plain).unwrap();
+    assert!(!plain.contains("## Research"), "{plain}");
+    let _ = fs::remove_dir_all(&root);
+}
+
 fn copy_dir_all(src: &Path, dst: &Path) {
     std::fs::create_dir_all(dst).unwrap();
     for entry in std::fs::read_dir(src).unwrap() {

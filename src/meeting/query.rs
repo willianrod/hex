@@ -474,6 +474,7 @@ with get_transcript or search_transcripts for details, decisions, and action ite
                 output.push('\n');
             }
         }
+        super::markdown::write_research_section(&mut output, &meeting.manifest.saved_research);
         let transcript = if entries.is_empty() && range.is_bounded() {
             "No transcript entries in this range.".into()
         } else {

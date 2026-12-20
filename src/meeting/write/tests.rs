@@ -206,6 +206,7 @@ fn merge_preserves_an_editor_save_during_temporary_write_and_its_ownership() {
             &mut manifest.export_sha256,
             "Old title",
             "User title",
+            &manifest.saved_research,
         )
         .is_err()
     );

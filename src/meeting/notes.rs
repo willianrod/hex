@@ -703,55 +703,39 @@ pub(super) fn provisional_title(
 
 /// Rewrites only Hex's parts of the Markdown: the heading when it still
 /// reads `previous_title`, and the notes block between its markers (inserted
-/// above `## Transcript` the first time). Everything else is preserved.
+/// above the managed `## Research` section in a Hex-owned export, else above
+/// `## Transcript` the first time). Everything else is preserved.
 pub(super) fn apply_notes(
     markdown: &str,
     previous_title: &str,
     title: &str,
     block: &str,
+    owned: bool,
 ) -> String {
-    let mut output = String::with_capacity(markdown.len() + block.len());
-    let mut lines = markdown.split_inclusive('\n').peekable();
-    let mut heading_seen = false;
-    let mut inserted = false;
-    let markers = markdown
-        .lines()
-        .position(|line| line.trim() == NOTES_START)
-        .zip(markdown.lines().position(|line| line.trim() == NOTES_END))
-        .filter(|(start, end)| start < end);
-    let has_markers = markers.is_some();
-    while let Some(line) = lines.next() {
-        let bare = line.trim_end_matches(['\n', '\r']);
-        if !heading_seen && bare.starts_with("# ") {
-            heading_seen = true;
-            if bare[2..].trim() == previous_title.trim() {
-                output.push_str(&format!("# {}\n", title.trim()));
-                continue;
-            }
-        }
-        if !inserted && has_markers && bare.trim() == NOTES_START {
-            for skipped in lines.by_ref() {
-                if skipped.trim() == NOTES_END {
-                    break;
-                }
-            }
-            output.push_str(block);
-            inserted = true;
-            continue;
-        }
-        if !inserted && !has_markers && bare == "## Transcript" {
-            output.push_str(block);
-            output.push('\n');
-            inserted = true;
-        }
-        output.push_str(line);
-    }
-    if !inserted {
-        if !output.is_empty() && !output.ends_with("\n\n") {
-            output.push_str(if output.ends_with('\n') { "\n" } else { "\n\n" });
-        }
+    let markdown = apply_title(markdown, previous_title, title);
+    let sections = super::markdown::ManagedSections::parse(&markdown);
+    if let Some(range) = sections.notes_block() {
+        let mut output = String::with_capacity(markdown.len() + block.len());
+        output.push_str(&markdown[..range.start]);
         output.push_str(block);
+        output.push_str(&markdown[range.end..]);
+        return output;
     }
+    if let Some(at) = sections.notes_insertion_offset(owned) {
+        let before = &markdown[..at];
+        let after = &markdown[at..];
+        let mut output = String::with_capacity(markdown.len() + block.len() + 1);
+        output.push_str(before);
+        output.push_str(block);
+        output.push('\n');
+        output.push_str(after);
+        return output;
+    }
+    let mut output = markdown;
+    if !output.is_empty() && !output.ends_with("\n\n") {
+        output.push_str(if output.ends_with('\n') { "\n" } else { "\n\n" });
+    }
+    output.push_str(block);
     output
 }
 
@@ -780,9 +764,11 @@ pub(super) fn retitle_markdown_file(
     written: &mut Option<String>,
     previous_title: &str,
     title: &str,
+    research: &[super::research::SavedResearch],
 ) -> Result<()> {
-    rewrite_markdown_file(path, written, |markdown| {
-        apply_title(markdown, previous_title, title)
+    rewrite_markdown_file(path, written, |source| {
+        let markdown = apply_title(source.markdown(), previous_title, title);
+        super::markdown::apply_research_if_owned(&source, &markdown, research)
     })
 }
 
@@ -794,9 +780,17 @@ fn update_markdown_file(
     previous_title: &str,
     title: &str,
     block: &str,
+    research: &[super::research::SavedResearch],
 ) -> Result<()> {
-    rewrite_markdown_file(path, written, |markdown| {
-        apply_notes(markdown, previous_title, title, block)
+    rewrite_markdown_file(path, written, |source| {
+        let markdown = apply_notes(
+            source.markdown(),
+            previous_title,
+            title,
+            block,
+            source.owned(),
+        );
+        super::markdown::apply_research_if_owned(&source, &markdown, research)
     })
 }
 
@@ -821,6 +815,7 @@ fn apply_notes_to_export(
         previous_title,
         title,
         &block,
+        &manifest.saved_research,
     )?;
     super::export_name::rename_to_title(manifest, title, descriptive_filenames);
     super::notes_file::write_after_notes(manifest, separate_notes);
@@ -840,12 +835,9 @@ pub(super) fn rewrite_export_transcript(
         return Ok(());
     };
     let mut written = manifest.export_sha256.clone();
-    super::write::markdown::rewrite(
-        &path,
-        &mut written,
-        super::write::markdown::RewritePolicy::WholeFileIfOwned,
-        |_| super::markdown::render_document(manifest, entries),
-    )?;
+    super::write::markdown::rewrite_whole_if_owned(&path, &mut written, || {
+        super::markdown::render_document(manifest, entries)
+    })?;
     manifest.export_sha256 = written;
     Ok(())
 }
@@ -855,7 +847,7 @@ pub(super) fn rewrite_export_transcript(
 fn rewrite_markdown_file(
     path: &Path,
     written: &mut Option<String>,
-    rewrite: impl FnOnce(&str) -> String,
+    rewrite: impl FnOnce(super::write::markdown::RewriteSource<'_>) -> String,
 ) -> Result<()> {
     super::write::markdown::rewrite(
         path,
@@ -1146,7 +1138,7 @@ mod tests {
             "<!-- /hex:notes -->\n## Transcript\nkeep\n<!-- hex:notes -->\n",
             "<!-- hex:notes -->\n## Transcript\nkeep\n",
         ] {
-            let updated = super::apply_notes(text, "Meeting", "Meeting", "new\n");
+            let updated = super::apply_notes(text, "Meeting", "Meeting", "new\n", false);
             assert!(updated.contains("## Transcript\nkeep\n"));
         }
     }
@@ -1155,7 +1147,7 @@ mod tests {
     fn notes_markers_with_whitespace_preserve_transcript() {
         let text =
             "# Meeting\n<!-- hex:notes -->\nold\n<!-- /hex:notes --> \n## Transcript\nkeep me\n";
-        let updated = super::apply_notes(text, "Meeting", "Meeting", "new\n");
+        let updated = super::apply_notes(text, "Meeting", "Meeting", "new\n", false);
         assert!(updated.contains("## Transcript\nkeep me\n"));
         assert!(!updated.contains("old"));
     }
@@ -1617,13 +1609,25 @@ mod tests {
         assert!(block.contains("## Summary\n\nThey agreed to ship v2 on Friday.\n"));
         assert!(!block.contains("Action items") && !block.contains("Decisions"));
 
-        let first = apply_notes(EXPORT, "Zoom call — 2:30 PM", "Launch plan review", &block);
+        let first = apply_notes(
+            EXPORT,
+            "Zoom call — 2:30 PM",
+            "Launch plan review",
+            &block,
+            true,
+        );
         assert!(first.starts_with("# Launch plan review\n\n- **Date:**"));
         let notes_at = first.find(NOTES_START).unwrap();
         assert!(notes_at < first.find("## Transcript").unwrap());
         assert!(first.ends_with("**Them** · 00:04\nHello.\n\n"));
 
-        let again = apply_notes(&first, "Launch plan review", "Launch plan review", &block);
+        let again = apply_notes(
+            &first,
+            "Launch plan review",
+            "Launch plan review",
+            &block,
+            true,
+        );
         assert_eq!(again, first);
 
         let mut changed = meeting_notes();
@@ -1634,12 +1638,37 @@ mod tests {
             "Launch plan review",
             "Release sync",
             &render_notes_block(&changed),
+            true,
         );
         assert!(regenerated.starts_with("# Release sync\n"));
         assert!(regenerated.contains("They moved v2 to next week.\n"));
         assert!(!regenerated.contains("Friday"));
         assert_eq!(regenerated.matches(NOTES_START).count(), 1);
         assert_eq!(regenerated.matches("## Transcript").count(), 1);
+    }
+
+    #[test]
+    fn legacy_custom_research_stays_before_inserted_notes_and_transcript() {
+        let block = render_notes_block(&meeting_notes());
+        let markdown = "# My title\n\nMy intro.\n\n## Research\n\nMy own research.\n\n## Transcript\n\n**You** · 00:01\nHi.\n\n";
+        let updated = apply_notes(markdown, "My title", "My title", &block, false);
+        let research = updated.find("My own research.").unwrap();
+        let notes = updated.find(NOTES_START).unwrap();
+        let transcript = updated.find("## Transcript").unwrap();
+        assert!(research < notes && notes < transcript, "{updated}");
+        assert_eq!(updated.matches(NOTES_START).count(), 1);
+    }
+
+    #[test]
+    fn owned_research_receives_the_first_notes_block_above_it() {
+        let block = render_notes_block(&meeting_notes());
+        let markdown = "# My title\n\n## Research\n\n### What changed?\n\n- **Time:** 14:30\n\nAnswer.\n\n## Transcript\n\n**You** · 00:01\nHi.\n\n";
+        let updated = apply_notes(markdown, "My title", "My title", &block, true);
+        let notes = updated.find(NOTES_START).unwrap();
+        let research = updated.find("## Research").unwrap();
+        let transcript = updated.find("## Transcript").unwrap();
+        assert!(notes < research && research < transcript, "{updated}");
+        assert_eq!(updated.matches(NOTES_START).count(), 1);
     }
 
     #[test]
@@ -1676,13 +1705,19 @@ mod tests {
         let edited = EXPORT
             .replace("# Zoom call — 2:30 PM", "# My own title")
             .replace("Hello.", "Hello, edited.");
-        let updated = apply_notes(&edited, "Zoom call — 2:30 PM", "Launch plan review", &block);
+        let updated = apply_notes(
+            &edited,
+            "Zoom call — 2:30 PM",
+            "Launch plan review",
+            &block,
+            false,
+        );
         assert!(updated.starts_with("# My own title\n"));
         assert!(updated.contains("Hello, edited."));
         assert!(updated.contains(NOTES_START));
 
         let without_transcript = "# Notes\n\nSome text";
-        let appended = apply_notes(without_transcript, "Other", "Title", &block);
+        let appended = apply_notes(without_transcript, "Other", "Title", &block, false);
         assert!(appended.starts_with("# Notes\n\nSome text\n\n<!-- hex:notes -->"));
     }
 
@@ -1766,6 +1801,7 @@ mod tests {
             "Zoom call — 2:30 PM",
             "Launch plan review",
             &block,
+            &[],
         )
         .unwrap();
         let written = fs::read_to_string(&path).unwrap();
