@@ -7,7 +7,7 @@ use rune::{Cursor, El, TxHandler, icon, row, text};
 use rune_theme_opencode::icons;
 
 use super::controls::Paint;
-use crate::desktop::i18n::tr_fill;
+use crate::desktop::i18n::{tr_fill, tr_named};
 use crate::meeting::research::ResearchSource;
 
 /// Keys and layout values kept by each surface so the row fits its own
@@ -51,10 +51,21 @@ pub(in crate::rune_ui) fn source_row(p: Paint, source: &ResearchSource, spec: So
         label_el
     };
     if let Some(link) = source.link.clone() {
+        let service = source.service.trim();
+        let title = source.title.trim();
+        let accessible = if !service.is_empty() && !title.is_empty() {
+            tr_named(
+                "Open {title} from {service} in browser",
+                &[("title", title), ("service", service)],
+            )
+        } else {
+            tr_fill("Open {} in browser", &label)
+        };
         row = row
             .role("link")
-            .label(tr_fill("Open {} in browser", &label))
+            .label(accessible)
             .focusable(true)
+            .press_on_return()
             .focus_ring(2., -2., p.k.c.border_focus)
             .cursor(Cursor::Pointer)
             .hover(p.k.c.hover)

@@ -397,7 +397,12 @@ mod tests {
                     capability: &capabilities,
                     feature_on_os: &features,
                 };
-                for name in ["meetings.research_workspace", "meetings.research_model"] {
+                for name in [
+                    "meetings.research_phrase",
+                    "meetings.research_hotkey",
+                    "meetings.research_workspace",
+                    "meetings.research_model",
+                ] {
                     let key = keys().find(|key| key.key == name).expect(name);
                     let expected = os == Os::Macos && dev_build;
                     let write = check_write(key, &env);

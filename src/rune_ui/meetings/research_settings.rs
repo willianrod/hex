@@ -1,5 +1,6 @@
-//! Labs › Meeting research's trigger row in Meetings › Settings: the saved
-//! spoken phrase with its draft validation, and the macOS global shortcut.
+//! Labs › Meeting research's trigger rows in Meetings › Settings: the saved
+//! spoken phrase with its draft validation, and the global research shortcut
+//! wherever the window records shortcuts.
 
 use rune::{El, TextEdit, col, text};
 use rune_kit::TextInput;
@@ -110,45 +111,44 @@ impl super::MeetingsPane {
             );
         }
     }
+
+    /// Shows `text` in the phrase field, as a scene fixture with validation.
+    pub(in crate::rune_ui) fn show_research_phrase_draft(&mut self, text: &str) {
+        self.research_phrase.sync(text);
+    }
 }
 
 /// The research rows in Meetings › Settings when the lab is on: spoken phrase
-/// and, on macOS with configurable shortcuts, the global research shortcut.
+/// and, when the window records shortcuts, the global research shortcut.
 pub(in crate::rune_ui) fn rows(ui: &Ui, p: Paint) -> Vec<CardRow> {
-    let rows: Vec<CardRow> = vec![phrase_row(ui, p).into()];
-    #[cfg(target_os = "macos")]
-    {
-        let mut rows = rows;
-        if ui.records_shortcuts() {
-            rows.extend(super::super::general::shortcut_rows(
-                ui,
-                p,
-                "meeting-research-shortcut",
-                &icons::KEYBOARD,
-                tr("Shortcut"),
-                super::super::ShortcutTarget::MeetingResearch,
-                Some(tr("Start research during a recording")),
-            ));
-        }
-        rows
+    let mut rows: Vec<CardRow> = vec![phrase_row(ui, p).into()];
+    if ui.records_shortcuts() {
+        rows.extend(super::super::general::shortcut_rows(
+            ui,
+            p,
+            "meeting-research-shortcut",
+            &icons::KEYBOARD,
+            tr("Shortcut"),
+            super::super::ShortcutTarget::MeetingResearch,
+            Some(tr("Start research during a recording")),
+        ));
     }
-    #[cfg(not(target_os = "macos"))]
-    {
-        rows
-    }
+    rows
 }
 
 fn phrase_row(ui: &Ui, p: Paint) -> El {
     let draft = &ui.meetings.research_phrase;
     let problem = phrase_problem(draft.edit().text.trim());
-    let field = TextInput::new(draft.edit())
+    let mut input = TextInput::new(draft.edit())
         .label(tr("Research phrase"))
         .placeholder(DEFAULT_PHRASE)
         .width(Some(SELECT_WIDTH))
         .invalid(problem.is_some())
-        .on_edit(|ui: &mut Ui| ui.meetings.research_phrase.on_edit())
-        .build(p.k)
-        .key("meeting-research-phrase");
+        .on_edit(|ui: &mut Ui| ui.meetings.research_phrase.on_edit());
+    if let Some(problem) = problem {
+        input = input.description(tr(problem.message()));
+    }
+    let field = input.build(p.k).key("meeting-research-phrase");
     let mut control = col().key("control").gap(4.0).child(field);
     if let Some(problem) = problem {
         control = control.child(

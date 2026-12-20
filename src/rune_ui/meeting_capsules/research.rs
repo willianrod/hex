@@ -6,15 +6,18 @@
 //! meeting still records and returns with Keep recording, and appears alone
 //! when the recording indicator is hidden.
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
-use rune::{OverlayHandle, Tx};
+use rune::{LiveRegion, OverlayHandle, Tx};
 
 use super::metrics::{COPIED_FEEDBACK, WindowLabs};
 use super::{Capsule, Pill, Recording, State as CapsuleState};
+use crate::desktop::i18n::{tr, tr_fill};
 use crate::meeting::research::{
-    Card, CardUpdate, Controller, lab_enabled, load_metadata, opencode::OpenCodeAgent,
+    Card, CardUpdate, Controller, lab_enabled, load_metadata, normalized_question,
+    opencode::OpenCodeAgent,
 };
 
 mod card;
@@ -35,6 +38,9 @@ struct Shared {
     meeting_id: Option<String>,
     generation: u64,
     copied: Option<Instant>,
+    /// The reader moved the research answer scroll area by hand while the
+    /// current card streamed, so completing must leave that position alone.
+    user_scrolled: Arc<AtomicBool>,
 }
 
 impl Shared {
@@ -77,6 +83,19 @@ impl State {
         }
     }
 
+    /// The shared flag the answer scroll viewport sets when the reader scrolls it.
+    pub(super) fn scroll_flag(&self) -> Arc<AtomicBool> {
+        Arc::clone(&self.lock().user_scrolled)
+    }
+
+    fn user_scrolled(&self) -> bool {
+        self.lock().user_scrolled.load(Ordering::Relaxed)
+    }
+
+    fn reset_user_scroll(&self) {
+        self.lock().user_scrolled.store(false, Ordering::Relaxed);
+    }
+
     pub(super) fn shows_card(&self) -> bool {
         lab_enabled() && self.card().is_some()
     }
@@ -107,7 +126,7 @@ impl State {
             .is_some_and(|at| at.elapsed() < COPIED_FEEDBACK)
     }
 
-    fn mark_copied(&self) {
+    pub(super) fn mark_copied(&self) {
         self.lock().copied = Some(Instant::now());
     }
 
@@ -302,9 +321,43 @@ impl Capsule {
     /// Applies a research card update shared by both capsule windows. The
     /// shared state rejects stale generations and updates without an active
     /// controller, including after stop or lab off.
+    #[cfg(test)]
     pub(super) fn apply_research_card(&mut self, update: &CardUpdate) -> bool {
+        self.apply_research_card_tx(update, None)
+    }
+
+    /// [`Self::apply_research_card`] with a transaction to announce a resolved
+    /// interpreted question and a newly completed answer to assistive readers.
+    pub(super) fn apply_research_card_tx(
+        &mut self,
+        update: &CardUpdate,
+        tx: Option<&mut Tx>,
+    ) -> bool {
+        let before = self.research.card();
+        let was_working = before.as_ref().is_some_and(|card| {
+            matches!(
+                card.status,
+                crate::meeting::research::CardStatus::Working { .. }
+            )
+        });
         if !self.research.apply(update) {
             return false;
+        }
+        if let Some(card) = update.card.as_ref() {
+            let working = matches!(
+                card.status,
+                crate::meeting::research::CardStatus::Working { .. }
+            );
+            if working && !was_working {
+                self.research.reset_user_scroll();
+            }
+            if let Some(tx) = tx {
+                announce_research(before.as_ref(), card, tx);
+                if card.is_complete() && was_working && !self.research.user_scrolled() {
+                    // Completion starts at the top unless the reader chose a position.
+                    tx.scroll_to_y("research-answer-scroll", 0.0);
+                }
+            }
         }
         self.fit_research_window();
         true
@@ -330,6 +383,22 @@ impl Capsule {
         if let Some(resize) = &self.resize {
             resize(self.window_size());
         }
+    }
+}
+
+/// Polite announcements for state a reader cannot see change: an interpreted
+/// question that arrives during the stream, and an answer finishing.
+fn announce_research(before: Option<&Card>, after: &Card, tx: &mut Tx) {
+    let before_question = before.and_then(|card| normalized_question(card.question.as_deref()));
+    let after_question = normalized_question(after.question.as_deref());
+    if before.is_some()
+        && let Some(question) = after_question
+        && before_question != Some(question)
+    {
+        tx.announce(tr_fill("Question: {}", question), LiveRegion::Polite);
+    }
+    if after.is_complete() && !before.is_some_and(|card| card.is_complete()) {
+        tx.announce(tr("Answer ready"), LiveRegion::Polite);
     }
 }
 
@@ -597,7 +666,7 @@ fn card_callback(
         for handle in [pill.clone(), panel.clone()] {
             let update = update.clone();
             handle.update(move |capsule, tx| {
-                if capsule.apply_research_card(&update) {
+                if capsule.apply_research_card_tx(&update, Some(tx)) {
                     capsule.stir(tx);
                 }
             });

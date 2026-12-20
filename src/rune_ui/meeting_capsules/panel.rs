@@ -140,13 +140,16 @@ pub(super) fn ready_summary(manifest: &MeetingManifest) -> Option<(String, bool)
 pub(super) fn copied_hint(p: Paint, key: &'static str) -> El {
     row()
         .key(key)
+        .role("status")
+        .label(tr("Copied"))
         .gap(4.0)
         .center_y()
-        .child(icon(&icons::CHECK, 12.0).color(p.success()))
+        .child(icon(&icons::CHECK, 12.0).color(p.success()).a11y_hidden())
         .child(
             text(tr("Copied").to_owned())
                 .font(p.k.ty.small)
-                .color(p.success()),
+                .color(p.success())
+                .a11y_hidden(),
         )
 }
 

@@ -45,7 +45,6 @@ pub(super) fn slot_of(target: ShortcutTarget) -> HotkeySlot {
         ShortcutTarget::SecondDictation => HotkeySlot::SecondDictation,
         ShortcutTarget::ModelSwitch => HotkeySlot::ModelSwitch,
         ShortcutTarget::Meeting => HotkeySlot::Meeting,
-        #[cfg(target_os = "macos")]
         ShortcutTarget::MeetingResearch => HotkeySlot::MeetingResearch,
         #[cfg(target_os = "macos")]
         ShortcutTarget::ExtraDictation(index) => HotkeySlot::ExtraDictation(index),

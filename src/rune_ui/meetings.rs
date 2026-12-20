@@ -3,8 +3,9 @@
 //! as turns, Copy transcript, Rename, an overflow menu (copy summary, reveal,
 //! summarize, delete), and the two-step trash confirmation. Recording is
 //! started and stopped from the header, whose `Recordings | Settings` switch
-//! also shows the feature's settings (When a call starts, After a meeting,
-//! Export, Advanced). With Meetings off, the pane shows its one-screen setup.
+//! also shows the feature's settings (When a call starts, Recording,
+//! After a meeting, Export, and Labs › Meeting research's trigger, workspace,
+//! and model rows). With Meetings off, the pane shows its one-screen setup.
 //!
 //! The pane reads [`Meeting`] values the host or window loads (formatted with
 //! `meeting::day_label`, `meeting::clock`, and the coalesced transcript) and
@@ -1341,10 +1342,16 @@ mod tests {
         let live = pane.meeting("preview-live").unwrap();
         let finished = pane.meeting("preview-notes").unwrap();
         let mut ui = Ui::with(settings, Service::Fixture(Vec::new()));
-        assert!(follows_live_transcript(&ui, live));
+        assert!(
+            !follows_live_transcript(&ui, live),
+            "saved research above the live transcript keeps the title visible"
+        );
         assert!(!follows_live_transcript(&ui, finished));
+        let mut plain_live = live.clone();
+        plain_live.saved_research.clear();
+        assert!(follows_live_transcript(&ui, &plain_live));
         ui.meetings.stop_pending = true;
-        assert!(!follows_live_transcript(&ui, live));
+        assert!(!follows_live_transcript(&ui, &plain_live));
     }
 
     /// Off a Mac the notes are written by OpenCode, so the progress line

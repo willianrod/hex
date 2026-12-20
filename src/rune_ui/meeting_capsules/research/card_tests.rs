@@ -1,6 +1,6 @@
 use std::time::Duration;
 
-use rune::Runtime;
+use rune::{Key, KeyEvent, Mods, Runtime};
 
 use super::super::Capsule;
 use super::super::metrics::{
@@ -16,6 +16,34 @@ fn element(rt: &Runtime<Capsule>, key: &str) -> rune::ElementInfo {
         .into_iter()
         .find(|element| element.key.as_deref() == Some(key))
         .unwrap_or_else(|| panic!("missing {key}"))
+}
+
+fn a11y_nodes(value: &serde_json::Value, out: &mut Vec<serde_json::Value>) {
+    out.push(value.clone());
+    for child in value["children"].as_array().into_iter().flatten() {
+        a11y_nodes(child, out);
+    }
+}
+
+fn a11y_status_names(rt: &Runtime<Capsule>, wanted: &str) -> Vec<(String, Vec<String>)> {
+    let tree = rt.accessibility_json();
+    let mut all = Vec::new();
+    a11y_nodes(&tree, &mut all);
+    all.into_iter()
+        .filter(|node| node["role"].as_str() == Some("status"))
+        .filter_map(|node| {
+            let name = node["name"].as_str()?.to_owned();
+            name.contains(wanted).then(|| {
+                let states = node["states"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|state| state.as_str().map(str::to_owned))
+                    .collect();
+                (name, states)
+            })
+        })
+        .collect()
 }
 
 fn working(progress: Progress, answer: &str) -> Card {
@@ -133,7 +161,7 @@ fn sources_render_compactly_and_links_open_only_on_click_through_the_browser_pat
     assert_eq!(link.role, "link");
     assert_eq!(
         link.accessible_name.as_deref(),
-        Some("Open Confluence: Launch plan in browser")
+        Some("Open Launch plan from Confluence in browser")
     );
     assert!(link.focusable);
     assert_eq!(
@@ -153,6 +181,22 @@ fn sources_render_compactly_and_links_open_only_on_click_through_the_browser_pat
     );
     tap(&mut rt, "research-source-0");
     assert_eq!(rt.take_url_requests(), vec!["https://example.com/launch"]);
+    for key in [
+        KeyEvent {
+            key: Key::Enter,
+            mods: Mods::default(),
+        },
+        KeyEvent {
+            key: Key::Text(" ".into()),
+            mods: Mods::default(),
+        },
+    ] {
+        rt.update(|_, tx| tx.focus("research-source-0", true));
+        frame_n(&mut rt, 2);
+        rt.key(key);
+        frame_n(&mut rt, 2);
+        assert_eq!(rt.take_url_requests(), vec!["https://example.com/launch"]);
+    }
     tap(&mut rt, "research-source-1");
     assert!(rt.take_url_requests().is_empty());
 
@@ -306,6 +350,21 @@ fn long_answers_and_sources_scroll_in_one_bounded_body_and_follow_newest_unless_
         frame_n(&mut rt, 120);
         let card = element(&rt, "research-card").rect;
         let scroll = element(&rt, "research-answer-scroll").rect;
+        assert_eq!(
+            rt.scroll_pinned("research-answer-scroll"),
+            Some(false),
+            "{corner:?}: completed answers do not stick to the bottom"
+        );
+        assert_eq!(
+            rt.scroll_at_bottom("research-answer-scroll"),
+            Some(false),
+            "{corner:?}: a completed long answer starts at the top"
+        );
+        let answer = element(&rt, "research-answer").rect;
+        assert!(
+            answer[1] >= scroll[1] - 0.5,
+            "{corner:?}: answer begins at the top, not mid-sentence: answer {answer:?} in viewport {scroll:?}"
+        );
         assert!(
             scroll[3] <= RESEARCH_ANSWER_MAX_HEIGHT + 1.0,
             "{corner:?}: viewport {scroll:?}"
@@ -325,7 +384,6 @@ fn long_answers_and_sources_scroll_in_one_bounded_body_and_follow_newest_unless_
             card[3] - CARD_PAD * 2.0 > 0.0,
             "{corner:?}: card has room for its padded body"
         );
-        let answer = element(&rt, "research-answer").rect;
         assert!(
             answer[0] >= card[0] + CARD_PAD - 0.5
                 && answer[0] + answer[2] <= card[0] + card[2] - CARD_PAD + 0.5,
@@ -478,5 +536,231 @@ fn long_question_clamps_to_two_lines_and_keeps_its_full_accessible_label() {
     assert_eq!(
         status.accessible_name.as_deref(),
         Some("Checking the meeting and workspace…")
+    );
+}
+
+#[test]
+fn completion_and_interpreted_question_are_announced_to_assistive_readers() {
+    let _lab = LabGuard::enable();
+    let (mut rt, _, _) = runtime(live_recording(), false, true, research_size());
+    let controller = super::test_support::test_controller();
+    let generation = controller.generation();
+    rt.update(move |capsule, tx| {
+        capsule
+            .research
+            .install(controller.clone(), "research-meeting", generation);
+        assert!(capsule.apply_research_card_tx(
+            &crate::meeting::research::CardUpdate {
+                generation,
+                card: Some(working(Progress::Checking, "")),
+            },
+            Some(tx),
+        ));
+    });
+    frame_n(&mut rt, 4);
+    assert!(
+        a11y_status_names(&rt, "Answer ready").is_empty(),
+        "working cards do not announce completion"
+    );
+
+    let interpreted = "What did we decide about pricing?";
+    rt.update(|capsule, tx| {
+        assert!(capsule.apply_research_card_tx(
+            &crate::meeting::research::CardUpdate {
+                generation,
+                card: Some(Card {
+                    save: crate::meeting::research::SaveState::Ready,
+                    question: Some(interpreted.into()),
+                    status: CardStatus::Working {
+                        progress: Progress::default(),
+                        answer: String::new(),
+                    },
+                }),
+            },
+            Some(tx),
+        ));
+    });
+    frame_n(&mut rt, 4);
+    let announced = a11y_status_names(&rt, "Question:");
+    assert!(
+        announced
+            .iter()
+            .any(|(name, states)| name.contains(interpreted)
+                && states.iter().any(|s| s == "live-polite")),
+        "interpreted question announced: {announced:?}"
+    );
+
+    rt.update(|capsule, tx| {
+        assert!(capsule.apply_research_card_tx(
+            &crate::meeting::research::CardUpdate {
+                generation,
+                card: Some(Card {
+                    save: crate::meeting::research::SaveState::Ready,
+                    question: Some(interpreted.into()),
+                    status: CardStatus::Complete {
+                        answer: "We chose the annual plan.".into(),
+                        model: None,
+                        sources: Vec::new(),
+                    },
+                }),
+            },
+            Some(tx),
+        ));
+    });
+    frame_n(&mut rt, 4);
+    let ready = a11y_status_names(&rt, "Answer ready");
+    assert!(
+        ready
+            .iter()
+            .any(|(_, states)| states.iter().any(|s| s == "live-polite")),
+        "completion is a polite live status: {ready:?}"
+    );
+    let tree = rt.accessibility_json();
+    let mut all = Vec::new();
+    a11y_nodes(&tree, &mut all);
+    assert!(
+        all.iter().any(|node| node["role"].as_str() == Some("text")
+            && node["name"].as_str() == Some("We chose the annual plan."))
+            || all
+                .iter()
+                .any(|node| node["name"].as_str() == Some("We chose the annual plan.")),
+        "complete answer is in the accessibility tree"
+    );
+}
+
+#[test]
+fn copied_hint_is_a_live_status() {
+    let _lab = LabGuard::enable();
+    let (mut rt, _, _) = runtime(live_recording(), false, true, research_size());
+    rt.update(|capsule, _| {
+        capsule.research.set_card(Some(Card {
+            save: crate::meeting::research::SaveState::Ready,
+            question: Some("What did we decide?".into()),
+            status: CardStatus::Complete {
+                answer: "We chose the annual plan.".into(),
+                model: None,
+                sources: Vec::new(),
+            },
+        }));
+    });
+    frame_n(&mut rt, 8);
+    tap(&mut rt, "research-copy");
+    let copied = a11y_status_names(&rt, "Copied");
+    assert!(
+        copied
+            .iter()
+            .any(|(_, states)| states.iter().any(|s| s == "live-polite")),
+        "Copied is a polite status: {copied:?}"
+    );
+}
+
+#[test]
+fn completed_long_answer_starts_at_top_without_losing_a_readers_scroll() {
+    let _lab = LabGuard::enable();
+    let answer = (0..30)
+        .map(|index| format!("Line {index}: the streamed answer keeps going."))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let size = research_size();
+
+    // Completing while the Working answer was pinned to the end reveals the top.
+    let (mut rt, _, _) = runtime(live_recording(), false, true, size);
+    let controller = super::test_support::test_controller();
+    let generation = controller.generation();
+    let streamed = answer.clone();
+    rt.update(move |capsule, tx| {
+        capsule
+            .research
+            .install(controller.clone(), "research-meeting", generation);
+        assert!(capsule.apply_research_card_tx(
+            &crate::meeting::research::CardUpdate {
+                generation,
+                card: Some(working(Progress::WritingAnswer, &streamed)),
+            },
+            Some(tx),
+        ));
+    });
+    frame_n(&mut rt, 60);
+    assert_eq!(rt.scroll_pinned("research-answer-scroll"), Some(true));
+    let completed_answer = answer.clone();
+    rt.update(move |capsule, tx| {
+        assert!(capsule.apply_research_card_tx(
+            &crate::meeting::research::CardUpdate {
+                generation,
+                card: Some(Card {
+                    save: crate::meeting::research::SaveState::Ready,
+                    question: Some("What did we decide?".into()),
+                    status: CardStatus::Complete {
+                        answer: completed_answer.clone(),
+                        model: None,
+                        sources: Vec::new(),
+                    },
+                }),
+            },
+            Some(tx),
+        ));
+    });
+    frame_n(&mut rt, 60);
+    assert_eq!(rt.scroll_pinned("research-answer-scroll"), Some(false));
+    assert_eq!(rt.scroll_at_bottom("research-answer-scroll"), Some(false));
+    let scroll = element(&rt, "research-answer-scroll").rect;
+    let answer_rect = element(&rt, "research-answer").rect;
+    assert!(
+        answer_rect[1] >= scroll[1] - 0.5,
+        "completed transition starts at the top: answer {answer_rect:?} in {scroll:?}"
+    );
+
+    // A reader who scrolled while the answer streamed keeps that position.
+    let (mut rt, _, _) = runtime(live_recording(), false, true, size);
+    let controller = super::test_support::test_controller();
+    let generation = controller.generation();
+    let streamed = answer.clone();
+    rt.update(move |capsule, tx| {
+        capsule
+            .research
+            .install(controller.clone(), "research-meeting", generation);
+        assert!(capsule.apply_research_card_tx(
+            &crate::meeting::research::CardUpdate {
+                generation,
+                card: Some(working(Progress::WritingAnswer, &streamed)),
+            },
+            Some(tx),
+        ));
+    });
+    frame_n(&mut rt, 60);
+    let scroll = element(&rt, "research-answer-scroll").rect;
+    let (x, y) = (scroll[0] + scroll[2] / 2.0, scroll[1] + scroll[3] / 2.0);
+    rt.pointer_move(x, y);
+    rt.frame(1.0 / 60.0);
+    rt.wheel(x, y, 120.0);
+    for _ in 0..60 {
+        rt.frame(1.0 / 60.0);
+    }
+    assert_eq!(rt.scroll_pinned("research-answer-scroll"), Some(false));
+    let completed_answer = answer.clone();
+    rt.update(move |capsule, tx| {
+        assert!(capsule.apply_research_card_tx(
+            &crate::meeting::research::CardUpdate {
+                generation,
+                card: Some(Card {
+                    save: crate::meeting::research::SaveState::Ready,
+                    question: Some("What did we decide?".into()),
+                    status: CardStatus::Complete {
+                        answer: completed_answer.clone(),
+                        model: None,
+                        sources: Vec::new(),
+                    },
+                }),
+            },
+            Some(tx),
+        ));
+    });
+    frame_n(&mut rt, 20);
+    assert_eq!(rt.scroll_pinned("research-answer-scroll"), Some(false));
+    let scroll = element(&rt, "research-answer-scroll").rect;
+    let answer_rect = element(&rt, "research-answer").rect;
+    assert!(
+        answer_rect[1] < scroll[1] - 20.0,
+        "reader-set scroll is preserved rather than snapping to the top: answer {answer_rect:?} in {scroll:?}"
     );
 }

@@ -979,12 +979,14 @@ support this lab.
   transcript, notes, summary, and Markdown stay; a meeting whose final
   transcript is missing keeps its WAVs. `none` follows
   `meetings.retention`.
-- `meetings.research_phrase` is the spoken phrase that starts Labs › Meeting
-  research during a recording (at least two words and six letters, default
-  `"let me take a look"`; empty or invalid saved values fall back to the
-  default). `meetings.research_hotkey` is the optional global research
-  shortcut (macOS developer builds, unbound by default), active only while
-  the lab and Meetings are on and a meeting records.
+- `meetings.research_phrase` and `meetings.research_hotkey` belong to
+  Labs › Meeting research (`labs.meeting_research`), a macOS developer-build
+  lab, and are refused elsewhere. `meetings.research_phrase` is the spoken
+  phrase that starts research during a recording (at least two words and six
+  letters, default `"let me take a look"`; empty or invalid saved values fall
+  back to the default). `meetings.research_hotkey` is the optional global
+  research shortcut (unbound by default), active only while the lab and
+  Meetings are on and a meeting records.
 - `transcription.model` and `transcription.language` are read-only here: use
   `hex model use`. `transcription_recents` and `meetings.calendar.connected`
   are read-only (connecting a calendar asks macOS for access from Settings).
@@ -1031,11 +1033,12 @@ Off a Mac it is `off` or `opencode`. The retired
 `meetings.summarize_with_opencode` are refused with the `meetings.summaries`
 command to use instead.
 
-`meetings.research_workspace` and `meetings.research_model` belong to
-Labs › Meeting research (`labs.meeting_research`), a macOS developer-build lab,
-and are refused elsewhere. `meetings.research_workspace` pins the folder
-research sessions use; `none` (the default) follows the most recently active
-OpenCode workspace. `meetings.research_model` takes an OpenCode
+`meetings.research_workspace` and `meetings.research_model` are the other two
+keys of Labs › Meeting research (`labs.meeting_research`), a macOS
+developer-build lab, and are refused elsewhere; all four Meeting research
+keys share that OS and build gating. `meetings.research_workspace` pins the
+folder research sessions use; `none` (the default) follows the most recently
+active OpenCode workspace. `meetings.research_model` takes an OpenCode
 `provider/model`; `none` (the default) uses OpenCode's default model, and a
 malformed value stays saved for the picker to correct while research likewise
 falls back to the default.

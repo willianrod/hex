@@ -4,12 +4,16 @@
 //! copied feedback, Save and its Saving/Saved/Failed states, a clear failure
 //! message, and the capsule's shared Close action.
 
-use rune::{El, ScrollSpec, col, row, text};
-use rune_kit::ScrollBar as _;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
-use super::super::super::controls::{CAPSULE, Paint};
+use rune::{El, ScrollSpec, col, row, text};
+use rune_kit::{Badge, BadgeVariant, ScrollBar as _};
+use rune_theme_opencode::icons;
+
+use super::super::super::controls::{CAPSULE, METRICS, Paint};
 use super::super::Capsule;
-use super::super::metrics::{RESEARCH_ANSWER_MAX_HEIGHT, ROW_HEIGHT};
+use super::super::metrics::{RESEARCH_ANSWER_MAX_HEIGHT, RESEARCH_CARD_MAX_HEIGHT};
 use super::super::panel::copied_hint;
 use super::super::stack::{self, CardButtonState, CardEmphasis, HeaderWrap};
 use crate::desktop::i18n::tr;
@@ -44,7 +48,7 @@ pub(super) fn failure_copy(failure: Failure) -> String {
             tr("The research request failed. Trigger research again to retry.").to_owned()
         }
         Failure::WorkspaceUnavailable => tr(
-            "The research workspace isn't available. Check the workspace, then trigger research again.",
+            "Hex couldn't open the research workspace. Check the folder in Meetings settings, then trigger research again.",
         )
         .to_owned(),
         Failure::ModelFailed => {
@@ -61,7 +65,7 @@ pub(super) fn failure_copy(failure: Failure) -> String {
             tr("The research session disappeared. Trigger research again to retry.").to_owned()
         }
         Failure::ReadOnlyUnverified => tr(
-            "Couldn't verify the research session is read-only. Trigger research again to retry.",
+            "Hex couldn't confirm the research session is read-only, so it stopped. Trigger research again to retry.",
         )
         .to_owned(),
         Failure::Cancelled => {
@@ -78,7 +82,8 @@ pub(super) fn save_failure_copy() -> String {
 /// The Save action's localized label for its state.
 pub(super) fn save_label(state: SaveState) -> String {
     match state {
-        SaveState::Ready | SaveState::Failed => tr("Save"),
+        SaveState::Ready => tr("Save"),
+        SaveState::Failed => tr("Try again"),
         SaveState::Saving => tr("Saving…"),
         SaveState::Saved => tr("Saved"),
     }
@@ -106,15 +111,25 @@ fn copy_button(p: Paint, enabled: bool) -> El {
     )
 }
 
-fn save_button(p: Paint, label: String, enabled: bool) -> El {
+fn save_button(p: Paint, label: String, emphasis: CardEmphasis, enabled: bool) -> El {
     stack::card_button(
         p,
         "research-save",
         &label,
-        CardEmphasis::Primary,
+        emphasis,
         CardButtonState::from_enabled(enabled),
         |c, tx| c.save_research(tx),
     )
+}
+
+/// The saved confirmation: a success-tinted status tag, not a disabled Save.
+fn saved_tag(p: Paint) -> El {
+    Badge::new(tr("Saved"))
+        .variant(BadgeVariant::Success)
+        .icon(&icons::CHECK)
+        .standard()
+        .build(p.k)
+        .key("research-save")
 }
 
 /// Card body copy: description size and wrapping unbroken tokens anywhere.
@@ -147,7 +162,7 @@ fn source_row(p: Paint, index: usize, source: &ResearchSource) -> El {
             key: format!("research-source-{index}"),
             label_key: format!("research-source-label-{index}"),
             cue_key: format!("research-source-cue-{index}"),
-            min_height: ROW_HEIGHT,
+            min_height: METRICS.row_h_compact,
             no_window_drag: true,
         },
     )
@@ -173,14 +188,19 @@ fn sources_section(p: Paint, sources: &[ResearchSource]) -> El {
     list
 }
 
-fn answer_scroll(p: Paint, content: El) -> El {
+fn answer_scroll(p: Paint, content: El, stick_bottom: bool, user_scrolled: Arc<AtomicBool>) -> El {
     col()
         .key("research-answer-scroll")
         .w_full()
         .max_h(RESEARCH_ANSWER_MAX_HEIGHT)
         .shrink()
         .min_h(0.0)
-        .scroll(ScrollSpec { stick_bottom: true })
+        .scroll(ScrollSpec { stick_bottom })
+        .on_scroll_offset(move |_| {
+            if rune::scroll_watch_state().0 {
+                user_scrolled.store(true, Ordering::Relaxed);
+            }
+        })
         // Mount the content on the viewport before the scroll bar wraps it.
         .child(content)
         .scroll_bar_styled(rune_kit::ScrollBarStyle::scroll_view(p.k))
@@ -197,7 +217,7 @@ pub(in crate::rune_ui::meeting_capsules) fn card(p: Paint, capsule: &Capsule) ->
     let complete = shown.is_complete();
     let has_meeting = view.has_meeting;
     let mut content = col().key("research-answer-content").w_full().gap(4.0);
-    let (dot, scrolling) = match &shown.status {
+    let (dot, scrolling, stick_bottom) = match &shown.status {
         CardStatus::Working { progress, answer } => {
             let copy = progress_copy(*progress);
             content = content.child(
@@ -218,7 +238,7 @@ pub(in crate::rune_ui::meeting_capsules) fn card(p: Paint, capsule: &Capsule) ->
                     false,
                 ));
             }
-            (p.accent(), scrolling)
+            (p.accent(), scrolling, scrolling)
         }
         CardStatus::Complete {
             answer, sources, ..
@@ -233,23 +253,7 @@ pub(in crate::rune_ui::meeting_capsules) fn card(p: Paint, capsule: &Capsule) ->
             if !sources.is_empty() {
                 content = content.child(sources_section(p, sources));
             }
-            if shown.save == SaveState::Failed {
-                let copy = save_failure_copy();
-                content = content.child(
-                    col()
-                        .key("research-save-error")
-                        .role("status")
-                        .label(copy.clone())
-                        .child(body_text(
-                            p,
-                            "research-save-error-text",
-                            copy,
-                            p.danger(),
-                            true,
-                        )),
-                );
-            }
-            (p.success(), true)
+            (p.success(), true, false)
         }
         CardStatus::Failed(failure) => {
             let copy = failure_copy(*failure);
@@ -260,11 +264,11 @@ pub(in crate::rune_ui::meeting_capsules) fn card(p: Paint, capsule: &Capsule) ->
                     .label(copy.clone())
                     .child(body_text(p, "research-error", copy, p.danger(), true)),
             );
-            (p.danger(), false)
+            (p.danger(), false, false)
         }
     };
     let body_content = if scrolling {
-        answer_scroll(p, content)
+        answer_scroll(p, content, stick_bottom, capsule.research.scroll_flag())
     } else {
         content
     };
@@ -284,18 +288,39 @@ pub(in crate::rune_ui::meeting_capsules) fn card(p: Paint, capsule: &Capsule) ->
     .role("heading")
     .level(3)
     .label(header_text);
+    let save_error = (complete && shown.save == SaveState::Failed).then(|| {
+        let copy = save_failure_copy();
+        col()
+            .key("research-save-error")
+            .role("status")
+            .label(copy.clone())
+            .child(body_text(
+                p,
+                "research-save-error-text",
+                copy,
+                p.danger(),
+                true,
+            ))
+    });
     let body = col()
         .key("research-body")
         .w_full()
         .gap(8.0)
         .child(header)
-        .child(body_content);
+        .child(body_content)
+        .children(save_error);
     let save_text = if complete && has_meeting {
         save_label(shown.save)
     } else {
         tr("Save").to_owned()
     };
     let save_enabled = has_meeting && shown.can_save();
+    let saved = complete && has_meeting && shown.save == SaveState::Saved;
+    let save_emphasis = if complete && has_meeting && shown.save == SaveState::Saving {
+        CardEmphasis::Secondary
+    } else {
+        CardEmphasis::Primary
+    };
     let actions = row()
         .key("research-actions")
         .w_full()
@@ -307,11 +332,13 @@ pub(in crate::rune_ui::meeting_capsules) fn card(p: Paint, capsule: &Capsule) ->
         .children(copied.then(|| copied_hint(p, "research-copied")))
         .child(close_button(p))
         .child(copy_button(p, complete))
-        .child(save_button(p, save_text, save_enabled));
+        .children((!saved).then(|| save_button(p, save_text, save_emphasis, save_enabled)))
+        .children(saved.then(|| saved_tag(p)));
     let body = stack::card_body("research-card")
         .role("group")
         .label(tr("Meeting research"))
         .wheel_scrolls("research-answer-scroll")
+        .max_h(RESEARCH_CARD_MAX_HEIGHT)
         .gap(8.0)
         .child(body)
         .child(actions);
@@ -342,7 +369,7 @@ mod tests {
         ),
         (
             Failure::WorkspaceUnavailable,
-            "The research workspace isn't available. Check the workspace, then trigger research again.",
+            "Hex couldn't open the research workspace. Check the folder in Meetings settings, then trigger research again.",
         ),
         (
             Failure::ModelFailed,
@@ -362,7 +389,7 @@ mod tests {
         ),
         (
             Failure::ReadOnlyUnverified,
-            "Couldn't verify the research session is read-only. Trigger research again to retry.",
+            "Hex couldn't confirm the research session is read-only, so it stopped. Trigger research again to retry.",
         ),
         (
             Failure::Cancelled,

@@ -156,11 +156,12 @@ pub(super) fn detail(ui: &Ui, p: Paint, meeting: &Meeting, layer: &mut Vec<El>) 
     ];
     // The title leads the document and scrolls with it; the bar stays.
     let mut body = col().key("detail-body").gap(24.0).pt(4.0).pb(16.0).child(
-        match super::tags::block(ui, p, meeting) {
+        col()
+            .key("heading")
+            .gap(10.0)
+            .child(title)
             // Labs › Meeting tags: the tags sit right under the title.
-            Some(tags) => col().key("heading").gap(10.0).child(title).child(tags),
-            None => title,
-        },
+            .children(super::tags::block(ui, p, meeting)),
     );
     for (key, title, error) in errors.into_iter().flatten() {
         body = body.child(error_panel(p, key, title, error, Tone::Danger));
@@ -239,24 +240,29 @@ pub(super) fn detail(ui: &Ui, p: Paint, meeting: &Meeting, layer: &mut Vec<El>) 
             .children(selecting.then(|| selection::bar(ui, p, meeting)))
             .child(transcript(ui, p, meeting, pane.stop_pending, selecting)),
     );
+    let follow_live = follows_live_transcript(ui, meeting);
+    let mut scroll = ld::card_scroll_sticky(p, "meeting-transcript", body, follow_live);
+    if follow_live {
+        // Keep the title out of the clipped strip under the meta bar while
+        // still following the live transcript once the reader is at the end.
+        scroll = scroll.stick_bottom_stop_at("heading", 0.0);
+    }
     col()
         .key("meeting-detail")
         .grow(1.0)
         .shrink()
         .child(ld::utility_bar(meta, actions))
         .children(confirm)
-        .child(ld::card_scroll_sticky(
-            p,
-            "meeting-transcript",
-            body,
-            follows_live_transcript(ui, meeting),
-        ))
+        .child(scroll)
 }
 
 /// A recording meeting's transcript keeps its newest line in view while
-/// scrolled to the bottom. Any meeting not recording scrolls only by hand.
+/// scrolled to the bottom, unless saved research sits above it and would
+/// open pinned below the title. Any meeting not recording scrolls only by hand.
 pub(super) fn follows_live_transcript(ui: &Ui, meeting: &Meeting) -> bool {
-    matches!(meeting.status, Status::Starting | Status::Recording) && !ui.meetings.stop_pending
+    matches!(meeting.status, Status::Starting | Status::Recording)
+        && !ui.meetings.stop_pending
+        && meeting.saved_research.is_empty()
 }
 
 /// The meeting's chapters, each with its start, name, line, and Copy
@@ -339,8 +345,11 @@ pub(super) fn research_section(p: Paint, meeting: &Meeting) -> El {
             .question
             .as_deref()
             .map(str::trim)
-            .filter(|question| !question.is_empty())
-            .unwrap_or_else(|| tr("Research"));
+            .filter(|question| !question.is_empty());
+        let (question, question_color) = match question {
+            Some(question) => (question.to_owned(), p.text()),
+            None => (tr("No question recorded").to_owned(), p.muted()),
+        };
         let mut item = col()
             .key(format!("research-entry{index}"))
             .gap(4.0)
@@ -351,10 +360,10 @@ pub(super) fn research_section(p: Paint, meeting: &Meeting) -> El {
                     .gap(8.0)
                     .items_start()
                     .child(
-                        text(question.to_owned())
+                        text(question)
                             .key(format!("research-question-{index}"))
                             .font(p.k.ty.body_medium)
-                            .color(p.text())
+                            .color(question_color)
                             .wrap()
                             .grow(1.0)
                             .shrink()
@@ -389,12 +398,15 @@ fn research_sources(
 ) -> El {
     let mut list = col()
         .key(format!("research-entry{entry_index}-sources"))
+        .role("group")
+        .label(tr("Sources"))
         .gap(2.0)
         .child(
-            text(tr("Sources"))
+            text(tr("Sources").to_owned())
                 .key(format!("research-sources-label-{entry_index}"))
                 .font(p.k.ty.small_medium)
-                .color(p.muted()),
+                .color(p.muted())
+                .a11y_hidden(),
         );
     for (source_index, source) in sources.iter().enumerate() {
         list = list.child(crate::rune_ui::research_source::source_row(

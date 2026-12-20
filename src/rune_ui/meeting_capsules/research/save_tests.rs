@@ -118,8 +118,12 @@ fn save_waits_for_completion_and_disabled_states_are_localized() {
     rt.update(|capsule, _| capsule.research.set_card(Some(completed(SaveState::Saved))));
     frame_n(&mut rt, 4);
     let saved = element(&rt, "research-save");
-    assert!(saved.disabled);
+    assert_eq!(
+        saved.role, "status",
+        "Saved is a confirmation, not a button"
+    );
     assert_eq!(saved.accessible_name.as_deref(), Some("Saved"));
+    assert!(!saved.disabled);
 
     rt.update(|capsule, _| capsule.research.set_meeting_id(None));
     frame_n(&mut rt, 4);
@@ -163,7 +167,8 @@ fn save_action_persists_the_card_flips_to_saved_and_keeps_copy_working() {
         element(&rt, "research-save").accessible_name.as_deref(),
         Some("Saved")
     );
-    assert!(element(&rt, "research-save").disabled);
+    assert_eq!(element(&rt, "research-save").role, "status");
+    assert!(!element(&rt, "research-save").disabled);
     assert_eq!(
         element(&rt, "research-answer").text.as_deref(),
         Some("We chose the annual plan."),
@@ -222,7 +227,7 @@ fn failed_save_shows_a_clear_error_stays_unsaved_and_retries() {
     assert!(failed.can_save());
     assert_eq!(
         element(&rt, "research-save").accessible_name.as_deref(),
-        Some("Save")
+        Some("Try again")
     );
     assert!(!element(&rt, "research-save").disabled);
     let error = element(&rt, "research-save-error");
@@ -285,7 +290,7 @@ fn a_save_worker_spawn_failure_shows_a_retryable_error_and_retries() {
     assert!(failed.can_save());
     assert_eq!(
         element(&rt, "research-save").accessible_name.as_deref(),
-        Some("Save")
+        Some("Try again")
     );
     assert!(!element(&rt, "research-save").disabled);
     let error = element(&rt, "research-save-error");
@@ -379,6 +384,94 @@ fn saver_for_nothing() -> Saver {
 }
 
 #[test]
+fn save_failure_is_visible_outside_a_scrolled_long_answer() {
+    let _lab = LabGuard::enable();
+    let answer = (0..30)
+        .map(|index| format!("Line {index}: the answer keeps coming with details."))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let (mut rt, _, _) = runtime(live_recording(), false, true, research_size());
+    let answer_for_card = answer.clone();
+    rt.update(move |capsule, _| {
+        capsule.research.set_meeting_id(Some("research-meeting"));
+        capsule.research.set_card(Some(Card {
+            save: SaveState::Ready,
+            question: Some("What is the full plan?".into()),
+            status: CardStatus::Complete {
+                answer: answer_for_card.clone(),
+                model: None,
+                sources: vec![ResearchSource {
+                    service: "Confluence".into(),
+                    title: "Launch plan".into(),
+                    link: Some("https://example.com/launch".into()),
+                }],
+            },
+        }));
+    });
+    frame_n(&mut rt, 60);
+    let scroll = element(&rt, "research-answer-scroll").rect;
+    let (x, y) = (scroll[0] + scroll[2] / 2.0, scroll[1] + scroll[3] / 2.0);
+    rt.pointer_move(x, y);
+    rt.frame(1.0 / 60.0);
+    // Move the answer away from the top, then fail the save.
+    rt.wheel(x, y, -120.0);
+    for _ in 0..30 {
+        rt.frame(1.0 / 60.0);
+    }
+    assert_eq!(
+        rt.scroll_pinned("research-answer-scroll"),
+        Some(false),
+        "a completed answer is hand-scrolled"
+    );
+    let answer_for_card = answer.clone();
+    rt.update(move |capsule, _| {
+        capsule.research.set_card(Some(Card {
+            save: SaveState::Failed,
+            question: Some("What is the full plan?".into()),
+            status: CardStatus::Complete {
+                answer: answer_for_card.clone(),
+                model: None,
+                sources: vec![ResearchSource {
+                    service: "Confluence".into(),
+                    title: "Launch plan".into(),
+                    link: Some("https://example.com/launch".into()),
+                }],
+            },
+        }));
+    });
+    frame_n(&mut rt, 20);
+    let card = element(&rt, "research-card").rect;
+    let error = element(&rt, "research-save-error");
+    assert_eq!(error.role, "status");
+    assert_eq!(
+        error.accessible_name.as_deref(),
+        Some(save_failure_copy().as_str())
+    );
+    assert!(
+        !error.path.contains("research-answer-scroll") && error.path.contains("research-card"),
+        "save failure sits outside the scroll body: {}",
+        error.path
+    );
+    assert!(
+        error.rect[0] >= card[0] + CARD_PAD - 0.5
+            && error.rect[0] + error.rect[2] <= card[0] + card[2] - CARD_PAD + 0.5
+            && error.rect[1] >= card[1] + CARD_PAD - 0.5
+            && error.rect[1] + error.rect[3] <= card[1] + card[3] - CARD_PAD + 0.5,
+        "save failure inside the card: {:?} in {card:?}",
+        error.rect
+    );
+    assert!(
+        error.rect[3] > 0.0 && error.opacity > 0.9,
+        "save failure is always visible: {:?}",
+        error.rect
+    );
+    assert!(
+        card[3] <= RESEARCH_CARD_MAX_HEIGHT + 1.0,
+        "long answer with a save failure stays within the card bound: {card:?}"
+    );
+}
+
+#[test]
 fn save_labels_and_failure_copy_render_in_every_language_and_every_corner() {
     crate::desktop::i18n::apply(Some("en"));
     let english_error = save_failure_copy();
@@ -389,6 +482,8 @@ fn save_labels_and_failure_copy_render_in_every_language_and_every_corner() {
     let english_save = save_label(SaveState::Ready);
     let english_saved = save_label(SaveState::Saved);
     let english_saving = save_label(SaveState::Saving);
+    let english_retry = save_label(SaveState::Failed);
+    assert_eq!(english_retry, "Try again");
     let size = research_size();
     let _lab = LabGuard::enable();
     for language in LANGUAGES {
@@ -412,6 +507,11 @@ fn save_labels_and_failure_copy_render_in_every_language_and_every_corner() {
                 save_label(SaveState::Saving),
                 english_saving,
                 "{language} Saving"
+            );
+            assert_ne!(
+                save_label(SaveState::Failed),
+                english_retry,
+                "{language} Retry"
             );
         }
         for corner in [
@@ -462,6 +562,10 @@ fn save_labels_and_failure_copy_render_in_every_language_and_every_corner() {
                 save.accessible_name.as_deref(),
                 Some(save_label(SaveState::Failed).as_str()),
                 "{language} {corner:?}"
+            );
+            assert_eq!(
+                save_label(SaveState::Failed),
+                crate::desktop::i18n::tr("Try again")
             );
             assert!(!save.disabled);
         }

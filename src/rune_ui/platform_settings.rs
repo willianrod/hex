@@ -7,10 +7,11 @@
 
 use crate::rune_ui::lists::row_button;
 use rune::{El, Icon, row, text};
+use rune_kit::{Button, ButtonVariant};
 
 use super::controls::{
-    ButtonKind, CardRow, Choice, DESCRIPTION, Paint, SELECT_WIDTH, SelectAction, card,
-    folder_label, folding, icon_row, icon_toggle_row, nested, note, section, select_sized,
+    ButtonKind, CardRow, Choice, DESCRIPTION, METRICS, Paint, PushSize, SELECT_WIDTH, SelectAction,
+    card, folder_label, folding, icon_row, icon_toggle_row, nested, note, section, select_sized,
     setting_row,
 };
 use super::lists::{PermissionControl, permission_control};
@@ -704,7 +705,25 @@ pub(super) fn meetings_settings(ui: &Ui, p: Paint, layer: &mut Vec<El>) -> Vec<E
             let mut research = super::meetings::research_settings::rows(ui, p);
             research.push(research_workspace_row(ui, p).into());
             if let Some(error) = &ui.platform.research_workspace_error {
-                research.push(note("meeting-research-workspace-error", error, p.danger()).into());
+                let copy = error.clone();
+                research.push(
+                    row()
+                        .key("meeting-research-workspace-error")
+                        .role("status")
+                        .label(copy.clone())
+                        .px(METRICS.row_px)
+                        .py(8.0)
+                        .child(
+                            text(copy)
+                                .key("copy")
+                                .font(DESCRIPTION)
+                                .color(p.danger())
+                                .wrap()
+                                .grow(1.0)
+                                .a11y_hidden(),
+                        )
+                        .into(),
+                );
             }
             if research_model_shown(ui) {
                 research.extend(
@@ -754,25 +773,28 @@ fn research_workspace_row(ui: &Ui, p: Paint) -> El {
         },
     ));
     if workspace.is_some() {
-        controls = controls.child(row_button(
-            p,
-            "clear-research-workspace",
-            tr("Clear"),
-            ButtonKind::Secondary,
-            |ui: &mut Ui, _| {
-                ui.platform.research_workspace_error = None;
-                ui.update(|settings| settings.meetings.research_workspace = None);
-            },
-        ));
+        controls = controls.child(
+            Button::new(tr("Clear research workspace"))
+                .variant(ButtonVariant::Neutral)
+                .label_with(|font, ink| text(tr("Clear")).font(font).color(ink))
+                .on_press(|ui: &mut Ui| {
+                    ui.platform.research_workspace_error = None;
+                    ui.update(|settings| settings.meetings.research_workspace = None);
+                })
+                .build_small_push(p.k)
+                .key("clear-research-workspace"),
+        );
     }
     icon_row(
         p,
         "meeting-research-workspace",
         &icons::FOLDER,
         tr("Research workspace"),
-        Some(tr(
-            "Follows your most recently active OpenCode workspace when unset",
-        )),
+        Some(if workspace.is_some() {
+            tr("Uses this folder instead of the active OpenCode workspace")
+        } else {
+            tr("Follows your most recently active OpenCode workspace when unset")
+        }),
         controls,
     )
 }
@@ -967,7 +989,7 @@ pub(super) fn research_model_shown(ui: &Ui) -> bool {
 /// can't use, such as one typed with `hex settings`; `None` when it can.
 pub(super) fn meeting_model_problem(saved: &str) -> Option<&'static str> {
     (!saved.trim().is_empty() && crate::meeting::generator::parse_model(saved).is_none()).then(|| {
-        tr("Write it as provider/model, such as openai/gpt-5.4-mini. Until then, Hex uses OpenCode's default model")
+        tr("Write it as provider/model, such as openai/gpt-5.4-mini. Until then, Hex uses OpenCode's default model.")
     })
 }
 

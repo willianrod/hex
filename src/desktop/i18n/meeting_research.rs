@@ -1,5 +1,6 @@
-//! Labs › Meeting research strings: the Labs card and the research card on
-//! the recording capsule.
+//! Labs › Meeting research strings: the Labs card, Meetings settings rows,
+//! the research card on the recording capsule, and saved research in a
+//! meeting's detail.
 
 /// Columns: Polish, Chinese (Simplified), Japanese, German, Spanish, Ukrainian.
 #[rustfmt::skip]
@@ -29,14 +30,20 @@ pub(super) const TRANSLATIONS: &[(&str, [&str; 6])] = &[
     ("OpenCode 2 is out of date. Update it, then trigger research again.", ["OpenCode 2 jest nieaktualny. Zaktualizuj go, a następnie ponownie wywołaj badanie.", "OpenCode 2 已过时。请更新它，然后再次触发研究。", "OpenCode 2 が古くなっています。更新してから、再度リサーチを実行してください。", "OpenCode 2 ist veraltet. Aktualisiere es und löse die Recherche dann erneut aus.", "OpenCode 2 está desactualizado. Actualízalo y vuelve a activar la investigación.", "OpenCode 2 застарів. Оновіть його, а потім знову запустіть дослідження."]),
     ("Couldn't start the research session. Trigger research again to retry.", ["Nie udało się rozpocząć sesji badania. Ponownie wywołaj badanie, aby spróbować jeszcze raz.", "无法启动研究会话。请再次触发研究以重试。", "リサーチセッションを開始できませんでした。再度リサーチを実行して再試行してください。", "Die Recherche-Sitzung konnte nicht gestartet werden. Löse die Recherche erneut aus, um es noch einmal zu versuchen.", "No se pudo iniciar la sesión de investigación. Vuelve a activar la investigación para reintentar.", "Не вдалося запустити сеанс дослідження. Знову запустіть дослідження, щоб повторити спробу."]),
     ("The research request failed. Trigger research again to retry.", ["Żądanie badania nie powiodło się. Ponownie wywołaj badanie, aby spróbować jeszcze raz.", "研究请求失败。请再次触发研究以重试。", "リサーチリクエストに失敗しました。再度リサーチを実行して再試行してください。", "Die Rechercheanfrage ist fehlgeschlagen. Löse die Recherche erneut aus, um es noch einmal zu versuchen.", "La solicitud de investigación falló. Vuelve a activar la investigación para reintentar.", "Не вдалося виконати запит дослідження. Знову запустіть дослідження, щоб повторити спробу."]),
-    ("The research workspace isn't available. Check the workspace, then trigger research again.", ["Obszar roboczy badania jest niedostępny. Sprawdź obszar roboczy, a następnie ponownie wywołaj badanie.", "研究工作区不可用。请检查工作区，然后再次触发研究。", "リサーチ作業領域を利用できません。作業領域を確認してから、再度リサーチを実行してください。", "Der Recherche-Arbeitsbereich ist nicht verfügbar. Prüfe den Arbeitsbereich und löse die Recherche dann erneut aus.", "El espacio de trabajo de investigación no está disponible. Compruébalo y vuelve a activar la investigación.", "Робоча область дослідження недоступна. Перевірте робочу область, а потім знову запустіть дослідження."]),
+    ("Hex couldn't open the research workspace. Check the folder in Meetings settings, then trigger research again.", ["Hex nie mógł otworzyć obszaru roboczego badania. Sprawdź folder w ustawieniach Spotkań, a następnie ponownie wywołaj badanie.", "Hex 无法打开研究工作区。请在会议设置中检查文件夹，然后再次触发研究。", "Hex はリサーチ作業領域を開けませんでした。会議の設定でフォルダを確認してから、再度リサーチを実行してください。", "Hex konnte den Recherche-Arbeitsbereich nicht öffnen. Prüfe den Ordner in den Besprechungseinstellungen und löse die Recherche dann erneut aus.", "Hex no pudo abrir el espacio de trabajo de investigación. Revisa la carpeta en los ajustes de Reuniones y vuelve a activar la investigación.", "Hex не вдалося відкрити робочу область дослідження. Перевірте папку в налаштуваннях зустрічей, а потім знову запустіть дослідження."]),
     ("The research model couldn't answer. Trigger research again to retry.", ["Model badania nie mógł odpowiedzieć. Ponownie wywołaj badanie, aby spróbować jeszcze raz.", "研究模型无法回答。请再次触发研究以重试。", "リサーチモデルが回答できませんでした。再度リサーチを実行して再試行してください。", "Das Recherchemodell konnte nicht antworten. Löse die Recherche erneut aus, um es noch einmal zu versuchen.", "El modelo de investigación no pudo responder. Vuelve a activar la investigación para reintentar.", "Модель дослідження не змогла відповісти. Знову запустіть дослідження, щоб повторити спробу."]),
     ("The research agent returned no answer. Trigger research again to retry.", ["Agent badania nie zwrócił odpowiedzi. Ponownie wywołaj badanie, aby spróbować jeszcze raz.", "研究智能体没有返回回答。请再次触发研究以重试。", "リサーチエージェントが回答を返しませんでした。再度リサーチを実行して再試行してください。", "Der Recherche-Agent hat keine Antwort geliefert. Löse die Recherche erneut aus, um es noch einmal zu versuchen.", "El agente de investigación no devolvió una respuesta. Vuelve a activar la investigación para reintentar.", "Агент дослідження не повернув відповіді. Знову запустіть дослідження, щоб повторити спробу."]),
     ("Research took too long and stopped. Trigger research again to retry.", ["Badanie trwało zbyt długo i zostało zatrzymane. Ponownie wywołaj badanie, aby spróbować jeszcze raz.", "研究耗时过长，已停止。请再次触发研究以重试。", "リサーチに時間がかかりすぎたため停止しました。再度リサーチを実行して再試行してください。", "Die Recherche hat zu lange gedauert und wurde beendet. Löse die Recherche erneut aus, um es noch einmal zu versuchen.", "La investigación tardó demasiado y se detuvo. Vuelve a activar la investigación para reintentar.", "Дослідження тривало занадто довго й було зупинено. Знову запустіть дослідження, щоб повторити спробу."]),
     ("The research session disappeared. Trigger research again to retry.", ["Sesja badania zniknęła. Ponownie wywołaj badanie, aby spróbować jeszcze raz.", "研究会话已消失。请再次触发研究以重试。", "リサーチセッションがなくなりました。再度リサーチを実行して再試行してください。", "Die Recherche-Sitzung ist verschwunden. Löse die Recherche erneut aus, um es noch einmal zu versuchen.", "La sesión de investigación desapareció. Vuelve a activar la investigación para reintentar.", "Сеанс дослідження зник. Знову запустіть дослідження, щоб повторити спробу."]),
-    ("Couldn't verify the research session is read-only. Trigger research again to retry.", ["Nie udało się zweryfikować, że sesja badania jest tylko do odczytu. Ponownie wywołaj badanie, aby spróbować jeszcze raz.", "无法验证研究会话是否为只读。请再次触发研究以重试。", "リサーチセッションが読み取り専用であることを確認できませんでした。再度リサーチを実行して再試行してください。", "Es konnte nicht bestätigt werden, dass die Recherche-Sitzung schreibgeschützt ist. Löse die Recherche erneut aus, um es noch einmal zu versuchen.", "No se pudo verificar que la sesión de investigación sea de solo lectura. Vuelve a activar la investigación para reintentar.", "Не вдалося перевірити, що сеанс дослідження доступний лише для читання. Знову запустіть дослідження, щоб повторити спробу."]),
+    ("Hex couldn't confirm the research session is read-only, so it stopped. Trigger research again to retry.", ["Hex nie mógł potwierdzić, że sesja badania jest tylko do odczytu, więc ją zatrzymał. Ponownie wywołaj badanie, aby spróbować jeszcze raz.", "Hex 无法确认研究会话为只读，因此已停止。请再次触发研究以重试。", "Hex はリサーチセッションが読み取り専用であることを確認できなかったため停止しました。再度リサーチを実行して再試行してください。", "Hex konnte nicht bestätigen, dass die Recherche-Sitzung schreibgeschützt ist, und hat sie beendet. Löse die Recherche erneut aus, um es noch einmal zu versuchen.", "Hex no pudo confirmar que la sesión de investigación sea de solo lectura, así que la detuvo. Vuelve a activar la investigación para reintentar.", "Hex не вдалося підтвердити, що сеанс дослідження доступний лише для читання, тому його зупинено. Знову запустіть дослідження, щоб повторити спробу."]),
     ("Research was cancelled. Trigger research again to start over.", ["Badanie zostało anulowane. Ponownie wywołaj badanie, aby rozpocząć od nowa.", "研究已取消。请再次触发研究以重新开始。", "リサーチはキャンセルされました。再度リサーチを実行して最初からやり直してください。", "Die Recherche wurde abgebrochen. Löse die Recherche erneut aus, um von vorn zu beginnen.", "La investigación se canceló. Vuelve a activar la investigación para empezar de nuevo.", "Дослідження скасовано. Знову запустіть дослідження, щоб почати заново."]),
     ("Couldn't save the research to this meeting. Try again.", ["Nie udało się zapisać badania w tym spotkaniu. Spróbuj ponownie.", "无法将研究保存到本会议。请重试。", "この会議にリサーチを保存できませんでした。もう一度お試しください。", "Die Recherche konnte nicht in dieser Besprechung gespeichert werden. Versuche es erneut.", "No se pudo guardar la investigación en esta reunión. Inténtalo de nuevo.", "Не вдалося зберегти дослідження в цій зустрічі. Спробуйте ще раз."]),
+    ("Uses this folder instead of the active OpenCode workspace", ["Używa tego folderu zamiast aktywnego obszaru roboczego OpenCode", "使用此文件夹而不是活跃的 OpenCode 工作区", "アクティブな OpenCode ワークスペースの代わりにこのフォルダを使います", "Verwendet diesen Ordner statt des aktiven OpenCode-Arbeitsbereichs", "Usa esta carpeta en lugar del espacio de trabajo activo de OpenCode", "Використовує цю папку замість активної робочої області OpenCode"]),
+    ("Clear research workspace", ["Wyczyść obszar roboczy badania", "清除研究工作区", "リサーチ作業領域をクリア", "Recherche-Arbeitsbereich leeren", "Borrar espacio de trabajo de investigación", "Очистити робочу область дослідження"]),
+    ("No question recorded", ["Nie zapisano pytania", "未记录问题", "質問は記録されていません", "Keine Frage aufgezeichnet", "No se registró ninguna pregunta", "Запитання не записано"]),
+    ("Open {title} from {service} in browser", ["Otwórz {title} z {service} w przeglądarce", "在浏览器中打开来自 {service} 的 {title}", "{service} の {title} をブラウザで開く", "{title} von {service} im Browser öffnen", "Abrir {title} de {service} en el navegador", "Відкрити {title} з {service} у браузері"]),
+    ("Answer ready", ["Odpowiedź gotowa", "回答已就绪", "回答の準備ができました", "Antwort bereit", "Respuesta lista", "Відповідь готова"]),
+    ("Question: {}", ["Pytanie: {}", "问题：{}", "質問: {}", "Frage: {}", "Pregunta: {}", "Запитання: {}"]),
 ];
 
 pub(super) const FRENCH: &[(&str, &str)] = &[
@@ -102,8 +109,8 @@ pub(super) const FRENCH: &[(&str, &str)] = &[
         "La demande de recherche a échoué. Déclenche à nouveau la recherche pour réessayer.",
     ),
     (
-        "The research workspace isn't available. Check the workspace, then trigger research again.",
-        "L’espace de travail de recherche n’est pas disponible. Vérifie l’espace de travail, puis déclenche à nouveau la recherche.",
+        "Hex couldn't open the research workspace. Check the folder in Meetings settings, then trigger research again.",
+        "Hex n’a pas pu ouvrir l’espace de travail de recherche. Vérifie le dossier dans les réglages de Réunions, puis déclenche à nouveau la recherche.",
     ),
     (
         "The research model couldn't answer. Trigger research again to retry.",
@@ -122,8 +129,8 @@ pub(super) const FRENCH: &[(&str, &str)] = &[
         "La session de recherche a disparu. Déclenche à nouveau la recherche pour réessayer.",
     ),
     (
-        "Couldn't verify the research session is read-only. Trigger research again to retry.",
-        "Impossible de vérifier que la session de recherche est en lecture seule. Déclenche à nouveau la recherche pour réessayer.",
+        "Hex couldn't confirm the research session is read-only, so it stopped. Trigger research again to retry.",
+        "Hex n’a pas pu confirmer que la session de recherche est en lecture seule et l’a arrêtée. Déclenche à nouveau la recherche pour réessayer.",
     ),
     (
         "Research was cancelled. Trigger research again to start over.",
@@ -133,6 +140,21 @@ pub(super) const FRENCH: &[(&str, &str)] = &[
         "Couldn't save the research to this meeting. Try again.",
         "Impossible d’enregistrer la recherche dans cette réunion. Réessaie.",
     ),
+    (
+        "Uses this folder instead of the active OpenCode workspace",
+        "Utilise ce dossier à la place de l’espace de travail OpenCode actif",
+    ),
+    (
+        "Clear research workspace",
+        "Effacer l’espace de travail de recherche",
+    ),
+    ("No question recorded", "Aucune question enregistrée"),
+    (
+        "Open {title} from {service} in browser",
+        "Ouvrir {title} depuis {service} dans le navigateur",
+    ),
+    ("Answer ready", "Réponse prête"),
+    ("Question: {}", "Question : {}"),
 ];
 
 pub(super) const PORTUGUESE: &[(&str, &str)] = &[
@@ -198,8 +220,8 @@ pub(super) const PORTUGUESE: &[(&str, &str)] = &[
         "A solicitação de pesquisa falhou. Acione a pesquisa novamente para tentar de novo.",
     ),
     (
-        "The research workspace isn't available. Check the workspace, then trigger research again.",
-        "A área de trabalho de pesquisa não está disponível. Verifique a área de trabalho e acione a pesquisa novamente.",
+        "Hex couldn't open the research workspace. Check the folder in Meetings settings, then trigger research again.",
+        "O Hex não conseguiu abrir a área de trabalho de pesquisa. Verifique a pasta nas configurações de Reuniões e acione a pesquisa novamente.",
     ),
     (
         "The research model couldn't answer. Trigger research again to retry.",
@@ -218,8 +240,8 @@ pub(super) const PORTUGUESE: &[(&str, &str)] = &[
         "A sessão de pesquisa desapareceu. Acione a pesquisa novamente para tentar de novo.",
     ),
     (
-        "Couldn't verify the research session is read-only. Trigger research again to retry.",
-        "Não foi possível verificar se a sessão de pesquisa é somente leitura. Acione a pesquisa novamente para tentar de novo.",
+        "Hex couldn't confirm the research session is read-only, so it stopped. Trigger research again to retry.",
+        "O Hex não conseguiu confirmar que a sessão de pesquisa é somente leitura e a interrompeu. Acione a pesquisa novamente para tentar de novo.",
     ),
     (
         "Research was cancelled. Trigger research again to start over.",
@@ -229,6 +251,21 @@ pub(super) const PORTUGUESE: &[(&str, &str)] = &[
         "Couldn't save the research to this meeting. Try again.",
         "Não foi possível salvar a pesquisa nesta reunião. Tente novamente.",
     ),
+    (
+        "Uses this folder instead of the active OpenCode workspace",
+        "Usa esta pasta em vez da área de trabalho ativa do OpenCode",
+    ),
+    (
+        "Clear research workspace",
+        "Limpar área de trabalho de pesquisa",
+    ),
+    ("No question recorded", "Nenhuma pergunta registrada"),
+    (
+        "Open {title} from {service} in browser",
+        "Abrir {title} de {service} no navegador",
+    ),
+    ("Answer ready", "Resposta pronta"),
+    ("Question: {}", "Pergunta: {}"),
 ];
 
 pub(super) const RUSSIAN: &[(&str, &str)] = &[
@@ -291,8 +328,8 @@ pub(super) const RUSSIAN: &[(&str, &str)] = &[
         "Не удалось выполнить запрос исследования. Снова запустите исследование, чтобы повторить попытку.",
     ),
     (
-        "The research workspace isn't available. Check the workspace, then trigger research again.",
-        "Рабочая область исследования недоступна. Проверьте рабочую область, затем снова запустите исследование.",
+        "Hex couldn't open the research workspace. Check the folder in Meetings settings, then trigger research again.",
+        "Hex не удалось открыть рабочую область исследования. Проверьте папку в настройках встреч, затем снова запустите исследование.",
     ),
     (
         "The research model couldn't answer. Trigger research again to retry.",
@@ -311,8 +348,8 @@ pub(super) const RUSSIAN: &[(&str, &str)] = &[
         "Сеанс исследования исчез. Снова запустите исследование, чтобы повторить попытку.",
     ),
     (
-        "Couldn't verify the research session is read-only. Trigger research again to retry.",
-        "Не удалось проверить, что сеанс исследования доступен только для чтения. Снова запустите исследование, чтобы повторить попытку.",
+        "Hex couldn't confirm the research session is read-only, so it stopped. Trigger research again to retry.",
+        "Hex не удалось подтвердить, что сеанс исследования доступен только для чтения, поэтому он остановлен. Снова запустите исследование, чтобы повторить попытку.",
     ),
     (
         "Research was cancelled. Trigger research again to start over.",
@@ -322,6 +359,21 @@ pub(super) const RUSSIAN: &[(&str, &str)] = &[
         "Couldn't save the research to this meeting. Try again.",
         "Не удалось сохранить исследование в этой встрече. Попробуйте снова.",
     ),
+    (
+        "Uses this folder instead of the active OpenCode workspace",
+        "Использует эту папку вместо активной рабочей области OpenCode",
+    ),
+    (
+        "Clear research workspace",
+        "Очистить рабочую область исследования",
+    ),
+    ("No question recorded", "Вопрос не записан"),
+    (
+        "Open {title} from {service} in browser",
+        "Открыть {title} из {service} в браузере",
+    ),
+    ("Answer ready", "Ответ готов"),
+    ("Question: {}", "Вопрос: {}"),
 ];
 
 pub(super) const HUNGARIAN: &[(&str, &str)] = &[
@@ -384,8 +436,8 @@ pub(super) const HUNGARIAN: &[(&str, &str)] = &[
         "A kutatási kérés nem sikerült. Indítsd újra a kutatást az újrapróbáláshoz.",
     ),
     (
-        "The research workspace isn't available. Check the workspace, then trigger research again.",
-        "A kutatási munkaterület nem érhető el. Ellenőrizd a munkaterületet, majd indítsd újra a kutatást.",
+        "Hex couldn't open the research workspace. Check the folder in Meetings settings, then trigger research again.",
+        "A Hex nem tudta megnyitni a kutatási munkaterületet. Ellenőrizd a mappát a Megbeszélések beállításaiban, majd indítsd újra a kutatást.",
     ),
     (
         "The research model couldn't answer. Trigger research again to retry.",
@@ -404,8 +456,8 @@ pub(super) const HUNGARIAN: &[(&str, &str)] = &[
         "A kutatási munkamenet eltűnt. Indítsd újra a kutatást az újrapróbáláshoz.",
     ),
     (
-        "Couldn't verify the research session is read-only. Trigger research again to retry.",
-        "Nem sikerült ellenőrizni, hogy a kutatási munkamenet csak olvasható-e. Indítsd újra a kutatást az újrapróbáláshoz.",
+        "Hex couldn't confirm the research session is read-only, so it stopped. Trigger research again to retry.",
+        "A Hex nem tudta megerősíteni, hogy a kutatási munkamenet csak olvasható, ezért leállította. Indítsd újra a kutatást az újrapróbáláshoz.",
     ),
     (
         "Research was cancelled. Trigger research again to start over.",
@@ -415,6 +467,18 @@ pub(super) const HUNGARIAN: &[(&str, &str)] = &[
         "Couldn't save the research to this meeting. Try again.",
         "Nem sikerült a kutatást a megbeszéléshez menteni. Próbáld újra.",
     ),
+    (
+        "Uses this folder instead of the active OpenCode workspace",
+        "Ezt a mappát használja az aktív OpenCode-munkaterület helyett",
+    ),
+    ("Clear research workspace", "Kutatási munkaterület törlése"),
+    ("No question recorded", "Nem rögzítettek kérdést"),
+    (
+        "Open {title} from {service} in browser",
+        "{title} megnyitása a {service} szolgáltatásból a böngészőben",
+    ),
+    ("Answer ready", "A válasz elkészült"),
+    ("Question: {}", "Kérdés: {}"),
 ];
 
 pub(super) const TURKISH: &[(&str, &str)] = &[
@@ -477,8 +541,8 @@ pub(super) const TURKISH: &[(&str, &str)] = &[
         "Araştırma isteği başarısız oldu. Yeniden denemek için araştırmayı tekrar tetikleyin.",
     ),
     (
-        "The research workspace isn't available. Check the workspace, then trigger research again.",
-        "Araştırma çalışma alanı kullanılamıyor. Çalışma alanını kontrol edin, ardından araştırmayı yeniden tetikleyin.",
+        "Hex couldn't open the research workspace. Check the folder in Meetings settings, then trigger research again.",
+        "Hex araştırma çalışma alanını açamadı. Toplantı ayarlarındaki klasörü kontrol edin, ardından araştırmayı yeniden tetikleyin.",
     ),
     (
         "The research model couldn't answer. Trigger research again to retry.",
@@ -497,8 +561,8 @@ pub(super) const TURKISH: &[(&str, &str)] = &[
         "Araştırma oturumu kayboldu. Yeniden denemek için araştırmayı tekrar tetikleyin.",
     ),
     (
-        "Couldn't verify the research session is read-only. Trigger research again to retry.",
-        "Araştırma oturumunun salt okunur olduğu doğrulanamadı. Yeniden denemek için araştırmayı tekrar tetikleyin.",
+        "Hex couldn't confirm the research session is read-only, so it stopped. Trigger research again to retry.",
+        "Hex araştırma oturumunun salt okunur olduğunu doğrulayamadığı için durdurdu. Yeniden denemek için araştırmayı tekrar tetikleyin.",
     ),
     (
         "Research was cancelled. Trigger research again to start over.",
@@ -508,4 +572,19 @@ pub(super) const TURKISH: &[(&str, &str)] = &[
         "Couldn't save the research to this meeting. Try again.",
         "Araştırma bu toplantıya kaydedilemedi. Yeniden deneyin.",
     ),
+    (
+        "Uses this folder instead of the active OpenCode workspace",
+        "Etkin OpenCode çalışma alanı yerine bu klasörü kullanır",
+    ),
+    (
+        "Clear research workspace",
+        "Araştırma çalışma alanını temizle",
+    ),
+    ("No question recorded", "Kayıtlı soru yok"),
+    (
+        "Open {title} from {service} in browser",
+        "{title} öğesini {service} kaynağından tarayıcıda aç",
+    ),
+    ("Answer ready", "Yanıt hazır"),
+    ("Question: {}", "Soru: {}"),
 ];

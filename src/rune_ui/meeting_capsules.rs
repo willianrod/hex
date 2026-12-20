@@ -3348,9 +3348,10 @@ mod tests {
         assert!(misses.is_empty(), "{}", misses.join("\n"));
     }
     /// The recording pill with the research card in its working, failed,
-    /// long-answer/scroll, no-question fallback, saved, and save-failed
-    /// states, light and dark. `HEX_UPDATE_GOLDENS=1` rewrites these goldens
-    /// like other scenes.
+    /// long-answer/scroll, long-question clamp, streaming, sources,
+    /// no-question fallback, Saving…, Copied, Saved, and save-failed states,
+    /// plus the card-only and call-ended-with-card capsules, light and dark.
+    /// `HEX_UPDATE_GOLDENS=1` rewrites these goldens like other scenes.
     #[test]
     #[cfg_attr(not(target_os = "linux"), ignore = "goldens are checked on Linux")]
     fn research_card_goldens() {
@@ -3463,6 +3464,36 @@ mod tests {
                 },
                 crate::meeting::research::SaveState::Failed,
             ),
+            (
+                "research-saving",
+                Some("What did we decide about pricing?"),
+                crate::meeting::research::CardStatus::Complete {
+                    answer: "We chose the annual plan.".into(),
+                    sources: Vec::new(),
+                    model: None,
+                },
+                crate::meeting::research::SaveState::Saving,
+            ),
+            (
+                "research-copied",
+                Some("What did we decide about pricing?"),
+                crate::meeting::research::CardStatus::Complete {
+                    answer: "We chose the annual plan.".into(),
+                    sources: Vec::new(),
+                    model: None,
+                },
+                crate::meeting::research::SaveState::Ready,
+            ),
+            (
+                "research-long-question",
+                Some("What did the /srv/projects/hex/docs/meeting-research-guide.md and https://example.com/docs/meeting-research say about the annual pricing plan, renewal dates, and billing team handoff?"),
+                crate::meeting::research::CardStatus::Complete {
+                    answer: "We chose the annual plan.".into(),
+                    sources: Vec::new(),
+                    model: None,
+                },
+                crate::meeting::research::SaveState::Ready,
+            ),
         ];
         let mut misses = Vec::new();
         let size = recording_switches::fixed_window_with(
@@ -3481,6 +3512,7 @@ mod tests {
                 let question = (*question).map(str::to_owned);
                 let status = crate::meeting::research::CardStatus::clone(status);
                 let save = *save;
+                let copied = *name == "research-copied";
                 rt.update(move |c, _| {
                     fixture_scope(c);
                     c.research.set_meeting_id(Some("fixture"));
@@ -3489,6 +3521,9 @@ mod tests {
                         status,
                         save,
                     }));
+                    if copied {
+                        c.research.mark_copied();
+                    }
                 });
                 let (w, h, pixels) = render(&gpu, &mut rt, size);
                 if let Err(miss) =
@@ -3496,6 +3531,57 @@ mod tests {
                 {
                     misses.push(miss);
                 }
+            }
+
+            // Card-only capsule: Show recording indicator off.
+            let card_only_size = metrics::research_only_window_size();
+            let (mut rt, _, _) = runtime(live_recording("fixture"), false, dark, card_only_size);
+            rt.update(|c, _| {
+                fixture_scope(c);
+                c.card_only = true;
+                c.research.set_meeting_id(Some("fixture"));
+                c.research.set_card(Some(crate::meeting::research::Card {
+                    question: Some("What did we decide about pricing?".into()),
+                    status: crate::meeting::research::CardStatus::Complete {
+                        answer: "We chose the annual plan.".into(),
+                        sources: Vec::new(),
+                        model: None,
+                    },
+                    save: crate::meeting::research::SaveState::Ready,
+                }));
+            });
+            let file = format!("meeting-capsule-research-card-only-{theme}");
+            let path = folder.join(format!("{file}.png"));
+            let (w, h, pixels) = render(&gpu, &mut rt, card_only_size);
+            if let Err(miss) =
+                crate::rune_ui::offscreen::compare_golden(&file, &path, w, h, &pixels)
+            {
+                misses.push(miss);
+            }
+
+            // Call-ended notice with the still-open research card beneath it.
+            let call_size = call_ended_window_size();
+            let (mut rt, _, _) = runtime(call_ended(), false, dark, call_size);
+            rt.update(|c, _| {
+                fixture_scope(c);
+                c.research.set_meeting_id(Some("fixture"));
+                c.research.set_card(Some(crate::meeting::research::Card {
+                    question: Some("What did we decide about pricing?".into()),
+                    status: crate::meeting::research::CardStatus::Complete {
+                        answer: "We chose the annual plan.".into(),
+                        sources: Vec::new(),
+                        model: None,
+                    },
+                    save: crate::meeting::research::SaveState::Ready,
+                }));
+            });
+            let file = format!("meeting-capsule-research-call-ended-{theme}");
+            let path = folder.join(format!("{file}.png"));
+            let (w, h, pixels) = render(&gpu, &mut rt, call_size);
+            if let Err(miss) =
+                crate::rune_ui::offscreen::compare_golden(&file, &path, w, h, &pixels)
+            {
+                misses.push(miss);
             }
         }
         assert!(misses.is_empty(), "{}", misses.join("\n"));
