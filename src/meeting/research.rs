@@ -27,7 +27,9 @@ pub use context::{DEFAULT_PHRASE, build_prompt};
 pub use detector::Detector;
 #[cfg(test)]
 pub(crate) use lifecycle::LabGuard;
-pub(crate) use lifecycle::{cancel_all, lab_enabled, reconcile_lab};
+#[cfg(test)]
+pub(crate) use lifecycle::cancel_all;
+pub(crate) use lifecycle::{cancel_all_async, cancel_all_until, lab_enabled, reconcile_lab};
 pub use metadata::{MeetingMetadata, load_metadata};
 pub use request::{Deadline, Failure, RequestContext, SessionId};
 
@@ -269,17 +271,19 @@ impl ControllerInner {
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         let target = {
-            let state = self.lock();
-            resolve(&state)
+            let mut state = self.lock();
+            let target = resolve(&state);
+            if let Some((_, session)) = &target
+                && state.pending_interrupt.as_ref() == Some(session)
+            {
+                state.pending_interrupt = None;
+            }
+            target
         };
         let Some((agent, session)) = target else {
             return false;
         };
         agent.interrupt(&session);
-        let mut state = self.lock();
-        if state.pending_interrupt.as_ref() == Some(&session) {
-            state.pending_interrupt = None;
-        }
         true
     }
 
@@ -364,7 +368,8 @@ impl ControllerInner {
         let (generation, cleared, interrupt) = {
             let mut state = self.lock();
             let outcome = state.clear_work();
-            (outcome.generation, outcome.card_cleared, outcome.interrupt)
+            let interrupt = self.take_interrupt(&mut state, outcome.interrupt);
+            (outcome.generation, outcome.card_cleared, interrupt)
         };
         if let Some(target) = interrupt {
             self.spawn_interrupt(target);
@@ -375,19 +380,53 @@ impl ControllerInner {
     }
 
     /// Halts for app quit, cancels in-flight work, and clears the card
-    /// callback. Remote interrupts are gathered by [`cancel_all`] and bounded
-    /// by its quit budget.
-    pub(super) fn quit_now(self: &Arc<Self>) {
-        let (generation, cleared) = {
+    /// callback. Returns any remote interrupt for [`cancel_all_until`] to
+    /// spawn within its bounded quit budget.
+    pub(super) fn quit_now(self: &Arc<Self>) -> Option<InterruptTarget> {
+        let (generation, cleared, interrupt) = {
             let mut state = self.lock();
             self.halted.store(true, Ordering::Release);
-            let outcome = state.clear_work();
-            state.pending_interrupt = None;
-            (outcome.generation, outcome.card_cleared)
+            self.reset_work(&mut state)
         };
         if cleared {
             self.notify(generation, None);
         }
+        interrupt
+    }
+
+    /// Spawns any remote interrupt that a terminal cancellation would
+    /// otherwise leave owed: the cancelled active request's own session, or a
+    /// superseded request's pending interrupt when the replacement never
+    /// reached its prompt.
+    fn take_interrupt(
+        &self,
+        state: &mut State,
+        interrupt: Option<InterruptTarget>,
+    ) -> Option<InterruptTarget> {
+        if interrupt.is_some() {
+            state.pending_interrupt = None;
+            return interrupt;
+        }
+        state
+            .pending_interrupt
+            .take()
+            .map(|session| InterruptTarget {
+                agent: Arc::clone(&self.agent),
+                session,
+                before_generation: state.generation,
+            })
+    }
+
+    /// Shared terminal reset for Stop and app quit: cancels active work,
+    /// resolves any owed remote interrupt, and forgets the meeting and
+    /// session.
+    fn reset_work(&self, state: &mut State) -> (u64, bool, Option<InterruptTarget>) {
+        let outcome = state.clear_work();
+        let interrupt = self.take_interrupt(state, outcome.interrupt);
+        state.session = None;
+        state.meeting_id = None;
+        state.pending_interrupt = None;
+        (outcome.generation, outcome.card_cleared, interrupt)
     }
 
     fn observe(
@@ -407,7 +446,7 @@ impl ControllerInner {
             let mut state = self.lock();
             if !lab_enabled() {
                 let outcome = state.clear_work();
-                interrupt = outcome.interrupt;
+                interrupt = self.take_interrupt(&mut state, outcome.interrupt);
                 if outcome.card_cleared {
                     clear = Some(outcome.generation);
                 }
@@ -415,10 +454,11 @@ impl ControllerInner {
             } else {
                 if state.meeting_id.as_deref() != Some(meeting_id) {
                     let outcome = state.clear_work();
+                    let resolved = self.take_interrupt(&mut state, outcome.interrupt);
                     state.meeting_id = Some(meeting_id.to_owned());
                     state.session = None;
                     state.pending_interrupt = None;
-                    interrupt = outcome.interrupt;
+                    interrupt = resolved;
                     if outcome.card_cleared {
                         clear = Some(outcome.generation);
                     }
@@ -482,6 +522,7 @@ impl ControllerInner {
             let mut state = self.lock();
             state.card = None;
             let interrupt = state.cancel_active();
+            let interrupt = self.take_interrupt(&mut state, interrupt);
             (state.generation, interrupt)
         };
         if let Some(target) = interrupt {
@@ -493,11 +534,8 @@ impl ControllerInner {
     fn stop(self: &Arc<Self>) {
         let interrupt = {
             let mut state = self.lock();
-            let outcome = state.clear_work();
-            state.session = None;
-            state.meeting_id = None;
-            state.pending_interrupt = None;
-            outcome.interrupt
+            let (_, _, interrupt) = self.reset_work(&mut state);
+            interrupt
         };
         if let Some(target) = interrupt {
             self.spawn_interrupt(target);

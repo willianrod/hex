@@ -154,14 +154,14 @@ fn research_card_is_visible_without_the_recording_indicator() {
         model.visible(false, false).is_none(),
         "no indicator and no card shows nothing"
     );
-    let (recording, card_only) = model
+    let visible = model
         .visible(false, true)
         .expect("card-only recording window");
-    assert_eq!(recording.id, "research-meeting");
-    assert!(card_only);
-    let (recording, card_only) = model.visible(true, true).expect("recording pill with card");
-    assert_eq!(recording.id, "research-meeting");
-    assert!(!card_only);
+    assert_eq!(visible.recording().id, "research-meeting");
+    assert!(visible.card_only());
+    let visible = model.visible(true, true).expect("recording pill with card");
+    assert_eq!(visible.recording().id, "research-meeting");
+    assert!(!visible.card_only());
 
     let (mut rt, _, _) = runtime(live_recording(), false, true, research_size());
     rt.update(|capsule, _| {

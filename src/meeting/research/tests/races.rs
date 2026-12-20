@@ -167,3 +167,87 @@ fn dismiss_then_immediate_retrigger_orders_the_delayed_interrupt_before_the_prom
     );
     assert_eq!(agent.interrupted(), vec!["ses_test"]);
 }
+
+#[derive(Clone, Copy, Debug)]
+enum Terminal {
+    Stop,
+    LabOff,
+    Close,
+    Quit,
+}
+
+/// A prompted request superseded by a replacement must still be interrupted
+/// when the replacement is cancelled before it consumes the pending interrupt.
+fn superseded_request_is_interrupted_on_terminal(terminal: Terminal) {
+    let lab = LabGuard::enable();
+    let cards = Cards::default();
+    let sink = cards.clone();
+    let agent = Arc::new(FakeAgent::default().with_asks([Ask::WaitCancel, Ask::WaitCancel]));
+    let controller = Controller::new(agent.clone(), Arc::new(move |card| sink.push(card)));
+    let meta = metadata();
+    let t0 = Instant::now();
+    controller.prime("m", &[]);
+    let mut entries = vec![mic(0, 1_000, "let me take a look at first")];
+    assert!(controller.observe("m", &entries, &meta, t0));
+    wait_until(|| !agent.asks().is_empty());
+
+    // Hold the remote gate so the replacement cannot consume the pending
+    // interrupt before the terminal path runs.
+    let gate = controller
+        .inner
+        .remote_gate
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    entries.push(mic(2_000, 3_000, "let me take a look at second"));
+    assert!(controller.observe(
+        "m",
+        &entries,
+        &meta,
+        t0 + TRIGGER_COOLDOWN + Duration::from_secs(1)
+    ));
+    let mut gate = Some(gate);
+    match terminal {
+        Terminal::Stop => controller.stop(),
+        Terminal::LabOff => {
+            drop(lab);
+            controller.lab_off();
+        }
+        Terminal::Close => {
+            controller.dismiss();
+        }
+        Terminal::Quit => {
+            let quit = std::thread::spawn(cancel_all);
+            std::thread::sleep(Duration::from_millis(50));
+            drop(gate.take());
+            quit.join().expect("cancel_all thread");
+        }
+    }
+    drop(gate);
+    wait_until(|| agent.interrupted().contains(&"ses_test".to_owned()));
+    std::thread::sleep(Duration::from_millis(20));
+    assert_eq!(
+        agent.interrupted(),
+        vec!["ses_test".to_owned()],
+        "{terminal:?}: the superseded remote request is interrupted once"
+    );
+}
+
+#[test]
+fn stop_after_supersede_interrupts_the_superseded_request() {
+    superseded_request_is_interrupted_on_terminal(Terminal::Stop);
+}
+
+#[test]
+fn lab_off_after_supersede_interrupts_the_superseded_request() {
+    superseded_request_is_interrupted_on_terminal(Terminal::LabOff);
+}
+
+#[test]
+fn close_after_supersede_interrupts_the_superseded_request() {
+    superseded_request_is_interrupted_on_terminal(Terminal::Close);
+}
+
+#[test]
+fn quit_after_supersede_interrupts_the_superseded_request() {
+    superseded_request_is_interrupted_on_terminal(Terminal::Quit);
+}

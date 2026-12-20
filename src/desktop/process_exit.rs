@@ -63,11 +63,13 @@ pub(crate) fn quitting() -> bool {
 }
 
 /// Marks the process as quitting without ending it yet (used while the Linux
-/// and Windows apps drain their workers before exit).
+/// and Windows apps drain their workers before exit). Research state clears
+/// now and remote interrupts run detached so a stalled service cannot hold
+/// the quitting caller.
 #[cfg(not(target_os = "macos"))]
 pub(crate) fn begin_quitting() {
     QUITTING.store(true, Ordering::Release);
-    crate::meeting::research::cancel_all();
+    crate::meeting::research::cancel_all_async();
 }
 
 #[cfg(test)]
@@ -114,13 +116,16 @@ pub(crate) fn finish_with(drain: &Drain, code: i32) -> ! {
 }
 
 fn finish_within(drain: &Drain, deadline: Duration, code: i32) -> ! {
-    QUITTING.store(true, Ordering::Release);
-    crate::meeting::research::cancel_all();
     let started = std::time::Instant::now();
+    let deadline_at = started + deadline;
+    QUITTING.store(true, Ordering::Release);
     let _ = std::thread::Builder::new()
         .name("hex-exit-deadline".into())
         .spawn(move || {
-            std::thread::sleep(deadline);
+            let left = deadline_at.saturating_duration_since(std::time::Instant::now());
+            if !left.is_zero() {
+                std::thread::sleep(left);
+            }
             // A recording in flight may have started just before quitting was
             // marked (or be finalising its audio now). It gets the meeting
             // bound from the quit's start, so the recorder can write its WAV
@@ -148,6 +153,7 @@ fn finish_within(drain: &Drain, deadline: Duration, code: i32) -> ! {
             tracing::warn!("Hex stopped before its workers finished");
             end_process(code);
         });
+    crate::meeting::research::cancel_all_until(deadline_at);
     drain.run();
     tracing::info!("Hex stopped");
     end_process(code)
@@ -317,6 +323,11 @@ mod tests {
     use std::sync::Arc;
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
+    use crate::meeting::research::{
+        Agent, Controller, Failure, LabGuard, MeetingMetadata, RequestContext, SessionId,
+    };
+    use crate::meeting::{MeetingSource, TranscriptEntry};
+
     #[test]
     fn a_drain_runs_once_whichever_path_comes_first() {
         let drain = Drain::new();
@@ -404,6 +415,87 @@ mod tests {
             .unwrap()
     }
 
+    /// A research agent whose prompt waits for cancellation and whose remote
+    /// interrupt would stall far past every quit budget.
+    struct BlockingAgent {
+        prompted: AtomicBool,
+    }
+
+    impl BlockingAgent {
+        fn new() -> Self {
+            Self {
+                prompted: AtomicBool::new(false),
+            }
+        }
+
+        fn wait_prompted(&self) {
+            let started = std::time::Instant::now();
+            while !self.prompted.load(Ordering::Acquire)
+                && started.elapsed() < Duration::from_secs(2)
+            {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            assert!(
+                self.prompted.load(Ordering::Acquire),
+                "research prompt did not start"
+            );
+        }
+    }
+
+    impl Agent for BlockingAgent {
+        fn create_session(
+            &self,
+            _title: &str,
+            _request: RequestContext<'_>,
+        ) -> Result<SessionId, Failure> {
+            SessionId::parse("ses_block")
+        }
+
+        fn ask(
+            &self,
+            _session: &SessionId,
+            _prompt: &str,
+            request: RequestContext<'_>,
+        ) -> Result<String, Failure> {
+            self.prompted.store(true, Ordering::Release);
+            let started = std::time::Instant::now();
+            while started.elapsed() < Duration::from_secs(10) {
+                if request.cancel().load(Ordering::Acquire) {
+                    return Err(Failure::Cancelled);
+                }
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            Err(Failure::TimedOut)
+        }
+
+        fn interrupt(&self, _session: &SessionId) {
+            std::thread::sleep(Duration::from_secs(10));
+        }
+    }
+
+    /// Starts one prompted research request whose interrupt will block.
+    fn blocking_research() -> (LabGuard, Arc<BlockingAgent>, Controller) {
+        let lab = LabGuard::enable();
+        let agent = Arc::new(BlockingAgent::new());
+        let controller = Controller::new(agent.clone(), Arc::new(|_| {}));
+        controller.prime("m", &[]);
+        let entries = vec![TranscriptEntry {
+            source: MeetingSource::Microphone,
+            start_ms: 0,
+            end_ms: 1_000,
+            text: "let me take a look".into(),
+            speaker: None,
+        }];
+        assert!(controller.observe(
+            "m",
+            &entries,
+            &MeetingMetadata::default(),
+            std::time::Instant::now()
+        ));
+        agent.wait_prompted();
+        (lab, agent, controller)
+    }
+
     #[test]
     fn finishing_stops_the_listener_and_skips_static_destructors() {
         let output = run_child("finishing_child");
@@ -430,6 +522,65 @@ mod tests {
             output.status.code(),
             Some(1),
             "a launch whose window never started must not report success"
+        );
+    }
+
+    /// The child half of `quit_drain_bounds_research_cancel_within_deadline`.
+    #[test]
+    fn bounded_quit_child() {
+        if std::env::var_os(CHILD).is_none() {
+            return;
+        }
+        let _research = blocking_research();
+        static DRAIN: Drain = Drain::new();
+        DRAIN.set(|| {});
+        finish_within(&DRAIN, Duration::from_millis(500), 0);
+    }
+
+    /// The child half of `begin_quitting_does_not_wait_for_remote_interrupts`.
+    #[cfg(not(target_os = "macos"))]
+    #[test]
+    fn nonblocking_begin_child() {
+        if std::env::var_os(CHILD).is_none() {
+            return;
+        }
+        let _research = blocking_research();
+        let started = std::time::Instant::now();
+        begin_quitting();
+        assert!(
+            started.elapsed() < Duration::from_millis(500),
+            "begin_quitting blocked for {:?}",
+            started.elapsed()
+        );
+        // SAFETY: ends the child without running teardown or global destructors.
+        unsafe { libc::_exit(0) }
+    }
+
+    #[test]
+    fn quit_drain_bounds_research_cancel_within_deadline() {
+        let started = std::time::Instant::now();
+        let output = run_child("bounded_quit_child");
+        let elapsed = started.elapsed();
+        assert!(output.status.success(), "bounded child failed: {output:?}");
+        assert!(
+            elapsed < Duration::from_secs(2),
+            "quit drain waited on the stalled remote interrupt: {elapsed:?}"
+        );
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    #[test]
+    fn begin_quitting_does_not_wait_for_remote_interrupts() {
+        let started = std::time::Instant::now();
+        let output = run_child("nonblocking_begin_child");
+        let elapsed = started.elapsed();
+        assert!(
+            output.status.success(),
+            "nonblocking child failed: {output:?}"
+        );
+        assert!(
+            elapsed < Duration::from_secs(2),
+            "begin_quitting waited on the stalled remote interrupt: {elapsed:?}"
         );
     }
 

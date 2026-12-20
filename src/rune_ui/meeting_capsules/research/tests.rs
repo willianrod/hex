@@ -65,6 +65,14 @@ fn tap(rt: &mut Runtime<Capsule>, key: &str) {
 }
 
 #[test]
+fn live_transcript_is_read_only_when_the_indicator_or_research_lab_needs_it() {
+    assert!(!super::reads_live_transcript(false, false));
+    assert!(super::reads_live_transcript(false, true));
+    assert!(super::reads_live_transcript(true, false));
+    assert!(super::reads_live_transcript(true, true));
+}
+
+#[test]
 fn a_research_card_shows_question_working_state_and_named_close_control() {
     let _lab = LabGuard::enable();
     let (mut rt, _, _) = runtime(live_recording(), false, true, research_size());

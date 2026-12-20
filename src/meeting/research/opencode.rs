@@ -183,6 +183,49 @@ struct AssistantMessages {
     data: Vec<AssistantMessage>,
 }
 
+macro_rules! wire_enum {
+    ($name:ident { $($variant:ident => $wire:literal),+ $(,)? } unknown => $other:ident) => {
+        #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+        enum $name {
+            $($variant),+,
+            $other,
+        }
+
+        impl<'de> Deserialize<'de> for $name {
+            fn deserialize<D: serde::Deserializer<'de>>(
+                deserializer: D,
+            ) -> Result<Self, D::Error> {
+                let value = String::deserialize(deserializer)?;
+                Ok(match value.as_str() {
+                    $($wire => Self::$variant),+,
+                    _ => Self::$other,
+                })
+            }
+        }
+    };
+}
+
+wire_enum! {
+    SessionOutcome {
+        Succeeded => "succeeded",
+        Failed => "failed",
+        Interrupted => "interrupted",
+    } unknown => Other
+}
+
+wire_enum! {
+    MessageFinish {
+        Error => "error",
+        ToolCalls => "tool-calls",
+    } unknown => Other
+}
+
+wire_enum! {
+    ContentKind {
+        Text => "text",
+    } unknown => Other
+}
+
 #[derive(Deserialize)]
 struct AssistantMessage {
     #[serde(default)]
@@ -192,7 +235,7 @@ struct AssistantMessage {
     #[serde(default)]
     content: Vec<ContentPart>,
     #[serde(default)]
-    finish: Option<String>,
+    finish: Option<MessageFinish>,
     #[serde(default)]
     error: Option<Value>,
 }
@@ -206,7 +249,7 @@ struct MessageTime {
 #[derive(Deserialize)]
 struct ContentPart {
     #[serde(rename = "type")]
-    kind: String,
+    kind: ContentKind,
     #[serde(default)]
     text: Option<String>,
 }
@@ -226,7 +269,7 @@ struct WirePermissionRule {
 #[derive(Deserialize)]
 struct SessionInfo {
     #[serde(default)]
-    outcome: Option<String>,
+    outcome: Option<SessionOutcome>,
     #[serde(default)]
     time: WireTime,
     #[serde(default)]
@@ -236,14 +279,14 @@ struct SessionInfo {
 }
 
 struct SessionBaseline {
-    outcome: Option<String>,
+    outcome: Option<SessionOutcome>,
     updated: u64,
 }
 
 impl SessionBaseline {
     fn new(info: &SessionInfo) -> Self {
         Self {
-            outcome: info.outcome.clone(),
+            outcome: info.outcome,
             updated: info.time.updated,
         }
     }
@@ -547,11 +590,11 @@ impl<'a> SessionApi<'a> {
 }
 
 fn completed_outcome(info: &SessionInfo) -> Result<(), Failure> {
-    match info.outcome.as_deref() {
-        Some("failed") => Err(Failure::ModelFailed),
-        Some("interrupted") => Err(Failure::Cancelled),
-        Some("succeeded") | None => Ok(()),
-        Some(_) => Err(Failure::RequestFailed),
+    match info.outcome {
+        Some(SessionOutcome::Failed) => Err(Failure::ModelFailed),
+        Some(SessionOutcome::Interrupted) => Err(Failure::Cancelled),
+        Some(SessionOutcome::Succeeded) | None => Ok(()),
+        Some(SessionOutcome::Other) => Err(Failure::RequestFailed),
     }
 }
 
@@ -562,13 +605,13 @@ fn extract_answer(messages: &AssistantMessages, baseline: &Baseline) -> Result<S
         .filter(|message| baseline.is_new(message))
         .collect();
     for message in &new_messages {
-        if message.error.is_some() || message.finish.as_deref() == Some("error") {
+        if message.error.is_some() || message.finish == Some(MessageFinish::Error) {
             return Err(Failure::ModelFailed);
         }
     }
     let final_message = new_messages
         .into_iter()
-        .filter(|message| message.finish.as_deref() != Some("tool-calls"))
+        .filter(|message| message.finish != Some(MessageFinish::ToolCalls))
         .max_by_key(|message| message.time.created);
     let Some(message) = final_message else {
         return Err(Failure::EmptyAnswer);
@@ -576,7 +619,7 @@ fn extract_answer(messages: &AssistantMessages, baseline: &Baseline) -> Result<S
     let text = message
         .content
         .iter()
-        .filter(|part| part.kind == "text")
+        .filter(|part| part.kind == ContentKind::Text)
         .filter_map(|part| part.text.as_deref())
         .filter(|text| !text.trim().is_empty())
         .collect::<Vec<_>>()

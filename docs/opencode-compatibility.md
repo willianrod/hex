@@ -113,14 +113,16 @@ authenticated HTTP transport above, never starting or probing anything:
   `{action, resource, effect}` rules; `permissions` is omitted when none are
   set), and verifies `agent == "plan"` and that the returned permissions
   exactly match the ordered read-only ruleset before any prompt is queued. A
-  missing/mismatched agent or ruleset, or any read-back failure, surfaces
-  "Couldn't verify the research session is read-only. Trigger research again
-  to retry.", leaves the session uncached, and runs no prompt; a later
+  missing/mismatched agent or ruleset, a non-200 or unparseable read-back
+  surfaces "Couldn't verify the research session is read-only. Trigger
+  research again to retry.", leaves the session uncached, and runs no prompt.
+  A cancelled or timed-out read-back keeps its own failure state. A later
   trigger creates a fresh session.
 - `POST /api/session/{id}/prompt` accepts `{"text": ...}` and returns once the
   prompt is queued. `POST /api/experimental/session/{id}/wait` waits until the
-  run stops (the adapter falls back to polling `GET /api/session/{id}` when an
-  older service lacks that experimental route). That session response is
+  run stops (the adapter falls back to polling `GET /api/session/{id}` when the
+  experimental route answers 404 without `SessionNotFound`, or 503). That
+  session response is
   `{"data": { ..., "time": { "created": ..., "updated": ..., ... }, "outcome": "succeeded" | "failed" | "interrupted" }}`;
   `outcome` is absent while the session is running and `time.updated` moves
   when a run finishes, so the fallback snapshots the previous outcome, update

@@ -2,7 +2,9 @@
 //! of live controllers and active requests, and the lab-off and app-quit
 //! reconciliation that reaches every live controller.
 
-use std::sync::atomic::{AtomicUsize, Ordering};
+#[cfg(test)]
+use std::sync::atomic::AtomicUsize;
+use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex, MutexGuard, Weak};
 use std::time::{Duration, Instant};
 
@@ -11,6 +13,7 @@ use super::{ActiveRequest, ControllerInner, SessionId};
 /// Best-effort remote interrupt wait when Hex quits.
 const QUIT_INTERRUPT_BUDGET: Duration = Duration::from_secs(2);
 
+#[cfg(test)]
 static TEST_LAB: AtomicUsize = AtomicUsize::new(0);
 
 /// Whether Labs › Meeting research is on at the point work starts.
@@ -80,13 +83,6 @@ impl<T> LiveSet<T> {
         entries.retain(|weak| weak.strong_count() > 0);
         entries.iter().filter_map(Weak::upgrade).collect()
     }
-
-    fn take_live(&self) -> Vec<Arc<T>> {
-        std::mem::take(&mut *self.lock())
-            .into_iter()
-            .filter_map(|weak| weak.upgrade())
-            .collect()
-    }
 }
 
 static CONTROLLERS: LiveSet<ControllerInner> = LiveSet::new();
@@ -106,17 +102,53 @@ fn cancel_active_tokens() {
     }
 }
 
-fn active_interrupts() -> Vec<(Arc<dyn super::Agent>, SessionId)> {
-    ACTIVE
-        .take_live()
+/// Halts every live controller and gathers the remote interrupts they owe.
+/// Both an active request's shared session and a pending interrupt left by a
+/// superseded request are returned for the caller to send.
+fn cancel_all_targets() -> Vec<(Arc<dyn super::Agent>, SessionId)> {
+    cancel_active_tokens();
+    CONTROLLERS
+        .live()
         .into_iter()
-        .filter_map(|active| {
-            active.cancel.store(true, Ordering::Release);
-            active
-                .session()
-                .map(|session| (Arc::clone(&active.agent), session))
-        })
+        .filter_map(|controller| controller.quit_now())
+        .map(|target| (target.agent, target.session))
         .collect()
+}
+
+/// Starts one detached thread per remote interrupt so a stalled service
+/// cannot hold the caller. The receiver counts completions for bounded waits.
+fn spawn_interrupts(
+    targets: Vec<(Arc<dyn super::Agent>, SessionId)>,
+) -> (std::sync::mpsc::Receiver<()>, usize) {
+    let (sender, receiver) = std::sync::mpsc::channel();
+    let mut pending = 0usize;
+    for (agent, session) in targets {
+        let sender = sender.clone();
+        let spawned = std::thread::Builder::new()
+            .name("hex-meeting-research-quit-interrupt".into())
+            .spawn(move || {
+                agent.interrupt(&session);
+                let _ = sender.send(());
+            });
+        if spawned.is_ok() {
+            pending += 1;
+        }
+    }
+    drop(sender);
+    (receiver, pending)
+}
+
+fn wait_interrupts(receiver: std::sync::mpsc::Receiver<()>, pending: usize, deadline: Instant) {
+    let wait = QUIT_INTERRUPT_BUDGET.min(deadline.saturating_duration_since(Instant::now()));
+    let wait_deadline = Instant::now() + wait;
+    let mut pending = pending;
+    while pending > 0 {
+        let left = wait_deadline.saturating_duration_since(Instant::now());
+        if left.is_zero() || receiver.recv_timeout(left).is_err() {
+            break;
+        }
+        pending -= 1;
+    }
 }
 
 /// Keeps in-flight research in step with Labs › Meeting research: turning it
@@ -134,37 +166,29 @@ pub(crate) fn reconcile_lab(on: bool) {
 }
 
 /// Clears active research cards, cancels every in-flight research request,
-/// and makes a bounded best-effort remote interrupt of any active session
-/// when the app quits.
-pub(crate) fn cancel_all() {
-    for controller in CONTROLLERS.live() {
-        controller.quit_now();
-    }
-    let targets = active_interrupts();
+/// and makes a bounded best-effort remote interrupt of their sessions,
+/// waiting no later than `deadline` (and at most [`QUIT_INTERRUPT_BUDGET`]).
+pub(crate) fn cancel_all_until(deadline: Instant) {
+    let targets = cancel_all_targets();
     if targets.is_empty() {
         return;
     }
-    let (sender, receiver) = std::sync::mpsc::channel();
-    let mut pending = 0usize;
-    for (agent, session) in targets {
-        let sender = sender.clone();
-        let spawned = std::thread::Builder::new()
-            .name("hex-meeting-research-quit-interrupt".into())
-            .spawn(move || {
-                agent.interrupt(&session);
-                let _ = sender.send(());
-            });
-        if spawned.is_ok() {
-            pending += 1;
-        }
+    let (receiver, pending) = spawn_interrupts(targets);
+    wait_interrupts(receiver, pending, deadline);
+}
+
+/// Bounded best-effort cancellation and remote interrupt from now.
+pub(crate) fn cancel_all() {
+    cancel_all_until(Instant::now() + QUIT_INTERRUPT_BUDGET);
+}
+
+/// Marks every controller quitting and starts remote interrupts without
+/// waiting on the service, for non-macOS quit paths that cannot block their
+/// caller.
+pub(crate) fn cancel_all_async() {
+    let targets = cancel_all_targets();
+    if targets.is_empty() {
+        return;
     }
-    drop(sender);
-    let deadline = Instant::now() + QUIT_INTERRUPT_BUDGET;
-    while pending > 0 {
-        let left = deadline.saturating_duration_since(Instant::now());
-        if left.is_zero() || receiver.recv_timeout(left).is_err() {
-            break;
-        }
-        pending -= 1;
-    }
+    let (_receiver, _) = spawn_interrupts(targets);
 }

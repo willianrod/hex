@@ -189,11 +189,9 @@ pub(super) struct FixedWindowHeights {
 /// and the research card, including a resting card when research is on, capped
 /// so every corner fits a 768 pt-tall work area below its placement margin.
 pub(super) fn fixed_window_height(heights: FixedWindowHeights, labs: WindowLabs) -> f32 {
-    let research_extra = labs.research_extra();
-    let window = heights.base.max(heights.rest + research_extra) + research_extra;
-    window
-        .max(heights.open + labs.reserved_height())
-        .min(MAX_WINDOW_HEIGHT)
+    let base = heights.base.max(heights.rest) + labs.research_extra();
+    let open = heights.open + labs.reserved_height();
+    base.max(open).min(MAX_WINDOW_HEIGHT)
 }
 /// The finished meeting's title and summary grow the panel on this.
 pub(super) const RECORDING_OPEN: Spring = Spring::new(0.42, 0.0);

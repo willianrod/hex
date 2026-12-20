@@ -274,3 +274,37 @@ fn detector_cooldown_keys_the_normalized_phrase_ignoring_trailing_question() {
         .expect("a later utterance triggers");
     assert_eq!(trigger.question.as_deref(), Some("at the launch date"));
 }
+
+#[test]
+fn cancel_all_until_bounds_the_wait_on_a_stalled_interrupt() {
+    let _lab = LabGuard::enable();
+    let cards = Cards::default();
+    let sink = cards.clone();
+    let gate = Arc::new(Gate::default());
+    let agent = Arc::new(
+        FakeAgent::default()
+            .with_interrupt_gate(gate.clone())
+            .with_asks([Ask::WaitCancel]),
+    );
+    let controller = Controller::new(agent.clone(), Arc::new(move |update| sink.push(update)));
+    let meta = metadata();
+    let t0 = Instant::now();
+    let entries = vec![mic(0, 1_000, "let me take a look at first")];
+    controller.prime("m", &[]);
+    assert!(controller.observe("m", &entries, &meta, t0));
+    wait_until(|| !agent.asks().is_empty());
+
+    let started = Instant::now();
+    cancel_all_until(Instant::now() + Duration::from_millis(80));
+    let elapsed = started.elapsed();
+    assert!(
+        elapsed < Duration::from_secs(1),
+        "cancel_all_until waited past its deadline: {elapsed:?}"
+    );
+    assert!(
+        gate.wait_entered(),
+        "the stalled interrupt attempt still started"
+    );
+    gate.release();
+    wait_until(|| agent.interrupted().contains(&"ses_test".to_owned()));
+}

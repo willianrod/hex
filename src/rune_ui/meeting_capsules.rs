@@ -131,6 +131,26 @@ struct Recording {
     warning: Option<crate::meeting::TrackWarning>,
 }
 
+/// The recording the pill window should show: the full recording pill or,
+/// with the indicator off, only the research card beside the recording.
+#[derive(Clone, Copy)]
+enum PillVisibility<'a> {
+    Pill(&'a Recording),
+    CardOnly(&'a Recording),
+}
+
+impl<'a> PillVisibility<'a> {
+    fn recording(self) -> &'a Recording {
+        match self {
+            Self::Pill(recording) | Self::CardOnly(recording) => recording,
+        }
+    }
+
+    fn card_only(self) -> bool {
+        matches!(self, Self::CardOnly(_))
+    }
+}
+
 /// What the recording capsule is a function of, besides the live Show
 /// recording indicator setting: the controller's current recording, and
 /// whether the call-ended prompt stands in for it.
@@ -229,12 +249,12 @@ impl PillModel {
     /// The recording the pill window should show, with the indicator setting
     /// and whether a research card is active: either the full recording pill
     /// or, with the indicator off, a card-only capsule for the research card.
-    fn visible(&self, indicator: bool, research_card: bool) -> Option<(&Recording, bool)> {
+    fn visible(&self, indicator: bool, research_card: bool) -> Option<PillVisibility<'_>> {
         if let Some(recording) = self.pill(indicator) {
-            return Some((recording, false));
+            return Some(PillVisibility::Pill(recording));
         }
         (research_card && !self.call_ended)
-            .then(|| self.recording.as_ref().map(|recording| (recording, true)))
+            .then(|| self.recording.as_ref().map(PillVisibility::CardOnly))
             .flatten()
     }
 
@@ -665,10 +685,8 @@ impl Pill {
     fn reconcile_locked(&self, model: &mut PillModel, inherit: bool) -> Option<String> {
         let indicator = crate::app_settings::meeting_indicator_enabled();
         let research_card = self.research.shows_card();
-        let visible = model
-            .visible(indicator, research_card)
-            .map(|(recording, card_only)| (recording.clone(), card_only));
-        let Some((recording, card_only)) = visible else {
+        let visible = model.visible(indicator, research_card);
+        let Some(visible) = visible else {
             if model.shown.take().is_some() || inherit {
                 self.handle.update(|capsule, tx| {
                     capsule.card_only = false;
@@ -677,6 +695,8 @@ impl Pill {
             }
             return None;
         };
+        let recording = visible.recording().clone();
+        let card_only = visible.card_only();
         let id = recording.id.clone();
         if model.shown.as_ref() == Some(&id) {
             self.handle.update(move |capsule, _| {

@@ -256,19 +256,25 @@ impl Pill {
 pub(super) struct ResearchWiring {
     controller: Option<Controller>,
     installed: bool,
+    lab_on: bool,
 }
 
 impl ResearchWiring {
     /// Reconciles the controller with stopping and the lab gate before the
-    /// transcript read; a read error never skips teardown.
+    /// transcript read; a read error never skips teardown. Lab off resets the
+    /// controller once on the on-to-off transition.
     pub(super) fn sync(&mut self, pill: &Pill, lab_on: bool, stopping: bool) {
         if stopping {
             if let Some(current) = self.controller.take() {
                 current.halt();
             }
-        } else if !lab_on && let Some(current) = &self.controller {
+        } else if self.lab_on
+            && !lab_on
+            && let Some(current) = &self.controller
+        {
             current.lab_off();
         }
+        self.lab_on = lab_on;
         if !lab_on || stopping {
             self.uninstall(pill);
         }
@@ -327,10 +333,18 @@ impl ResearchWiring {
     }
 }
 
+/// Whether a recording tick needs the live transcript at all: while the
+/// research lab is on (matching, card state, card-only overlay) or the
+/// recording indicator is shown. With both off, no capsule or research work
+/// reads it from disk.
+fn reads_live_transcript(lab_on: bool, indicator: bool) -> bool {
+    lab_on || indicator
+}
+
 /// Runs the recording capsule's one-second tick: reconciles the pill with the
-/// indicator setting, reads the in-call transcript off the main thread,
-/// drives Radar and research only while their labs are on, and tears research
-/// down when the recording stops.
+/// indicator setting, reads the in-call transcript off the main thread when
+/// the indicator or research lab needs it, drives Radar and research only
+/// while their labs are on, and tears research down when the recording stops.
 pub(super) fn spawn_tick(pill: Pill, id: String) {
     std::thread::spawn(move || {
         let mut reader = crate::meeting::TranscriptReader::default();
@@ -346,8 +360,12 @@ pub(super) fn spawn_tick(pill: Pill, id: String) {
             }
             let mut visible = pill.reconcile().as_ref() == Some(&id);
             let lab_on = lab_enabled();
+            let indicator = crate::app_settings::meeting_indicator_enabled();
             let stopping = pill.lock().stopping(&id);
             research.sync(&pill, lab_on, stopping);
+            if !reads_live_transcript(lab_on, indicator) {
+                continue;
+            }
             let (entries, changed) = match reader.read_shared(&id) {
                 Ok(read) => read,
                 Err(error) => {

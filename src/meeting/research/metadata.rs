@@ -1,8 +1,6 @@
 //! Meeting metadata for research requests, read from the meeting manifest
 //! while a recording is still being written.
 
-use std::path::Path;
-
 use crate::meeting::{MeetingManifest, Speakers};
 
 /// Metadata sent with a research request; absent calendar or app details are
@@ -47,12 +45,7 @@ fn manifest_metadata(meeting_id: &str) -> Option<MeetingMetadata> {
         return None;
     }
     let root = crate::meeting::root().ok()?;
-    metadata_from_manifest_file(&root.join(meeting_id).join("manifest.json"))
-}
-
-/// Reads a meeting manifest's metadata when available.
-fn metadata_from_manifest_file(path: &Path) -> Option<MeetingMetadata> {
-    let bytes = std::fs::read(path).ok()?;
+    let bytes = std::fs::read(root.join(meeting_id).join("manifest.json")).ok()?;
     let manifest: MeetingManifest = serde_json::from_slice(&bytes).ok()?;
     Some(MeetingMetadata::from_manifest(&manifest))
 }
