@@ -78,7 +78,7 @@ const TRANSLATIONS: &[(&str, &str)] = &[
     ("Titles and short summaries. Sends the transcript to your OpenCode model", "Títulos e resumos curtos. Envia a transcrição ao seu modelo do OpenCode"),
     ("Turn on Apple Intelligence in System Settings", "Ative a Apple Intelligence nos Ajustes do Sistema"),
     ("Turn on Apple Intelligence in System Settings to write them on this Mac", "Ative a Apple Intelligence nos Ajustes do Sistema para escrevê-los neste Mac"),
-    ("Write it as provider/model, such as openai/gpt-5.4-mini. Until then, Hex uses OpenCode's default model.", "Escreva como provedor/modelo, por exemplo openai/gpt-5.4-mini. Até lá, o Hex usa o modelo padrão do OpenCode."),
+    ("Write it as provider/model, such as openai/gpt-5.4-mini. Until then, Hex uses OpenCode's default model", "Escreva como provedor/modelo, por exemplo openai/gpt-5.4-mini. Até lá, o Hex usa o modelo padrão do OpenCode"),
     ("Keep recordings", "Manter gravações"),
     ("Saved recording", "Gravação salva"),
     ("Copy audio", "Copiar o áudio"),

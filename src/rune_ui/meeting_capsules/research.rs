@@ -16,7 +16,7 @@ use super::metrics::{COPIED_FEEDBACK, WindowLabs};
 use super::{Capsule, Pill, Recording, State as CapsuleState};
 use crate::desktop::i18n::{tr, tr_fill};
 use crate::meeting::research::{
-    Card, CardUpdate, Controller, lab_enabled, load_metadata, normalized_question,
+    Card, CardStatus, CardUpdate, Controller, lab_enabled, load_metadata, normalized_question,
     opencode::OpenCodeAgent,
 };
 
@@ -39,6 +39,10 @@ struct Shared {
     /// The installed controller's identity; teardown and updates must match.
     owner: Option<u64>,
     generation: u64,
+    /// Changes when the shared card is cleared outside a card update, so each
+    /// window resets its per-window seen card and never announces a stale
+    /// transition.
+    clear_epoch: u64,
     copied: Option<Instant>,
     /// The reader moved the research answer scroll area by hand while the
     /// current card streamed, so completing must leave that position alone.
@@ -49,8 +53,63 @@ impl Shared {
     /// Discards any shown card and copied feedback; returns whether a card
     /// was visible.
     fn clear_card(&mut self) -> bool {
+        self.clear_epoch = self.clear_epoch.wrapping_add(1);
         self.copied = None;
         self.card.take().is_some()
+    }
+}
+
+/// One window's previous view of the shared card, used to derive card
+/// transitions without racing another window that applied the same update.
+#[derive(Clone, Debug, Default)]
+pub(super) struct Seen {
+    epoch: u64,
+    card: Option<SeenCard>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct SeenCard {
+    question: Option<String>,
+    working: bool,
+    complete: bool,
+}
+
+impl SeenCard {
+    fn from_card(card: &Card) -> Self {
+        Self {
+            question: normalized_question(card.question.as_deref()).map(str::to_owned),
+            working: matches!(card.status, CardStatus::Working { .. }),
+            complete: card.is_complete(),
+        }
+    }
+}
+
+/// The user-visible effects of one card update, derived against a single
+/// window's previous card.
+pub(super) struct CardEffect {
+    reset_scroll: bool,
+    question: Option<String>,
+    complete: bool,
+    scroll_top: bool,
+}
+
+impl CardEffect {
+    fn between(before: Option<&SeenCard>, after: Option<&SeenCard>) -> Self {
+        let working = after.is_some_and(|card| card.working);
+        let complete = after.is_some_and(|card| card.complete);
+        Self {
+            reset_scroll: working && !before.is_some_and(|card| card.working),
+            question: match (before, after) {
+                (Some(before), Some(after)) => after
+                    .question
+                    .as_ref()
+                    .filter(|question| before.question.as_deref() != Some(question.as_str()))
+                    .cloned(),
+                _ => None,
+            },
+            complete: complete && !before.is_some_and(|card| card.complete),
+            scroll_top: complete && before.is_some_and(|card| card.working),
+        }
     }
 }
 
@@ -190,21 +249,41 @@ impl State {
         had_card
     }
 
+    /// Applies a card update without a window's transition tracking, for
+    /// tests that only need the shared state updated.
+    #[cfg(test)]
     pub(super) fn apply(&self, update: &CardUpdate) -> bool {
+        self.apply_for_window(&mut Seen::default(), update)
+            .is_some()
+    }
+
+    /// Applies a card update to the shared state and reports what changed
+    /// from this window's previous seen card. Each window tracks its own
+    /// previous card, so a hidden window applying first never consumes the
+    /// transition a visible window needs for announcements and scroll-to-top.
+    fn apply_for_window(&self, seen: &mut Seen, update: &CardUpdate) -> Option<CardEffect> {
         let mut shared = self.lock();
         if shared.controller.is_none()
             || shared.meeting_id.is_none()
             || shared.owner != Some(update.owner)
             || update.generation < shared.generation
         {
-            return false;
+            return None;
         }
+        if seen.epoch != shared.clear_epoch {
+            seen.epoch = shared.clear_epoch;
+            seen.card = None;
+        }
+        let before = seen.card.clone();
         shared.generation = update.generation;
         if update.card.as_ref().is_none_or(|card| !card.is_complete()) {
             shared.copied = None;
         }
         shared.card = update.card.clone();
-        true
+        let after = update.card.as_ref().map(SeenCard::from_card);
+        let effect = CardEffect::between(before.as_ref(), after.as_ref());
+        seen.card = after;
+        Some(effect)
     }
 
     #[cfg(test)]
@@ -344,34 +423,43 @@ impl Capsule {
         update: &CardUpdate,
         tx: Option<&mut Tx>,
     ) -> bool {
-        let before = self.research.card();
-        let was_working = before.as_ref().is_some_and(|card| {
-            matches!(
-                card.status,
-                crate::meeting::research::CardStatus::Working { .. }
-            )
-        });
-        if !self.research.apply(update) {
+        let Some(effect) = self
+            .research
+            .apply_for_window(&mut self.research_seen, update)
+        else {
             return false;
+        };
+        if effect.reset_scroll {
+            self.research.reset_user_scroll();
         }
-        if let Some(card) = update.card.as_ref() {
-            let working = matches!(
-                card.status,
-                crate::meeting::research::CardStatus::Working { .. }
-            );
-            if working && !was_working {
-                self.research.reset_user_scroll();
+        if let Some(tx) = tx
+            && self.currently_shows_research_card()
+        {
+            if let Some(question) = effect.question {
+                tx.announce(tr_fill("Question: {}", &question), LiveRegion::Polite);
             }
-            if let Some(tx) = tx {
-                announce_research(before.as_ref(), card, tx);
-                if card.is_complete() && was_working && !self.research.user_scrolled() {
-                    // Completion starts at the top unless the reader chose a position.
-                    tx.scroll_to_y("research-answer-scroll", 0.0);
-                }
+            if effect.complete {
+                tx.announce(tr("Answer ready"), LiveRegion::Polite);
+            }
+            if effect.scroll_top && !self.research.user_scrolled() {
+                // Completion starts at the top unless the reader chose a position.
+                tx.scroll_to_y("research-answer-scroll", 0.0);
             }
         }
         self.fit_research_window();
         true
+    }
+
+    /// Whether this capsule's current (not leaving-ghost) surface draws the
+    /// research card, so only the window the reader sees announces and scrolls.
+    fn currently_shows_research_card(&self) -> bool {
+        matches!(
+            self.state,
+            CapsuleState::Recording {
+                stopping: false,
+                ..
+            } | CapsuleState::CallEnded { .. }
+        )
     }
 
     /// Resizes this capsule's window to fit the research card for its current
@@ -394,22 +482,6 @@ impl Capsule {
         if let Some(resize) = &self.resize {
             resize(self.window_size());
         }
-    }
-}
-
-/// Polite announcements for state a reader cannot see change: an interpreted
-/// question that arrives during the stream, and an answer finishing.
-fn announce_research(before: Option<&Card>, after: &Card, tx: &mut Tx) {
-    let before_question = before.and_then(|card| normalized_question(card.question.as_deref()));
-    let after_question = normalized_question(after.question.as_deref());
-    if before.is_some()
-        && let Some(question) = after_question
-        && before_question != Some(question)
-    {
-        tx.announce(tr_fill("Question: {}", question), LiveRegion::Polite);
-    }
-    if after.is_complete() && !before.is_some_and(|card| card.is_complete()) {
-        tx.announce(tr("Answer ready"), LiveRegion::Polite);
     }
 }
 
@@ -714,3 +786,7 @@ mod accent_tests;
 #[cfg(test)]
 #[path = "research/tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "research/window_tests.rs"]
+mod window_tests;

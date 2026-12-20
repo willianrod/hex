@@ -29,14 +29,21 @@ impl Controller {
 
 impl ControllerInner {
     fn trigger_from_shortcut(self: &Arc<Self>) -> bool {
-        if self.halted.load(std::sync::atomic::Ordering::Acquire)
-            || !lab_enabled()
-            || !crate::meeting::active::recording()
-        {
+        if !self.shortcut_gate_open() {
             return false;
         }
+        self.trigger_from_shortcut_rechecked()
+    }
+
+    /// Rechecks the lab, halt, and active-recording gates under the controller
+    /// lock before starting a request, so a lab-off reconciliation that ran
+    /// after the precheck cannot leave a stale request or card behind.
+    pub(super) fn trigger_from_shortcut_rechecked(self: &Arc<Self>) -> bool {
         let (plan, update) = {
             let mut state = self.lock();
+            if !self.shortcut_gate_open() {
+                return false;
+            }
             let Some(meeting_id) = state.meeting_id.clone() else {
                 return false;
             };
@@ -46,6 +53,12 @@ impl ControllerInner {
         };
         self.notify_and_launch(plan, update);
         true
+    }
+
+    fn shortcut_gate_open(&self) -> bool {
+        !self.halted.load(std::sync::atomic::Ordering::Acquire)
+            && lab_enabled()
+            && crate::meeting::active::recording()
     }
 }
 

@@ -161,7 +161,9 @@ impl Capsule {
         timer: Option<offer::After>,
         tx: &mut Tx,
     ) {
-        let preserve_research = matches!(&kind, Kind::CallEnded { .. });
+        let preserve_research = matches!(&kind, Kind::CallEnded { .. } | Kind::AutoStarted { .. })
+            || (matches!(&kind, Kind::Reminder { .. } | Kind::Offer(..))
+                && crate::meeting::active::recording());
         self.deadlines = Default::default();
         self.state = State::from_kind(kind, false, timer);
         self.presentation = presentation;

@@ -974,7 +974,7 @@ fn the_research_workspace_and_model_rows_use_the_meeting_settings_controls() {
     refresh(&mut rt);
     assert!(
         texts(&rt).iter().any(|text| text
-            == "Write it as provider/model, such as openai/gpt-5.4-mini. Until then, Hex uses OpenCode's default model.")
+            == "Write it as provider/model, such as openai/gpt-5.4-mini. Until then, Hex uses OpenCode's default model")
     );
 
     rt.state.platform.research_workspace_error = Some("folder unavailable".into());

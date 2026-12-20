@@ -299,6 +299,9 @@ struct Capsule {
     live: Live,
     radar: radar::CardState,
     research: research::State,
+    /// This window's last applied research card, so shared updates announce
+    /// and scroll once on the visible window regardless of apply order.
+    research_seen: research::Seen,
     /// The indicator is off and only the research card is shown, without the
     /// recording pill.
     card_only: bool,
@@ -827,6 +830,7 @@ impl MeetingCapsules {
                     live: Live::default(),
                     radar: Default::default(),
                     research: research_state.clone(),
+                    research_seen: Default::default(),
                     card_only: false,
                     waveform: None,
                     deadlines: Default::default(),
@@ -1590,6 +1594,7 @@ mod tests {
             live: Live::default(),
             radar: Default::default(),
             research: Default::default(),
+            research_seen: Default::default(),
             card_only: false,
             waveform: None,
             deadlines: Default::default(),

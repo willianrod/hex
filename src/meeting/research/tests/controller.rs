@@ -264,6 +264,58 @@ fn shortcut_trigger_is_inert_when_idle_lab_off_or_halted() {
 }
 
 #[test]
+fn shortcut_rechecks_lab_halted_and_recording_under_the_controller_lock() {
+    let lab = LabGuard::enable();
+    let recording = crate::meeting::active::test_recording();
+    let cards = Cards::default();
+    let sink = cards.clone();
+    let agent = Arc::new(FakeAgent::default().with_asks([
+        Ask::Reply("Question: never\nNever answer."),
+        Ask::Reply("Question: never\nNever answer."),
+    ]));
+    let controller = Controller::new(agent.clone(), Arc::new(move |update| sink.push(update)));
+    let meta = metadata();
+    controller.prime("m", &[]);
+
+    // The outer shortcut gate can pass just before lab-off reconciliation
+    // clears work; the recheck under the controller lock must reject it.
+    drop(lab);
+    reconcile_lab(false);
+    let updates_before = cards.updates().len();
+    assert!(
+        !controller.inner.trigger_from_shortcut_rechecked(),
+        "a lab-off reconciliation after the precheck must not start research"
+    );
+    assert_eq!(
+        cards.updates().len(),
+        updates_before,
+        "no stale working card is emitted after lab off"
+    );
+    assert!(agent.asks().is_empty(), "no request starts after lab off");
+    assert!(controller.inner.lock().active.is_none());
+    assert!(controller.inner.lock().card.is_none());
+    let _lab = LabGuard::enable();
+    assert!(
+        controller.inner.lock().card.is_none(),
+        "no stale card reappears after the lab is re-enabled"
+    );
+
+    // A halted controller is rejected under the lock even with a meeting.
+    controller.halt();
+    controller.prepare("m", &meta);
+    assert!(!controller.inner.trigger_from_shortcut_rechecked());
+    assert!(controller.inner.lock().active.is_none());
+
+    // The active-recording gate is rechecked under the lock too.
+    let controller = Controller::new(agent.clone(), Arc::new(|_| {}));
+    controller.prepare("m", &meta);
+    drop(recording);
+    assert!(!controller.inner.trigger_from_shortcut_rechecked());
+    assert!(agent.asks().is_empty());
+    controller.halt();
+}
+
+#[test]
 fn controller_creates_one_session_reuses_it_and_shows_answers() {
     let _lab = LabGuard::enable();
     let cards = Cards::default();
