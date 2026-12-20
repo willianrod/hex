@@ -3,10 +3,13 @@
 use std::fs;
 use std::path::PathBuf;
 
-use super::super::notes::{InProgress, publish_notes, rewrite_export_transcript};
+use super::super::notes::{
+    InProgress, NOTES_END, NOTES_START, publish_notes, rewrite_export_transcript,
+};
 use super::super::*;
 use super::{apply_research, render_document};
 use crate::meeting::MeetingNotes;
+use crate::meeting::research::fixtures;
 use crate::meeting::research::{ResearchSource, SavedResearch};
 
 fn temp(name: &str) -> PathBuf {
@@ -20,28 +23,20 @@ fn temp(name: &str) -> PathBuf {
     path
 }
 
-fn source(service: &str, title: &str, link: Option<&str>) -> ResearchSource {
-    ResearchSource {
-        service: service.into(),
-        title: title.into(),
-        link: link.map(str::to_owned),
-    }
-}
-
 fn saved(
     question: Option<&str>,
     answer: &str,
     created_at_ms: u64,
     sources: Vec<ResearchSource>,
 ) -> SavedResearch {
-    SavedResearch {
-        question: question.map(str::to_owned),
-        answer: answer.into(),
-        sources,
+    fixtures::saved(
+        question,
+        answer,
         created_at_ms,
-        model: Some("example/model".into()),
-        session_id: "ses_fixture".into(),
-    }
+        sources,
+        Some("example/model"),
+        "ses_fixture",
+    )
 }
 
 fn sample_research() -> Vec<SavedResearch> {
@@ -51,19 +46,19 @@ fn sample_research() -> Vec<SavedResearch> {
             "The annual plan for the example workspace.",
             1_760_000_010_000,
             vec![
-                source(
+                fixtures::source(
                     "Confluence",
                     "Launch plan",
                     Some("https://example.com/launch"),
                 ),
-                source("Workspace", "docs/launch.md", None),
+                fixtures::source("Workspace", "docs/launch.md", None),
             ],
         ),
         saved(
             Some("Who owns the billing handoff?"),
             "The billing team confirms the renewal date.",
             1_760_000_020_000,
-            vec![source(
+            vec![fixtures::source(
                 "GitHub",
                 "Issue #42",
                 Some("https://example.com/issues/42"),
@@ -197,7 +192,7 @@ fn export_renders_saved_research_in_trigger_order_and_omits_it_when_empty() {
         None,
         "Answer without a question.",
         1_760_000_030_000,
-        vec![source(
+        vec![fixtures::source(
             "Docs",
             "Plan [draft]_v2 *old* `x`",
             Some("https://example.com/a(b)?q=1"),
@@ -354,6 +349,15 @@ fn user_edited_export_is_never_overwritten_or_given_new_research() {
     assert!(written.contains("My own research notes."));
     assert!(!written.contains("The annual plan for the example workspace."));
     assert_eq!(written.matches("## Summary").count(), 1, "{written}");
+    // The custom Research heading is the user's, so notes keep the legacy
+    // placement before Transcript, after their research.
+    let custom_research = written.find("My own research notes.").unwrap();
+    let notes_at = written.find(NOTES_START).unwrap();
+    let transcript_at = written.find("## Transcript\n\nEdited line.").unwrap();
+    assert!(
+        custom_research < notes_at && notes_at < transcript_at,
+        "{written}"
+    );
     assert_eq!(manifest.export_sha256, original_hash);
 
     fs::write(&export, user_edited).unwrap();
@@ -486,7 +490,7 @@ fn apply_research_replaces_or_removes_only_the_research_section() {
         Some("What changed?"),
         "We agreed on two steps.\n\n## Details\n\n- First\n- Second\n\n## Transcript\n\nQuoted text.",
         1_760_000_040_000,
-        vec![source("Workspace", "notes.md", None)],
+        vec![fixtures::source("Workspace", "notes.md", None)],
     )];
     let entries = entries();
     let rendered = render_document(&manifest, &entries);
@@ -502,4 +506,110 @@ fn apply_research_replaces_or_removes_only_the_research_section() {
         without.contains("## Transcript\n\n**You** · 00:01\nHello team.\n"),
         "{without}"
     );
+}
+
+#[test]
+fn rewrites_preserve_headings_quoted_in_notes_answers_and_turns() {
+    let entries = vec![
+        TranscriptEntry {
+            source: MeetingSource::Microphone,
+            start_ms: 1_000,
+            end_ms: 2_000,
+            text: "Hello team.\n\n## Transcript\n\nQuoted in a turn.\n\n## Research\n\nAlso quoted in a turn.".into(),
+            speaker: None,
+        },
+        TranscriptEntry {
+            source: MeetingSource::System,
+            start_ms: 5_000,
+            end_ms: 6_000,
+            text: "Second turn.".into(),
+            speaker: None,
+        },
+    ];
+    let mut manifest = test_manifest(
+        "1760000000000-6",
+        "Design sync",
+        MeetingStatus::Complete,
+        1_760_000_000_000,
+    );
+    manifest.saved_research = vec![saved(
+        Some("What changed?"),
+        "We agreed on two steps.\n\n## Transcript\n\nQuoted in an answer.\n\n## Research\n\nAnother answer heading.\n\n## Details\n\n- First",
+        1_760_000_040_000,
+        vec![fixtures::source("Workspace", "notes.md", None)],
+    )];
+    let rendered = render_document(&manifest, &entries);
+    assert_eq!(
+        apply_research(&rendered, &manifest.saved_research),
+        rendered
+    );
+    let removed = apply_research(&rendered, &[]);
+    assert!(!removed.contains("Quoted in an answer."), "{removed}");
+    assert!(!removed.contains("Another answer heading."), "{removed}");
+    assert!(!removed.contains("## Details"), "{removed}");
+    assert!(removed.contains("Quoted in a turn."), "{removed}");
+    assert!(removed.contains("Also quoted in a turn."), "{removed}");
+    assert!(
+        removed.contains("## Transcript\n\n**You** · 00:01\nHello team."),
+        "{removed}"
+    );
+    assert!(
+        removed.contains("**Them** · 00:05\nSecond turn."),
+        "{removed}"
+    );
+
+    // A notes rewrite keeps the quoted headings in the summary, answer, and
+    // turn bodies without treating any of them as section boundaries.
+    let base = temp("quoted");
+    let id = format!("markdown-quoted-{}", std::process::id());
+    let directory = base.join(&id);
+    fs::create_dir_all(&directory).unwrap();
+    let export = base.join("Design sync.md");
+    let mut initial = manifest.clone();
+    initial.export_path = Some(export.clone());
+    let rendered = render_document(&initial, &entries);
+    initial.export_sha256 = Some(text_sha256(rendered.as_bytes()));
+    fs::write(&export, &rendered).unwrap();
+    write_manifest(&directory, &initial).unwrap();
+
+    let mut changed = notes();
+    changed.summary = "They agreed to ship on Friday.\n\n## Transcript\n\nNot the transcript.\n\n## Research\n\nNot the managed research.".into();
+    let claim = InProgress::claim(&id).unwrap();
+    let manifest = publish_notes(&directory, claim, changed, false, false).unwrap();
+    let written = fs::read_to_string(&export).unwrap();
+    assert_eq!(written.matches(NOTES_START).count(), 1, "{written}");
+    let notes_end = written.find(NOTES_END).unwrap();
+    let not_transcript = written.find("Not the transcript.").unwrap();
+    let managed_entry = written.find("### What changed?").unwrap();
+    let transcript_heading = written
+        .find("## Transcript\n\n**You** · 00:01\nHello team.")
+        .unwrap();
+    assert!(not_transcript < notes_end, "{written}");
+    assert!(notes_end < managed_entry, "{written}");
+    assert!(managed_entry < transcript_heading, "{written}");
+    assert!(written.contains("Quoted in an answer."), "{written}");
+    assert!(written.contains("Quoted in a turn."), "{written}");
+    assert!(written.contains("Also quoted in a turn."), "{written}");
+    assert!(
+        written.contains("**Them** · 00:05\nSecond turn."),
+        "{written}"
+    );
+    assert_eq!(manifest.export_sha256, file_sha256(&export));
+
+    // Regenerating notes again leaves every quoted heading and turn intact.
+    let claim = InProgress::claim(&id).unwrap();
+    let mut again = notes();
+    again.summary = "They moved the ship date.".into();
+    let manifest = publish_notes(&directory, claim, again, false, false).unwrap();
+    let written = fs::read_to_string(&export).unwrap();
+    assert_eq!(written.matches(NOTES_START).count(), 1, "{written}");
+    assert!(written.contains("Quoted in an answer."), "{written}");
+    assert!(written.contains("Quoted in a turn."), "{written}");
+    assert!(written.contains("Also quoted in a turn."), "{written}");
+    assert!(
+        written.contains("**Them** · 00:05\nSecond turn."),
+        "{written}"
+    );
+    assert_eq!(manifest.export_sha256, file_sha256(&export));
+    fs::remove_dir_all(base).unwrap();
 }

@@ -92,9 +92,9 @@ pub(crate) fn set_tags_in(
             &path,
             &mut manifest.export_sha256,
             RewritePolicy::MergeKnownSections,
-            |markdown, owned| {
-                let markdown = apply_frontmatter(markdown, &tags);
-                super::markdown::apply_research_if_owned(&markdown, owned, &research)
+            |source| {
+                let markdown = apply_frontmatter(source.markdown(), &tags);
+                super::markdown::apply_research_if_owned(&source, &markdown, &research)
             },
         );
         Ok(written.err().inspect(|error| {

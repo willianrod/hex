@@ -4,10 +4,10 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use super::super::card::ResearchSource;
 use super::*;
 use crate::meeting::notes::InProgress;
 use crate::meeting::research::LabGuard;
+use crate::meeting::research::fixtures;
 use crate::meeting::{MeetingManifest, MeetingStatus, read_manifest, write_manifest};
 
 fn temp_root(name: &str) -> PathBuf {
@@ -41,27 +41,19 @@ fn write_meeting(root: &Path, id: &str, status: MeetingStatus) -> PathBuf {
     directory
 }
 
-fn source(service: &str, title: &str, link: Option<&str>) -> ResearchSource {
-    ResearchSource {
-        service: service.into(),
-        title: title.into(),
-        link: link.map(str::to_owned),
-    }
-}
-
 fn entry(question: Option<&str>, answer: &str, created_at_ms: u64) -> SavedResearch {
-    SavedResearch {
-        question: question.map(str::to_owned),
-        answer: answer.into(),
-        sources: vec![source(
+    fixtures::saved(
+        question,
+        answer,
+        created_at_ms,
+        vec![fixtures::source(
             "Confluence",
             "Launch plan",
             Some("https://example.com/launch"),
         )],
-        created_at_ms,
-        model: Some("anthropic/claude-sonnet-4-5".into()),
-        session_id: "ses_research".into(),
-    }
+        Some("anthropic/claude-sonnet-4-5"),
+        "ses_research",
+    )
 }
 
 #[test]

@@ -653,6 +653,107 @@ fn markdown_has_metadata_notes_and_turns() {
 }
 
 #[test]
+fn mcp_markdown_resource_includes_saved_research_without_changing_other_outputs() {
+    let root = std::env::temp_dir().join(format!(
+        "hex-mcp-research-{}-{}",
+        std::process::id(),
+        crate::desktop::events::now_ms()
+    ));
+    let meetings = root.join("meetings");
+    let directory = meetings.join(WEEKLY);
+    fs::create_dir_all(&directory).unwrap();
+    for entry in fs::read_dir(fixtures().join(WEEKLY)).unwrap() {
+        let path = entry.unwrap().path();
+        fs::copy(&path, directory.join(path.file_name().unwrap())).unwrap();
+    }
+    let query = || TranscriptQuery {
+        meeting_id: WEEKLY.into(),
+        start: None,
+        end: None,
+        speaker: None,
+        max_chars: 20_000,
+        cursor: None,
+    };
+    let library = Library::new(&meetings);
+    let transcript_before = library.transcript(&query(), NOW).unwrap();
+    let notes_before = library.notes(WEEKLY).unwrap();
+    let chapters_before = library.chapters(WEEKLY, NOW).unwrap();
+    let markdown_before = library
+        .markdown(WEEKLY, OffsetRange::default(), NOW)
+        .unwrap();
+    assert!(
+        !markdown_before.contains("## Research"),
+        "{markdown_before}"
+    );
+
+    let manifest_path = directory.join("manifest.json");
+    let mut manifest: MeetingManifest =
+        serde_json::from_slice(&fs::read(&manifest_path).unwrap()).unwrap();
+    let created_at_ms = 1_790_000_520_000_u64;
+    manifest.saved_research = vec![crate::meeting::research::SavedResearch {
+        question: Some("Which launch plan did we choose?".into()),
+        answer: "The annual plan for the example workspace.".into(),
+        sources: vec![crate::meeting::research::ResearchSource {
+            service: "Workspace".into(),
+            title: "docs/launch.md".into(),
+            link: None,
+        }],
+        created_at_ms,
+        model: Some("example/model".into()),
+        session_id: "ses_fixture".into(),
+    }];
+    fs::write(
+        &manifest_path,
+        serde_json::to_vec_pretty(&manifest).unwrap(),
+    )
+    .unwrap();
+
+    // The MCP tool responses (transcript, notes, chapters) are unchanged by
+    // saved research; only the Markdown resource gains the Research section.
+    let library = Library::new(&meetings);
+    assert_eq!(
+        library.transcript(&query(), NOW).unwrap(),
+        transcript_before
+    );
+    assert_eq!(library.notes(WEEKLY).unwrap(), notes_before);
+    assert_eq!(library.chapters(WEEKLY, NOW).unwrap(), chapters_before);
+    let markdown = library
+        .markdown(WEEKLY, OffsetRange::default(), NOW)
+        .unwrap();
+    assert_eq!(markdown_without_research(&markdown), markdown_before);
+    assert!(markdown.contains("## Research\n\n"), "{markdown}");
+    assert!(
+        markdown.contains("### Which launch plan did we choose?"),
+        "{markdown}"
+    );
+    assert!(
+        markdown.contains("The annual plan for the example workspace."),
+        "{markdown}"
+    );
+    assert!(
+        markdown.contains(&format!(
+            "- **Time:** {}",
+            crate::meeting::clock(created_at_ms)
+        )),
+        "{markdown}"
+    );
+    assert!(
+        markdown.contains("- Workspace: docs/launch.md"),
+        "{markdown}"
+    );
+    let research = markdown.find("## Research").unwrap();
+    let transcript = markdown.find("## Transcript\n\n**Them** · 00:00").unwrap();
+    assert!(research < transcript, "{markdown}");
+    fs::remove_dir_all(root).unwrap();
+}
+
+fn markdown_without_research(markdown: &str) -> String {
+    let start = markdown.find("## Research\n").unwrap();
+    let end = markdown.find("## Transcript\n").unwrap();
+    format!("{}{}", &markdown[..start], &markdown[end..])
+}
+
+#[test]
 fn parses_times_offsets_and_words() {
     assert_eq!(
         parse_time("2026-10-15T21:58:31Z", NOW, false).unwrap(),

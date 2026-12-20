@@ -1,4 +1,5 @@
 use std::fmt::Write as _;
+use std::ops::Range;
 
 use super::research::SavedResearch;
 use super::transcript::LocalTime;
@@ -145,7 +146,11 @@ fn single_line(text: &str) -> String {
     text.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
-/// Percent-encodes only what breaks a Markdown link destination.
+/// Percent-encodes only what breaks a Markdown link destination, leaving
+/// URL structure such as `:/?&=#` readable. This deliberately differs from
+/// the notes file's `percent_encode`, which encodes a filesystem filename's
+/// target completely (every byte outside RFC 3986 unreserved characters):
+/// a source link is a URL, not a file name.
 fn escape_link_target(link: &str) -> String {
     let mut escaped = String::with_capacity(link.len());
     for character in link.chars() {
@@ -165,6 +170,168 @@ fn escape_link_target(link: &str) -> String {
     escaped
 }
 
+/// One line of an exported Markdown document, with its byte span including
+/// the trailing line ending.
+struct Line<'a> {
+    text: &'a str,
+    start: usize,
+    end: usize,
+}
+
+/// The Hex-managed section boundaries of an exported Markdown document.
+///
+/// The transcript heading is confirmed by its generated body (a speaker-turn
+/// heading or the no-speech marker), so a headline quoted inside an answer,
+/// note, or turn is never mistaken for the section heading. Notes markers
+/// shield their contents from heading scans too. A document whose transcript
+/// does not use the generated body falls back to its first exact heading.
+pub(super) struct ManagedSections<'a> {
+    markdown: &'a str,
+    lines: Vec<Line<'a>>,
+    notes: Option<Range<usize>>,
+    research: Option<usize>,
+    transcript: Option<usize>,
+}
+
+impl<'a> ManagedSections<'a> {
+    pub(super) fn parse(markdown: &'a str) -> Self {
+        let mut lines = Vec::new();
+        let mut offset = 0;
+        for raw in markdown.split_inclusive('\n') {
+            let text = raw.trim_end_matches(['\r', '\n']);
+            lines.push(Line {
+                text,
+                start: offset,
+                end: offset + raw.len(),
+            });
+            offset += raw.len();
+        }
+        let notes = notes_block(&lines);
+        let transcript = transcript_heading(&lines, notes.as_ref());
+        let research = research_heading(&lines, notes.as_ref(), transcript);
+        Self {
+            markdown,
+            lines,
+            notes,
+            research,
+            transcript,
+        }
+    }
+
+    /// The span of Hex's notes block, between its paired markers.
+    pub(super) fn notes_block(&self) -> Option<Range<usize>> {
+        self.notes.clone()
+    }
+
+    /// The managed `## Research` heading byte offset, when present.
+    pub(super) fn research_heading(&self) -> Option<usize> {
+        self.research
+    }
+
+    /// The transcript heading byte offset, when present.
+    pub(super) fn transcript_heading(&self) -> Option<usize> {
+        self.transcript
+    }
+
+    /// Where a first notes block goes: above the managed Research section in
+    /// a Hex-owned export, but never above a user-authored Research heading
+    /// in an edited file without markers; both fall back to Transcript.
+    pub(super) fn notes_insertion_offset(&self, owned: bool) -> Option<usize> {
+        if owned {
+            self.research.or(self.transcript)
+        } else {
+            self.transcript
+        }
+    }
+
+    /// End of the managed Research section: the transcript heading after it,
+    /// else the next level-two heading, else the end of the document.
+    pub(super) fn research_end(&self) -> usize {
+        let Some(start) = self.research else {
+            return self.markdown.len();
+        };
+        if let Some(transcript) = self.transcript.filter(|at| *at > start) {
+            return transcript;
+        }
+        self.lines
+            .iter()
+            .find(|line| line.start > start && line.text.starts_with("## "))
+            .map_or(self.markdown.len(), |line| line.start)
+    }
+}
+
+fn notes_block(lines: &[Line<'_>]) -> Option<Range<usize>> {
+    let start = lines
+        .iter()
+        .position(|line| line.text.trim() == super::notes::NOTES_START)?;
+    let end = lines
+        .iter()
+        .position(|line| line.text.trim() == super::notes::NOTES_END)?;
+    (start < end).then(|| lines[start].start..lines[end].end)
+}
+
+fn inside(range: Option<&Range<usize>>, offset: usize) -> bool {
+    range.is_some_and(|range| offset >= range.start && offset < range.end)
+}
+
+fn is_no_speech(line: &str) -> bool {
+    line.trim() == "_No speech was transcribed._"
+}
+
+/// Whether a line is a generated speaker-turn heading (`**You** · 00:01`).
+fn is_turn_heading(line: &str) -> bool {
+    let Some(rest) = line.strip_prefix("**") else {
+        return false;
+    };
+    let Some((label, clock)) = rest.split_once("** · ") else {
+        return false;
+    };
+    if label.trim().is_empty() {
+        return false;
+    }
+    let Some((minutes, seconds)) = clock.trim().split_once(':') else {
+        return false;
+    };
+    !minutes.is_empty()
+        && minutes.chars().all(|character| character.is_ascii_digit())
+        && seconds.len() == 2
+        && seconds.chars().all(|character| character.is_ascii_digit())
+        && seconds.parse::<u32>().is_ok_and(|seconds| seconds < 60)
+}
+
+fn transcript_heading(lines: &[Line<'_>], notes: Option<&Range<usize>>) -> Option<usize> {
+    let mut fallback = None;
+    for (index, line) in lines.iter().enumerate() {
+        if inside(notes, line.start) || line.text.trim_end() != "## Transcript" {
+            continue;
+        }
+        fallback.get_or_insert(line.start);
+        let generated_body = lines[index + 1..]
+            .iter()
+            .find(|next| !next.text.trim().is_empty())
+            .is_some_and(|next| is_no_speech(next.text) || is_turn_heading(next.text));
+        if generated_body {
+            return Some(line.start);
+        }
+    }
+    fallback
+}
+
+fn research_heading(
+    lines: &[Line<'_>],
+    notes: Option<&Range<usize>>,
+    transcript: Option<usize>,
+) -> Option<usize> {
+    lines
+        .iter()
+        .find(|line| {
+            !inside(notes, line.start)
+                && transcript.is_none_or(|transcript| line.start < transcript)
+                && line.text.trim_end() == "## Research"
+        })
+        .map(|line| line.start)
+}
+
 /// Updates the Hex-managed `## Research` section of a Hex-owned exported
 /// Markdown document in place: replaces it, inserts it above `## Transcript`,
 /// or removes it when there are no saved entries. Everything outside the
@@ -172,30 +339,9 @@ fn escape_link_target(link: &str) -> String {
 /// using [`apply_research_if_owned`].
 pub(super) fn apply_research(markdown: &str, entries: &[SavedResearch]) -> String {
     let rendered = research_section(entries);
-    let mut research_at = None;
-    let mut after_research = None;
-    let mut transcript_at = None;
-    let mut offset = 0;
-    for raw_line in markdown.split_inclusive('\n') {
-        let line = raw_line.trim_end_matches(['\r', '\n']).trim_end();
-        if research_at.is_none() && line == "## Research" {
-            research_at = Some(offset);
-        } else if research_at.is_some() && after_research.is_none() && line.starts_with("## ") {
-            after_research = Some(offset);
-        }
-        // The transcript is always the final section of a Hex export, so its
-        // heading ends the Research section even when an answer itself has
-        // Markdown headings (including another `## Transcript` line).
-        if line == "## Transcript" {
-            transcript_at = Some(offset);
-        }
-        offset += raw_line.len();
-    }
-    if let Some(start) = research_at {
-        let end = transcript_at
-            .filter(|at| *at > start)
-            .or(after_research)
-            .unwrap_or(markdown.len());
+    let sections = ManagedSections::parse(markdown);
+    if let Some(start) = sections.research_heading() {
+        let end = sections.research_end();
         let before = &markdown[..start];
         let after = &markdown[end..];
         let mut output = String::with_capacity(before.len() + after.len() + 128);
@@ -224,7 +370,7 @@ pub(super) fn apply_research(markdown: &str, entries: &[SavedResearch]) -> Strin
     let Some(section) = rendered else {
         return markdown.to_owned();
     };
-    let at = transcript_at.unwrap_or(markdown.len());
+    let at = sections.transcript_heading().unwrap_or(markdown.len());
     let before = &markdown[..at];
     let after = &markdown[at..];
     let mut output = String::with_capacity(markdown.len() + section.len() + 4);
@@ -250,11 +396,11 @@ pub(super) fn apply_research(markdown: &str, entries: &[SavedResearch]) -> Strin
 /// Applies saved research only while Hex still owns the exported file, so a
 /// user-edited document keeps its own research section and bytes.
 pub(super) fn apply_research_if_owned(
+    source: &super::write::markdown::RewriteSource<'_>,
     markdown: &str,
-    owned: bool,
     entries: &[SavedResearch],
 ) -> String {
-    if owned {
+    if source.owned() {
         apply_research(markdown, entries)
     } else {
         markdown.to_owned()

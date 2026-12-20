@@ -151,12 +151,9 @@ fn update(manifest: &mut MeetingManifest, transcript: &Path, create: bool) -> Re
         None => return Ok(()),
     };
     let mut written = manifest.notes_export_sha256.clone();
-    let outcome = super::write::markdown::rewrite(
-        &path,
-        &mut written,
-        super::write::markdown::RewritePolicy::WholeFileIfOwned,
-        |_, _| render(manifest, transcript),
-    )?;
+    let outcome = super::write::markdown::rewrite_whole_if_owned(&path, &mut written, || {
+        render(manifest, transcript)
+    })?;
     if outcome == super::write::markdown::RewriteOutcome::NotOwned {
         tracing::info!(
             meeting = manifest.id,
@@ -286,8 +283,11 @@ pub(super) fn escape_link_text(name: &str) -> String {
     escaped
 }
 
-/// Percent-encodes a link target, at least the space, `%`, `(`, `)`, `<`,
-/// `>`, `[`, `]`, `#`, and `?` that Markdown or a shell would otherwise read.
+/// Percent-encodes a filesystem filename link target completely, every byte
+/// outside RFC 3986 unreserved characters. This deliberately differs from
+/// saved research's `escape_link_target`, which keeps URL structure readable
+/// and encodes only delimiters, whitespace, and control characters because
+/// a source link is a URL rather than a file name.
 fn percent_encode(name: &str) -> String {
     let mut encoded = String::with_capacity(name.len());
     for byte in name.as_bytes() {
