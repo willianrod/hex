@@ -427,19 +427,14 @@ fn card_callback(
     panel: OverlayHandle<Capsule>,
 ) -> Arc<dyn Fn(CardUpdate) + Send + Sync> {
     Arc::new(move |update| {
-        let first = update.clone();
-        let handle = pill.clone();
-        handle.update(move |capsule, tx| {
-            if capsule.apply_research_card(&first) {
-                capsule.stir(tx);
-            }
-        });
-        let handle = panel.clone();
-        handle.update(move |capsule, tx| {
-            if capsule.apply_research_card(&update) {
-                capsule.stir(tx);
-            }
-        });
+        for handle in [pill.clone(), panel.clone()] {
+            let update = update.clone();
+            handle.update(move |capsule, tx| {
+                if capsule.apply_research_card(&update) {
+                    capsule.stir(tx);
+                }
+            });
+        }
     })
 }
 

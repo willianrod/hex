@@ -468,8 +468,9 @@ mod tests {
             Err(Failure::TimedOut)
         }
 
-        fn interrupt(&self, _session: &SessionId) {
+        fn interrupt(&self, _session: &SessionId) -> Result<(), Failure> {
             std::thread::sleep(Duration::from_secs(10));
+            Ok(())
         }
     }
 

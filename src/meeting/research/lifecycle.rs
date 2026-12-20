@@ -127,7 +127,7 @@ fn spawn_interrupts(
         let spawned = std::thread::Builder::new()
             .name("hex-meeting-research-quit-interrupt".into())
             .spawn(move || {
-                agent.interrupt(&session);
+                let _ = agent.interrupt(&session);
                 let _ = sender.send(());
             });
         if spawned.is_ok() {

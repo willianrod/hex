@@ -495,6 +495,53 @@ fn lab_off_and_meeting_change_invalidate_late_finish_results() {
 }
 
 #[test]
+fn interrupt_session_not_found_forgets_the_session_for_a_later_trigger() {
+    let _lab = LabGuard::enable();
+    let cards = Cards::default();
+    let sink = cards.clone();
+    let agent = Arc::new(
+        FakeAgent::default()
+            .with_creates([Ok("ses_gone".into()), Ok("ses_new".into())])
+            .with_asks([
+                Ask::WaitCancel,
+                Ask::Reply("Question: retried\nFresh answer."),
+            ])
+            .with_interrupt_results([Err(Failure::SessionLost)]),
+    );
+    let controller = Controller::new(agent.clone(), Arc::new(move |card| sink.push(card)));
+    let meta = metadata();
+    let t0 = Instant::now();
+    controller.prime("m", &[]);
+    let mut entries = vec![mic(0, 1_000, "let me take a look at first")];
+    assert!(controller.observe("m", &entries, &meta, t0));
+    wait_until(|| !agent.asks().is_empty());
+
+    controller.dismiss();
+    wait_until(|| {
+        agent.interrupted().contains(&"ses_gone".to_owned())
+            && controller.inner.lock().session.is_none()
+    });
+    assert!(controller.inner.lock().session.is_none());
+
+    entries.push(mic(2_000, 3_000, "let me take a look at retry"));
+    assert!(controller.observe("m", &entries, &meta, t0 + Duration::from_secs(5)));
+    let completed = cards
+        .wait_for(Duration::from_secs(2), |card| {
+            matches!(
+                card,
+                Some(Card {
+                    status: CardStatus::Complete { answer },
+                    ..
+                }) if answer == "Fresh answer."
+            )
+        })
+        .expect("later trigger recreates after interrupt 404");
+    assert_eq!(completed.unwrap().question.as_deref(), Some("at retry"));
+    assert_eq!(agent.created().len(), 2);
+    assert_eq!(agent.asks()[1].0, "ses_new");
+}
+
+#[test]
 fn closing_cancels_the_request_and_keeps_the_meeting_session_for_a_later_trigger() {
     let _lab = LabGuard::enable();
     let cards = Cards::default();

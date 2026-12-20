@@ -23,8 +23,8 @@ mod metadata;
 pub mod opencode;
 mod request;
 
-pub use context::{DEFAULT_PHRASE, build_prompt};
-pub use detector::Detector;
+use context::{DEFAULT_PHRASE, build_prompt};
+use detector::Detector;
 #[cfg(test)]
 pub(crate) use lifecycle::LabGuard;
 #[cfg(test)]
@@ -127,7 +127,10 @@ pub trait Agent: Send + Sync {
         request: RequestContext<'_>,
     ) -> Result<String, Failure>;
 
-    fn interrupt(&self, session: &SessionId);
+    /// Best-effort remote interrupt. Returns `Err(Failure::SessionLost)` when
+    /// the service reports the session no longer exists, so the controller can
+    /// forget its cached session id; transport failures stay silent.
+    fn interrupt(&self, session: &SessionId) -> Result<(), Failure>;
 }
 
 struct ActiveRequest {
@@ -223,6 +226,24 @@ impl State {
             interrupt,
         }
     }
+
+    /// Discards the card and cancels active work while keeping matching and
+    /// the meeting's research session for a later trigger.
+    fn dismiss_work(&mut self) -> ClearOutcome {
+        let card_cleared = self.card.take().is_some();
+        let interrupt = self.cancel_active();
+        ClearOutcome {
+            generation: self.generation,
+            card_cleared,
+            interrupt,
+        }
+    }
+}
+
+struct TerminalOutcome {
+    generation: u64,
+    card_cleared: bool,
+    interrupt: Option<InterruptTarget>,
 }
 
 struct ControllerInner {
@@ -265,7 +286,7 @@ impl ControllerInner {
     fn interrupt_under_gate(
         self: &Arc<Self>,
         resolve: impl FnOnce(&State) -> Option<(Arc<dyn Agent>, SessionId)>,
-    ) -> bool {
+    ) {
         let _gate = self
             .remote_gate
             .lock()
@@ -281,10 +302,17 @@ impl ControllerInner {
             target
         };
         let Some((agent, session)) = target else {
-            return false;
+            return;
         };
-        agent.interrupt(&session);
-        true
+        if agent.interrupt(&session) == Err(Failure::SessionLost) {
+            let mut state = self.lock();
+            if state.session.as_ref() == Some(&session) {
+                state.session = None;
+            }
+            if state.pending_interrupt.as_ref() == Some(&session) {
+                state.pending_interrupt = None;
+            }
+        }
     }
 
     /// Sends an interrupt under the remote gate, skipping it once a newer
@@ -361,43 +389,44 @@ impl ControllerInner {
         }
     }
 
+    /// Runs one state-locked terminal cancellation and completes its card
+    /// callback and remote interrupt after releasing the lock.
+    fn terminate(
+        self: &Arc<Self>,
+        notify: bool,
+        change: impl FnOnce(&Self, &mut State) -> TerminalOutcome,
+    ) -> u64 {
+        let outcome = {
+            let mut state = self.lock();
+            change(self, &mut state)
+        };
+        self.finish_terminal(outcome, notify)
+    }
+
     /// Turns matching off immediately: cancels in-flight work, interrupts
     /// its remote session, clears the card, and resets the detector so
     /// re-enabling never replays old speech.
     pub(super) fn lab_off_now(self: &Arc<Self>) {
-        let (generation, cleared, interrupt) = {
-            let mut state = self.lock();
-            let outcome = state.clear_work();
-            let interrupt = self.take_interrupt(&mut state, outcome.interrupt);
-            (outcome.generation, outcome.card_cleared, interrupt)
-        };
-        if let Some(target) = interrupt {
-            self.spawn_interrupt(target);
-        }
-        if cleared {
-            self.notify(generation, None);
-        }
+        self.terminate(true, |inner, state| inner.clear_terminal(state));
     }
 
     /// Halts for app quit, cancels in-flight work, and clears the card
     /// callback. Returns any remote interrupt for [`cancel_all_until`] to
     /// spawn within its bounded quit budget.
     pub(super) fn quit_now(self: &Arc<Self>) -> Option<InterruptTarget> {
-        let (generation, cleared, interrupt) = {
+        let outcome = {
             let mut state = self.lock();
             self.halted.store(true, Ordering::Release);
             self.reset_work(&mut state)
         };
-        if cleared {
-            self.notify(generation, None);
-        }
-        interrupt
+        self.notify_terminal(&outcome);
+        outcome.interrupt
     }
 
-    /// Spawns any remote interrupt that a terminal cancellation would
+    /// Resolves any remote interrupt that a terminal cancellation would
     /// otherwise leave owed: the cancelled active request's own session, or a
     /// superseded request's pending interrupt when the replacement never
-    /// reached its prompt.
+    /// reached its prompt. Callers spawn the returned target.
     fn take_interrupt(
         &self,
         state: &mut State,
@@ -417,16 +446,48 @@ impl ControllerInner {
             })
     }
 
+    fn terminal_outcome(&self, state: &mut State, outcome: ClearOutcome) -> TerminalOutcome {
+        TerminalOutcome {
+            generation: outcome.generation,
+            card_cleared: outcome.card_cleared,
+            interrupt: self.take_interrupt(state, outcome.interrupt),
+        }
+    }
+
+    fn clear_terminal(&self, state: &mut State) -> TerminalOutcome {
+        let outcome = state.clear_work();
+        self.terminal_outcome(state, outcome)
+    }
+
     /// Shared terminal reset for Stop and app quit: cancels active work,
     /// resolves any owed remote interrupt, and forgets the meeting and
     /// session.
-    fn reset_work(&self, state: &mut State) -> (u64, bool, Option<InterruptTarget>) {
-        let outcome = state.clear_work();
-        let interrupt = self.take_interrupt(state, outcome.interrupt);
+    fn reset_work(&self, state: &mut State) -> TerminalOutcome {
+        let outcome = self.clear_terminal(state);
         state.session = None;
         state.meeting_id = None;
         state.pending_interrupt = None;
-        (outcome.generation, outcome.card_cleared, interrupt)
+        outcome
+    }
+
+    fn notify_terminal(&self, outcome: &TerminalOutcome) {
+        if outcome.card_cleared {
+            self.notify(outcome.generation, None);
+        }
+    }
+
+    /// Finishes a terminal cancellation after releasing the state lock:
+    /// clears the card callback when it was showing and spawns any resolved
+    /// remote interrupt. Returns the new generation.
+    fn finish_terminal(self: &Arc<Self>, outcome: TerminalOutcome, notify: bool) -> u64 {
+        if notify {
+            self.notify_terminal(&outcome);
+        }
+        let generation = outcome.generation;
+        if let Some(target) = outcome.interrupt {
+            self.spawn_interrupt(target);
+        }
+        generation
     }
 
     fn observe(
@@ -439,29 +500,19 @@ impl ControllerInner {
         if self.halted.load(Ordering::Acquire) {
             return false;
         }
-        let mut interrupt = None;
-        let mut clear = None;
+        let mut terminal = None;
         let mut working_update = None;
         let plan = {
             let mut state = self.lock();
             if !lab_enabled() {
-                let outcome = state.clear_work();
-                interrupt = self.take_interrupt(&mut state, outcome.interrupt);
-                if outcome.card_cleared {
-                    clear = Some(outcome.generation);
-                }
+                terminal = Some(self.clear_terminal(&mut state));
                 None
             } else {
                 if state.meeting_id.as_deref() != Some(meeting_id) {
-                    let outcome = state.clear_work();
-                    let resolved = self.take_interrupt(&mut state, outcome.interrupt);
+                    terminal = Some(self.clear_terminal(&mut state));
                     state.meeting_id = Some(meeting_id.to_owned());
                     state.session = None;
                     state.pending_interrupt = None;
-                    interrupt = resolved;
-                    if outcome.card_cleared {
-                        clear = Some(outcome.generation);
-                    }
                 }
                 let trigger = state.detector.observe(entries, DEFAULT_PHRASE, now);
                 trigger.map(|trigger| {
@@ -497,11 +548,8 @@ impl ControllerInner {
                 })
             }
         };
-        if let Some(generation) = clear {
-            self.notify(generation, None);
-        }
-        if let Some(target) = interrupt {
-            self.spawn_interrupt(target);
+        if let Some(outcome) = terminal {
+            self.finish_terminal(outcome, true);
         }
         let Some(plan) = plan else {
             return false;
@@ -518,28 +566,14 @@ impl ControllerInner {
     }
 
     fn dismiss(self: &Arc<Self>) -> u64 {
-        let (generation, interrupt) = {
-            let mut state = self.lock();
-            state.card = None;
-            let interrupt = state.cancel_active();
-            let interrupt = self.take_interrupt(&mut state, interrupt);
-            (state.generation, interrupt)
-        };
-        if let Some(target) = interrupt {
-            self.spawn_interrupt(target);
-        }
-        generation
+        self.terminate(false, |inner, state| {
+            let outcome = state.dismiss_work();
+            inner.terminal_outcome(state, outcome)
+        })
     }
 
     fn stop(self: &Arc<Self>) {
-        let interrupt = {
-            let mut state = self.lock();
-            let (_, _, interrupt) = self.reset_work(&mut state);
-            interrupt
-        };
-        if let Some(target) = interrupt {
-            self.spawn_interrupt(target);
-        }
+        self.terminate(false, |inner, state| inner.reset_work(state));
     }
 
     fn halt(self: &Arc<Self>) {
@@ -569,12 +603,6 @@ struct RequestPlan {
     deadline: Deadline,
     prompt: String,
     title: String,
-}
-
-impl RequestPlan {
-    fn is_current(&self, state: &State) -> bool {
-        self.identity.is_current(state)
-    }
 }
 
 /// The per-meeting research session controller: owns the spoken detector,
@@ -632,9 +660,9 @@ impl Controller {
         self.inner.dismiss()
     }
 
-    /// Stops work and clears state without invoking the card callback, for a
-    /// capsule event handler that clears its own local card.
-    pub fn stop(&self) {
+    /// Stops work and clears state without invoking the card callback.
+    #[cfg(test)]
+    fn stop(&self) {
         self.inner.stop();
     }
 
@@ -673,7 +701,7 @@ fn run_request(inner: Arc<ControllerInner>, plan: RequestPlan) {
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         let existing = {
             let state = inner.lock();
-            if !plan.is_current(&state) {
+            if !plan.identity.is_current(&state) {
                 return;
             }
             state.session.clone()
@@ -688,7 +716,7 @@ fn run_request(inner: Arc<ControllerInner>, plan: RequestPlan) {
                     {
                         state.session = Some(session.clone());
                     }
-                    if !plan.is_current(&state) || context.stopped() {
+                    if !plan.identity.is_current(&state) || context.stopped() {
                         return;
                     }
                     session
@@ -696,7 +724,7 @@ fn run_request(inner: Arc<ControllerInner>, plan: RequestPlan) {
                 Err(failure) => {
                     let should_finish = {
                         let state = inner.lock();
-                        plan.is_current(&state) && !context.stopped()
+                        plan.identity.is_current(&state) && !context.stopped()
                     };
                     if should_finish {
                         inner.finish(&plan.identity, None, Err(failure));
@@ -716,7 +744,7 @@ fn run_request(inner: Arc<ControllerInner>, plan: RequestPlan) {
     }
     let agent = Arc::clone(&inner.agent);
     inner.interrupt_under_gate(|state| {
-        if !plan.is_current(state) || context.stopped() {
+        if !plan.identity.is_current(state) || context.stopped() {
             return None;
         }
         state

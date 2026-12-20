@@ -769,7 +769,7 @@ fn post_interrupt_with(agent: impl FnOnce(&str) -> OpenCodeAgent) {
         200,
         r#"{"interrupted":false}"#.into(),
     )]);
-    agent(&url).interrupt(&session("ses_test"));
+    assert_eq!(agent(&url).interrupt(&session("ses_test")), Ok(()));
     let received = server.join().unwrap();
     assert_eq!(received.len(), 1);
     assert!(
@@ -788,6 +788,31 @@ fn interrupt_posts_with_resume_false() {
 #[test]
 fn interrupt_posts_when_the_lab_is_off() {
     post_interrupt_with(|url| OpenCodeAgent::new().with_service(fixture(url)));
+}
+
+#[test]
+fn interrupt_reports_session_not_found_on_404() {
+    let _lab = LabGuard::enable();
+    let (url, server) = serve(vec![
+        (
+            "POST /api/session/ses_test/interrupt?resume=false".into(),
+            404,
+            r#"{"_tag":"SessionNotFoundError","message":"missing"}"#.into(),
+        ),
+        (
+            "POST /api/session/ses_test/interrupt?resume=false".into(),
+            404,
+            "Not Found".into(),
+        ),
+    ]);
+    let agent = OpenCodeAgent::new().with_service(fixture(&url));
+    assert_eq!(
+        agent.interrupt(&session("ses_test")),
+        Err(Failure::SessionLost)
+    );
+    assert_eq!(agent.interrupt(&session("ses_test")), Ok(()));
+    let received = server.join().unwrap();
+    assert_eq!(received.len(), 2);
 }
 
 #[test]
@@ -823,7 +848,7 @@ fn interrupt_is_best_effort_bounded_when_the_service_stalls() {
     });
     let agent = OpenCodeAgent::new().with_service(fixture(&url));
     let started = Instant::now();
-    agent.interrupt(&session("ses_test"));
+    assert_eq!(agent.interrupt(&session("ses_test")), Ok(()));
     assert!(
         started.elapsed() < Duration::from_secs(4),
         "interrupt exceeded its short budget: {:?}",

@@ -141,6 +141,7 @@ pub(super) struct FakeAgent {
     ask_deadlines: Mutex<Vec<Deadline>>,
     asks: Mutex<Vec<(String, String)>>,
     interrupted: Mutex<Vec<String>>,
+    interrupt_results: Mutex<VecDeque<Result<(), Failure>>>,
     events: Mutex<Vec<String>>,
     create_gate: Mutex<Option<Arc<Gate>>>,
     interrupt_gate: Mutex<Option<Arc<Gate>>>,
@@ -157,6 +158,14 @@ impl FakeAgent {
 
     pub(super) fn with_asks(self, asks: impl IntoIterator<Item = Ask>) -> Self {
         self.behaviors.lock().unwrap().extend(asks);
+        self
+    }
+
+    pub(super) fn with_interrupt_results(
+        self,
+        results: impl IntoIterator<Item = Result<(), Failure>>,
+    ) -> Self {
+        self.interrupt_results.lock().unwrap().extend(results);
         self
     }
 
@@ -255,7 +264,7 @@ impl Agent for FakeAgent {
         }
     }
 
-    fn interrupt(&self, session: &SessionId) {
+    fn interrupt(&self, session: &SessionId) -> Result<(), Failure> {
         if let Some(gate) = self.interrupt_gate.lock().unwrap().take() {
             gate.enter_and_wait();
         }
@@ -267,6 +276,11 @@ impl Agent for FakeAgent {
             .lock()
             .unwrap()
             .push(session.as_str().to_owned());
+        self.interrupt_results
+            .lock()
+            .unwrap()
+            .pop_front()
+            .unwrap_or(Ok(()))
     }
 }
 

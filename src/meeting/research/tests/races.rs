@@ -70,6 +70,81 @@ fn superseded_trigger_never_interrupts_a_newer_prompt() {
 }
 
 #[test]
+fn stale_session_not_found_interrupt_never_clears_a_newer_session() {
+    let _lab = LabGuard::enable();
+    let cards = Cards::default();
+    let sink = cards.clone();
+    let gate = Arc::new(Gate::default());
+    let agent = Arc::new(
+        FakeAgent::default()
+            .with_creates([Ok("ses_old".into()), Ok("ses_new".into())])
+            .with_interrupt_gate(gate.clone())
+            .with_interrupt_results([Err(Failure::SessionLost)])
+            .with_asks([
+                Ask::WaitCancel,
+                Ask::Reply("Question: new\nNew answer."),
+                Ask::Reply("Question: newest\nNewest answer."),
+            ]),
+    );
+    let controller = Controller::new(agent.clone(), Arc::new(move |card| sink.push(card)));
+    let meta = metadata();
+    let t0 = Instant::now();
+    controller.prime("m", &[]);
+    let entries = vec![mic(0, 1_000, "let me take a look at old")];
+    assert!(controller.observe("m", &entries, &meta, t0));
+    wait_until(|| !agent.asks().is_empty());
+
+    controller.dismiss();
+    assert!(gate.wait_entered(), "dismiss's interrupt is delayed");
+
+    // A different meeting creates a new session while the old interrupt is
+    // still stalled before reporting that its session disappeared.
+    assert!(!controller.observe("other", &[], &meta, t0));
+    assert!(controller.observe("other", &entries, &meta, t0));
+    wait_until(|| controller.inner.lock().session.as_ref() == Some(&session("ses_new")));
+    gate.release();
+    wait_until(|| agent.interrupted().contains(&"ses_old".to_owned()));
+    cards
+        .wait_for(Duration::from_secs(2), |card| {
+            matches!(
+                card,
+                Some(Card {
+                    status: CardStatus::Complete { answer },
+                    ..
+                }) if answer == "New answer."
+            )
+        })
+        .expect("new session answers after the delayed old interrupt");
+    assert_eq!(
+        controller.inner.lock().session,
+        Some(session("ses_new")),
+        "a stale SessionNotFound interrupt must not clear the newer session"
+    );
+
+    let mut newer = entries.clone();
+    newer.push(mic(2_000, 3_000, "let me take a look at newest"));
+    assert!(controller.observe(
+        "other",
+        &newer,
+        &meta,
+        t0 + TRIGGER_COOLDOWN + Duration::from_secs(1)
+    ));
+    cards
+        .wait_for(Duration::from_secs(2), |card| {
+            matches!(
+                card,
+                Some(Card {
+                    status: CardStatus::Complete { answer },
+                    ..
+                }) if answer == "Newest answer."
+            )
+        })
+        .expect("newer session answers the next trigger");
+    assert_eq!(agent.created().len(), 2);
+    assert_eq!(agent.asks()[2].0, "ses_new");
+}
+
+#[test]
 fn trigger_superseded_while_creating_the_session_never_prompts() {
     let _lab = LabGuard::enable();
     let cards = Cards::default();

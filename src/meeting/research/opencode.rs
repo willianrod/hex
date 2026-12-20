@@ -686,16 +686,23 @@ impl Agent for OpenCodeAgent {
         ask_session(self, session, prompt, request)
     }
 
-    fn interrupt(&self, session: &SessionId) {
+    fn interrupt(&self, session: &SessionId) -> Result<(), Failure> {
         let cancel = AtomicBool::new(false);
         let deadline = super::Deadline::after(INTERRUPT_BUDGET);
         let discovery = RequestContext::transport(deadline, &cancel);
         let Ok(service) = self.service(discovery) else {
-            return;
+            return Ok(());
         };
         let path = format!("/api/session/{session}/interrupt?resume=false");
         let call = RequestContext::transport(deadline, &cancel);
-        let _ = send_request(&service, "POST", &path, None, call);
+        let Ok(response) = send_request(&service, "POST", &path, None, call) else {
+            return Ok(());
+        };
+        if response.status == 404 && body_has_tag(&response.body, "SessionNotFound") {
+            Err(Failure::SessionLost)
+        } else {
+            Ok(())
+        }
     }
 }
 
