@@ -145,6 +145,7 @@ mod tests {
 
     use super::*;
     use crate::rune_ui::meeting_capsules::Recording;
+    use crate::rune_ui::meeting_capsules::metrics::{DOCK, MENU_BAR, WINDOW_MARGIN};
 
     fn noticed() -> Recording {
         Recording {
@@ -182,6 +183,36 @@ mod tests {
             assert!(open.1 + card <= window.1, "{pause} {mute} {radar}");
             assert_eq!(window.0, RECORDING_WINDOW.0);
         }
+    }
+
+    /// With pause, mute, radar, and research all on, the fixed window still
+    /// fits above the top margin (and the dock margin) of a 768 pt-tall work
+    /// area, with every card inside it.
+    #[test]
+    fn every_capsule_lab_fits_a_768_point_tall_work_area() {
+        let noticed = noticed();
+        let switches = room(true, true, true);
+        let labs = WindowLabs {
+            radar: true,
+            research: true,
+        };
+        let open = super::super::panel::open_window_with(
+            Some(&noticed),
+            super::super::panel::LINK_FOOT,
+            switches,
+        );
+        let window = fixed_window_with(switches, labs);
+        assert!(open.1 + labs.card_height() <= window.1 + 0.5);
+        assert!(window.1 <= super::super::metrics::MAX_WINDOW_HEIGHT);
+        assert!(
+            window.1 + WINDOW_MARGIN + MENU_BAR <= 768.0,
+            "top corner {window:?}"
+        );
+        assert!(
+            window.1 + WINDOW_MARGIN + DOCK <= 768.0,
+            "bottom corner {window:?}"
+        );
+        assert_eq!(window.0, RECORDING_WINDOW.0);
     }
 
     /// With the switch labs off, the window is the one it always was.

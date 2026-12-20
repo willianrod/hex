@@ -4,8 +4,8 @@ use std::time::{Duration, Instant};
 use rune::Runtime;
 
 use super::super::metrics::{
-    RESEARCH_ANSWER_MAX_HEIGHT, RESEARCH_CARD_MAX_HEIGHT, RESEARCH_WINDOW_EXTRA, WindowLabs,
-    call_ended_window_size,
+    CARD_PAD, MENU_BAR, RESEARCH_ANSWER_MAX_HEIGHT, RESEARCH_CARD_MAX_HEIGHT,
+    RESEARCH_WINDOW_EXTRA, WINDOW_MARGIN, WindowLabs, call_ended_window_size,
 };
 use super::super::recording_switches;
 use super::super::tests::runtime;
@@ -194,7 +194,23 @@ fn failure_card_shows_clear_message_and_nothing_renders_when_lab_is_off() {
         .iter()
         .find(|element| element.key.as_deref() == Some("research-error"))
         .unwrap();
-    assert_eq!(error.text.as_deref(), Some("OpenCode isn't running"));
+    assert_eq!(
+        error.text.as_deref(),
+        Some("OpenCode isn't running. Open it, then trigger research again.")
+    );
+    let card = card_rect(&rt);
+    let buttons: Vec<&str> = elements
+        .iter()
+        .filter(|element| {
+            element.role == "button"
+                && element.rect[0] >= card[0] - 0.5
+                && element.rect[1] >= card[1] - 0.5
+                && element.rect[0] + element.rect[2] <= card[0] + card[2] + 0.5
+                && element.rect[1] + element.rect[3] <= card[1] + card[3] + 0.5
+        })
+        .filter_map(|element| element.key.as_deref())
+        .collect();
+    assert_eq!(buttons, vec!["research-close"], "Close is the only action");
 
     // The same card state draws nothing while the lab gate is off.
     drop(_lab);
@@ -210,7 +226,7 @@ fn failure_card_shows_clear_message_and_nothing_renders_when_lab_is_off() {
 }
 
 #[test]
-fn card_header_falls_back_to_researching_only_while_working() {
+fn card_header_falls_back_to_neutral_research_for_every_state() {
     let _lab = LabGuard::enable();
     let size = research_size();
     let (mut rt, _, _) = runtime(live_recording(), false, true, size);
@@ -220,6 +236,12 @@ fn card_header_falls_back_to_researching_only_while_working() {
             .find(|element| element.key.as_deref() == Some("research-question"))
             .and_then(|element| element.text)
     };
+    let status_label = |rt: &Runtime<Capsule>| {
+        rt.elements()
+            .into_iter()
+            .find(|element| element.key.as_deref() == Some("research-body"))
+            .and_then(|element| element.accessible_name)
+    };
     rt.update(|capsule, _| {
         capsule.research.set_card(Some(Card {
             question: None,
@@ -227,7 +249,12 @@ fn card_header_falls_back_to_researching_only_while_working() {
         }));
     });
     frame_n(&mut rt, 8);
-    assert_eq!(header(&rt).as_deref(), Some("Researching…"));
+    assert_eq!(header(&rt).as_deref(), Some("Research"));
+    assert_eq!(
+        status_label(&rt).as_deref(),
+        Some("Checking the meeting and workspace…"),
+        "neutral header leaves the specific progress line as the announcement"
+    );
 
     rt.update(|capsule, _| {
         capsule.research.set_card(Some(Card {
@@ -239,6 +266,7 @@ fn card_header_falls_back_to_researching_only_while_working() {
     });
     frame_n(&mut rt, 4);
     assert_eq!(header(&rt).as_deref(), Some("Research"));
+    assert_eq!(status_label(&rt).as_deref(), Some("The answer."));
 
     rt.update(|capsule, _| {
         capsule.research.set_card(Some(Card {
@@ -248,6 +276,10 @@ fn card_header_falls_back_to_researching_only_while_working() {
     });
     frame_n(&mut rt, 4);
     assert_eq!(header(&rt).as_deref(), Some("Research"));
+    assert_eq!(
+        status_label(&rt).as_deref(),
+        Some("OpenCode isn't running. Open it, then trigger research again.")
+    );
 
     rt.update(|capsule, _| {
         capsule.research.set_card(Some(Card {
@@ -716,4 +748,251 @@ fn host_escape_closes_the_card_after_the_lab_is_enabled_following_launch() {
     rt.update(|capsule, tx| assert!(capsule.escape_research(tx)));
     assert!(rt.state.research.card().is_none());
     assert!(matches!(rt.state.state, State::Recording { .. }));
+}
+
+const FAILURES: [Failure; 11] = [
+    Failure::NotRunning,
+    Failure::Outdated,
+    Failure::SessionFailed,
+    Failure::RequestFailed,
+    Failure::WorkspaceUnavailable,
+    Failure::ModelFailed,
+    Failure::EmptyAnswer,
+    Failure::TimedOut,
+    Failure::SessionLost,
+    Failure::ReadOnlyUnverified,
+    Failure::Cancelled,
+];
+
+const LANGUAGES: [&str; 12] = [
+    "pl", "zh", "zh-Hant", "ja", "de", "es", "uk", "pt", "fr", "ru", "hu", "tr",
+];
+
+struct English;
+
+impl Drop for English {
+    fn drop(&mut self) {
+        crate::desktop::i18n::apply(Some("en"));
+    }
+}
+
+#[test]
+fn long_question_and_answer_tokens_wrap_inside_the_card_in_every_corner() {
+    let _lab = LabGuard::enable();
+    let question = "What does /srv/projects/hex/docs/meeting-research-guide.md and https://example.com/docs/meeting-research/answer-card/section/workspace-permissions?source=transcript#answer say?";
+    let answer = format!(
+        "Read /srv/projects/hex/docs/meeting-research-guide.md and \
+         https://example.com/docs/meeting-research/answer-card/section/workspace-permissions?source=transcript#answer.\n\n{}",
+        "The answer continues with details. ".repeat(12)
+    );
+    let size = research_size();
+    for corner in [
+        MeetingIndicatorCorner::TopLeft,
+        MeetingIndicatorCorner::TopRight,
+        MeetingIndicatorCorner::BottomLeft,
+        MeetingIndicatorCorner::BottomRight,
+    ] {
+        let (mut rt, _, _) = runtime(live_recording(), false, true, size);
+        rt.update(|capsule, _| {
+            capsule.corner = corner;
+            capsule.research.set_card(Some(Card {
+                question: Some(question.into()),
+                status: CardStatus::Complete {
+                    answer: answer.clone(),
+                },
+            }));
+        });
+        frame_n(&mut rt, 12);
+        let card = card_rect(&rt);
+        let elements = rt.elements();
+        let inner_right = card[0] + card[2] - CARD_PAD + 0.5;
+        let inner_width = card[2] - 2.0 * CARD_PAD + 0.5;
+        for key in ["research-question", "research-answer"] {
+            let element = elements
+                .iter()
+                .find(|element| element.key.as_deref() == Some(key))
+                .unwrap_or_else(|| panic!("{corner:?}: missing {key}"));
+            assert!(
+                element.rect[0] >= card[0] + CARD_PAD - 0.5
+                    && element.rect[0] + element.rect[2] <= inner_right,
+                "{corner:?}: {key} rect {:?} exceeds card {card:?}",
+                element.rect
+            );
+            let text_size = element.text_size.expect("text laid out");
+            assert!(
+                text_size[0] <= inner_width,
+                "{corner:?}: {key} text width {} exceeds {inner_width}",
+                text_size[0]
+            );
+        }
+        let scroll = elements
+            .iter()
+            .find(|element| element.key.as_deref() == Some("research-answer-scroll"))
+            .unwrap();
+        assert!(
+            scroll.rect[3] <= RESEARCH_ANSWER_MAX_HEIGHT + 1.0,
+            "{corner:?}: answer viewport {:?}",
+            scroll.rect
+        );
+        assert!(
+            card[3] <= RESEARCH_CARD_MAX_HEIGHT + 1.0,
+            "{corner:?}: card {card:?}"
+        );
+        assert!(
+            card[0] >= -0.5
+                && card[1] >= -0.5
+                && card[0] + card[2] <= size.0 + 0.5
+                && card[1] + card[3] <= size.1 + 0.5,
+            "{corner:?}: card {card:?} outside {size:?}"
+        );
+    }
+}
+
+#[test]
+fn long_question_clamps_to_two_lines_and_keeps_its_full_accessible_label() {
+    let _lab = LabGuard::enable();
+    let question = "What did the /srv/projects/hex/docs/meeting-research-guide.md and https://example.com/docs/meeting-research say about the annual pricing plan, renewal dates, and billing team handoff?";
+    let (mut rt, _, _) = runtime(live_recording(), false, true, research_size());
+    rt.update(|capsule, _| {
+        capsule.research.set_card(Some(Card {
+            question: Some(question.into()),
+            status: CardStatus::Working,
+        }));
+    });
+    frame_n(&mut rt, 8);
+    let elements = rt.elements();
+    let label = elements
+        .iter()
+        .find(|element| element.key.as_deref() == Some("research-question"))
+        .unwrap();
+    assert_eq!(label.text.as_deref(), Some(question));
+    assert!(
+        label.truncate && label.text_cut,
+        "Rune ellipsizes the question"
+    );
+    assert!(label.rect[3] <= 40.5, "two strong lines: {:?}", label.rect);
+    let body = elements
+        .iter()
+        .find(|element| element.key.as_deref() == Some("research-body"))
+        .unwrap();
+    let announced = body.accessible_name.as_deref().unwrap();
+    assert!(announced.starts_with(question), "{announced}");
+    assert!(announced.ends_with("Checking the meeting and workspace…"));
+}
+
+#[test]
+fn failure_cards_fit_and_keep_close_as_the_only_action_in_every_language() {
+    let _lab = LabGuard::enable();
+    let size = research_size();
+    for language in LANGUAGES {
+        let _english = English;
+        crate::desktop::i18n::apply(Some(language));
+        let (mut rt, _, _) = runtime(live_recording(), false, true, size);
+        for failure in FAILURES {
+            rt.update(move |capsule, _| {
+                capsule.research.set_card(Some(Card {
+                    question: Some("Why is it down?".into()),
+                    status: CardStatus::Failed(failure),
+                }));
+            });
+            frame_n(&mut rt, 4);
+            let expected = super::card::failure_copy(failure);
+            let elements = rt.elements();
+            let card = card_rect(&rt);
+            assert!(
+                card[3] <= RESEARCH_CARD_MAX_HEIGHT + 1.0,
+                "{language} {failure:?}: card {card:?}"
+            );
+            let error = elements
+                .iter()
+                .find(|element| element.key.as_deref() == Some("research-error"))
+                .unwrap();
+            assert_eq!(
+                error.text.as_deref(),
+                Some(expected.as_str()),
+                "{language} {failure:?}"
+            );
+            assert!(
+                error.rect[0] >= card[0] + CARD_PAD - 0.5
+                    && error.rect[0] + error.rect[2] <= card[0] + card[2] - CARD_PAD + 0.5
+                    && error.rect[1] + error.rect[3] <= card[1] + card[3] - CARD_PAD + 0.5,
+                "{language} {failure:?}: error {:?} outside card {card:?}",
+                error.rect
+            );
+            let buttons: Vec<&str> = elements
+                .iter()
+                .filter(|element| {
+                    element.role == "button"
+                        && element.rect[0] >= card[0] - 0.5
+                        && element.rect[1] >= card[1] - 0.5
+                        && element.rect[0] + element.rect[2] <= card[0] + card[2] + 0.5
+                        && element.rect[1] + element.rect[3] <= card[1] + card[3] + 0.5
+                })
+                .filter_map(|element| element.key.as_deref())
+                .collect();
+            assert_eq!(
+                buttons,
+                vec!["research-close"],
+                "{language} {failure:?}: Close remains the only action"
+            );
+        }
+    }
+}
+
+#[test]
+fn every_lab_window_fits_a_768_point_work_area_in_every_corner() {
+    let _lab = LabGuard::enable();
+    let switches = recording_switches::room(true, true, true);
+    let labs = WindowLabs {
+        radar: true,
+        research: true,
+    };
+    let size = recording_switches::fixed_window_with(switches, labs);
+    assert!(
+        size.1 + WINDOW_MARGIN + MENU_BAR <= 768.0,
+        "top corner {size:?}"
+    );
+    assert!(
+        size.1 + WINDOW_MARGIN + super::super::metrics::DOCK <= 768.0,
+        "bottom corner {size:?}"
+    );
+    assert!(
+        labs.fit_cards((260.0, 500.0)).1 + WINDOW_MARGIN + MENU_BAR <= 768.0,
+        "Windows/drawn content stays inside the same work area"
+    );
+    assert!(
+        labs.fit_inherited((420.0, 500.0)).1 + WINDOW_MARGIN + MENU_BAR <= 768.0,
+        "inherited offer stays inside the same work area"
+    );
+    let answer = "Line: the answer keeps scrolling inside the card.\n".repeat(30);
+    for corner in [
+        MeetingIndicatorCorner::TopLeft,
+        MeetingIndicatorCorner::TopRight,
+        MeetingIndicatorCorner::BottomLeft,
+        MeetingIndicatorCorner::BottomRight,
+    ] {
+        let (mut rt, _, _) = runtime(live_recording(), false, true, size);
+        rt.update(|capsule, _| {
+            capsule.corner = corner;
+            capsule.research.set_card(Some(Card {
+                question: Some("What is the full plan?".into()),
+                status: CardStatus::Complete {
+                    answer: answer.clone(),
+                },
+            }));
+        });
+        frame_n(&mut rt, 120);
+        let card = card_rect(&rt);
+        assert!(
+            card[0] >= -0.5
+                && card[1] >= -0.5
+                && card[0] + card[2] <= size.0 + 0.5
+                && card[1] + card[3] <= size.1 + 0.5,
+            "{corner:?}: card {card:?} outside {size:?}"
+        );
+        assert!(
+            card[3] <= RESEARCH_CARD_MAX_HEIGHT + 1.0,
+            "{corner:?}: card {card:?}"
+        );
+    }
 }

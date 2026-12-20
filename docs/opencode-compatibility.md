@@ -111,8 +111,9 @@ authenticated HTTP transport above, never starting or probing anything:
   set), and verifies `agent == "plan"` and that the returned permissions
   exactly match the ordered read-only ruleset before any prompt is queued. A
   missing/mismatched agent or ruleset, or any read-back failure, surfaces
-  "Couldn't verify the research session is read-only", leaves the session
-  uncached, and runs no prompt; a later trigger creates a fresh session.
+  "Couldn't verify the research session is read-only. Trigger research again
+  to retry.", leaves the session uncached, and runs no prompt; a later
+  trigger creates a fresh session.
 - `POST /api/session/{id}/prompt` accepts `{"text": ...}` and returns once the
   prompt is queued. `POST /api/experimental/session/{id}/wait` waits until the
   run stops (the adapter falls back to polling `GET /api/session/{id}` when an

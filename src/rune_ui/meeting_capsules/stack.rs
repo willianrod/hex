@@ -89,7 +89,7 @@ pub(super) fn card_header(
                 .font(p.strong())
                 .color(p.text())
                 .max_lines(2)
-                .wrap()
+                .wrap_anywhere()
                 .grow(1.0)
                 .min_w(0.0)
                 .a11y_hidden(),

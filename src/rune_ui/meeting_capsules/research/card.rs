@@ -12,21 +12,44 @@ use super::super::stack::{self, CardEmphasis};
 use crate::desktop::i18n::tr;
 use crate::meeting::research::{CardStatus, Failure, lab_enabled};
 
-fn failure_copy(failure: Failure) -> String {
+pub(super) fn failure_copy(failure: Failure) -> String {
     match failure {
-        Failure::NotRunning => tr("OpenCode isn't running").to_owned(),
-        Failure::Outdated => tr("Update OpenCode 2 to use meeting research").to_owned(),
-        Failure::SessionFailed => tr("Couldn't start the research session").to_owned(),
-        Failure::RequestFailed => tr("The research request failed").to_owned(),
-        Failure::WorkspaceUnavailable => tr("The research workspace isn't available").to_owned(),
-        Failure::ModelFailed => tr("The research model couldn't answer").to_owned(),
-        Failure::EmptyAnswer => tr("The research agent returned no answer").to_owned(),
-        Failure::TimedOut => tr("Research took too long and stopped").to_owned(),
-        Failure::SessionLost => tr("The research session disappeared").to_owned(),
-        Failure::ReadOnlyUnverified => {
-            tr("Couldn't verify the research session is read-only").to_owned()
+        Failure::NotRunning => {
+            tr("OpenCode isn't running. Open it, then trigger research again.").to_owned()
         }
-        Failure::Cancelled => tr("Research was cancelled").to_owned(),
+        Failure::Outdated => {
+            tr("OpenCode 2 is out of date. Update it, then trigger research again.").to_owned()
+        }
+        Failure::SessionFailed => {
+            tr("Couldn't start the research session. Trigger research again to retry.").to_owned()
+        }
+        Failure::RequestFailed => {
+            tr("The research request failed. Trigger research again to retry.").to_owned()
+        }
+        Failure::WorkspaceUnavailable => tr(
+            "The research workspace isn't available. Check the workspace, then trigger research again.",
+        )
+        .to_owned(),
+        Failure::ModelFailed => {
+            tr("The research model couldn't answer. Trigger research again to retry.").to_owned()
+        }
+        Failure::EmptyAnswer => {
+            tr("The research agent returned no answer. Trigger research again to retry.")
+                .to_owned()
+        }
+        Failure::TimedOut => {
+            tr("Research took too long and stopped. Trigger research again to retry.").to_owned()
+        }
+        Failure::SessionLost => {
+            tr("The research session disappeared. Trigger research again to retry.").to_owned()
+        }
+        Failure::ReadOnlyUnverified => tr(
+            "Couldn't verify the research session is read-only. Trigger research again to retry.",
+        )
+        .to_owned(),
+        Failure::Cancelled => {
+            tr("Research was cancelled. Trigger research again to start over.").to_owned()
+        }
     }
 }
 
@@ -64,16 +87,16 @@ pub(in crate::rune_ui::meeting_capsules) fn card(p: Paint, capsule: &Capsule) ->
         return None;
     }
     let shown = capsule.research.card()?;
-    let (fallback, dot, body, body_label) = match &shown.status {
+    let (dot, body, body_label) = match &shown.status {
         CardStatus::Working => {
             let copy = tr("Checking the meeting and workspace…").to_owned();
             let el = text(copy.clone())
                 .key("research-working")
                 .font(p.description())
                 .color(p.muted())
-                .wrap()
+                .wrap_anywhere()
                 .a11y_hidden();
-            (tr("Researching…"), p.accent(), el, copy)
+            (p.accent(), el, copy)
         }
         CardStatus::Complete { answer } => {
             let answer = answer.trim().to_owned();
@@ -93,10 +116,10 @@ pub(in crate::rune_ui::meeting_capsules) fn card(p: Paint, capsule: &Capsule) ->
                         .key("research-answer")
                         .font(p.description())
                         .color(p.text())
-                        .wrap()
+                        .wrap_anywhere()
                         .a11y_hidden(),
                 );
-            (tr("Research"), p.success(), el, copy)
+            (p.success(), el, copy)
         }
         CardStatus::Failed(failure) => {
             let copy = failure_copy(*failure);
@@ -104,9 +127,9 @@ pub(in crate::rune_ui::meeting_capsules) fn card(p: Paint, capsule: &Capsule) ->
                 .key("research-error")
                 .font(p.description())
                 .color(p.danger())
-                .wrap()
+                .wrap_anywhere()
                 .a11y_hidden();
-            (tr("Research"), p.danger(), el, copy)
+            (p.danger(), el, copy)
         }
     };
     let question = shown
@@ -114,16 +137,15 @@ pub(in crate::rune_ui::meeting_capsules) fn card(p: Paint, capsule: &Capsule) ->
         .as_deref()
         .map(str::trim)
         .filter(|question| !question.is_empty())
-        .map(str::to_owned)
-        .unwrap_or_else(|| fallback.to_owned());
-    let label = status_label(&question, &body_label);
-    let header = stack::card_header(
-        p,
-        "research-question-row",
-        "research-question",
-        dot,
-        question,
-    );
+        .map(str::to_owned);
+    let header = question
+        .clone()
+        .unwrap_or_else(|| tr("Research").to_owned());
+    let label = match &question {
+        Some(question) => status_label(question, &body_label),
+        None => body_label.clone(),
+    };
+    let header = stack::card_header(p, "research-question-row", "research-question", dot, header);
     let body = col()
         .key("research-body")
         .role("status")
@@ -135,6 +157,8 @@ pub(in crate::rune_ui::meeting_capsules) fn card(p: Paint, capsule: &Capsule) ->
     let actions = row()
         .key("research-actions")
         .w_full()
+        .pt(2.0)
+        .gap(6.0)
         .justify_end()
         .child(close_button(p));
     let body = stack::card_body("research-card")
@@ -144,4 +168,126 @@ pub(in crate::rune_ui::meeting_capsules) fn card(p: Paint, capsule: &Capsule) ->
         .child(body)
         .child(actions);
     Some(stack::card_shell(p, body))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const CASES: [(Failure, &str); 11] = [
+        (
+            Failure::NotRunning,
+            "OpenCode isn't running. Open it, then trigger research again.",
+        ),
+        (
+            Failure::Outdated,
+            "OpenCode 2 is out of date. Update it, then trigger research again.",
+        ),
+        (
+            Failure::SessionFailed,
+            "Couldn't start the research session. Trigger research again to retry.",
+        ),
+        (
+            Failure::RequestFailed,
+            "The research request failed. Trigger research again to retry.",
+        ),
+        (
+            Failure::WorkspaceUnavailable,
+            "The research workspace isn't available. Check the workspace, then trigger research again.",
+        ),
+        (
+            Failure::ModelFailed,
+            "The research model couldn't answer. Trigger research again to retry.",
+        ),
+        (
+            Failure::EmptyAnswer,
+            "The research agent returned no answer. Trigger research again to retry.",
+        ),
+        (
+            Failure::TimedOut,
+            "Research took too long and stopped. Trigger research again to retry.",
+        ),
+        (
+            Failure::SessionLost,
+            "The research session disappeared. Trigger research again to retry.",
+        ),
+        (
+            Failure::ReadOnlyUnverified,
+            "Couldn't verify the research session is read-only. Trigger research again to retry.",
+        ),
+        (
+            Failure::Cancelled,
+            "Research was cancelled. Trigger research again to start over.",
+        ),
+    ];
+
+    const LANGUAGES: [&str; 12] = [
+        "pl", "zh", "zh-Hant", "ja", "de", "es", "uk", "pt", "fr", "ru", "hu", "tr",
+    ];
+
+    struct English;
+
+    impl Drop for English {
+        fn drop(&mut self) {
+            crate::desktop::i18n::apply(Some("en"));
+        }
+    }
+
+    #[test]
+    fn every_failure_has_actionable_copy_with_close_as_the_way_back() {
+        crate::desktop::i18n::apply(Some("en"));
+        let _english = English;
+        for (failure, expected) in CASES {
+            let copy = failure_copy(failure);
+            assert_eq!(copy, expected, "{failure:?}");
+            assert!(
+                copy.to_lowercase().contains("trigger research again"),
+                "{failure:?}: {copy}"
+            );
+            assert!(
+                copy.ends_with('.') && copy.matches('.').count() >= 2,
+                "{failure:?}: {copy}"
+            );
+        }
+        let mut copies: Vec<String> = CASES
+            .into_iter()
+            .map(|(failure, _)| failure_copy(failure))
+            .collect();
+        copies.sort();
+        copies.dedup();
+        assert_eq!(copies.len(), CASES.len(), "each failure reads differently");
+    }
+
+    #[test]
+    fn every_failure_copy_has_every_language_and_two_sentences() {
+        for language in LANGUAGES {
+            let _english = English;
+            crate::desktop::i18n::apply(Some(language));
+            for (failure, source) in CASES {
+                let copy = failure_copy(failure);
+                assert!(!copy.is_empty(), "{language} {failure:?}");
+                if language != "en" {
+                    assert_ne!(copy, source, "{language} {failure:?} fell back to English");
+                }
+                assert!(
+                    copy.ends_with('.') || copy.ends_with('。'),
+                    "{language} {failure:?} missing final punctuation: {copy}"
+                );
+                let endings = copy
+                    .chars()
+                    .filter(|character| matches!(character, '.' | '。'))
+                    .count();
+                assert!(
+                    endings >= 2,
+                    "{language} {failure:?} needs a recovery sentence: {copy}"
+                );
+                assert!(
+                    copy.chars().count() <= 220,
+                    "{language} {failure:?} is {} chars: {copy}",
+                    copy.chars().count()
+                );
+                assert!(source.ends_with('.'), "{source}");
+            }
+        }
+    }
 }

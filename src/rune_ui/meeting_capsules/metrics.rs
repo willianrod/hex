@@ -95,9 +95,9 @@ pub(super) const RECORDING_WINDOW: (f32, f32) = (
         + 2.0 * CAPSULE_INSET,
 );
 /// The longest a research answer scrolls inside its card.
-pub(super) const RESEARCH_ANSWER_MAX_HEIGHT: f32 = 168.0;
+pub(super) const RESEARCH_ANSWER_MAX_HEIGHT: f32 = 160.0;
 /// Room reserved in the recording window for the research card and its gap.
-pub(super) const RESEARCH_CARD_MAX_HEIGHT: f32 = 280.0;
+pub(super) const RESEARCH_CARD_MAX_HEIGHT: f32 = 262.0;
 pub(super) const RESEARCH_WINDOW_EXTRA: f32 = RESEARCH_CARD_MAX_HEIGHT + 8.0;
 
 /// The labs that stack a card beside the recording pill, and the window room
@@ -143,14 +143,17 @@ impl WindowLabs {
         }
         (
             size.0.max(PANEL_WIDTH + 2.0 * CAPSULE_INSET),
-            size.1 + self.card_height(),
+            (size.1 + self.card_height()).min(MAX_WINDOW_HEIGHT),
         )
     }
 
     /// Adds the research card's room to an accepted offer's window, whose
     /// height already reserves the Radar card the recording window includes.
     pub(super) fn fit_inherited(self, size: (f32, f32)) -> (f32, f32) {
-        (size.0, size.1 + self.research_extra())
+        (
+            size.0,
+            (size.1 + self.research_extra()).min(MAX_WINDOW_HEIGHT),
+        )
     }
 }
 
@@ -174,11 +177,14 @@ pub(super) struct FixedWindowHeights {
 }
 
 /// The fixed recording window's height: room for the open pill, the radar card,
-/// and the research card, including a resting card when research is on.
+/// and the research card, including a resting card when research is on, capped
+/// so every corner fits a 768 pt-tall work area below its placement margin.
 pub(super) fn fixed_window_height(heights: FixedWindowHeights, labs: WindowLabs) -> f32 {
     let research_extra = labs.research_extra();
     let window = heights.base.max(heights.rest + research_extra) + research_extra;
-    window.max(heights.open + labs.card_height())
+    window
+        .max(heights.open + labs.card_height())
+        .min(MAX_WINDOW_HEIGHT)
 }
 /// The finished meeting's title and summary grow the panel on this.
 pub(super) const RECORDING_OPEN: Spring = Spring::new(0.42, 0.0);
@@ -199,6 +205,9 @@ pub(super) const WINDOW_MARGIN: f32 = 12.0;
 pub(super) const MENU_BAR: f32 = 28.0;
 /// Above the Dock.
 pub(super) const DOCK: f32 = 24.0;
+/// The tallest capsule window that still fits every corner of a 768 pt-tall
+/// work area below its placement margin (the top margin is the larger one).
+pub(super) const MAX_WINDOW_HEIGHT: f32 = 768.0 - (WINDOW_MARGIN + MENU_BAR);
 
 /// Formats a capsule's clock as `MM:SS` under an hour and `H:MM:SS` from one
 /// hour on (`1:00:55` instead of `60:55`).

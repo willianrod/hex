@@ -3373,7 +3373,8 @@ mod tests {
         }
         assert!(misses.is_empty(), "{}", misses.join("\n"));
     }
-    /// The recording pill with a completed research card, light and dark.
+    /// The recording pill with the research card in its working, failed,
+    /// long-answer/scroll, and no-question fallback states, light and dark.
     /// `HEX_UPDATE_GOLDENS=1` rewrites these goldens like other scenes.
     #[test]
     #[cfg_attr(not(target_os = "linux"), ignore = "goldens are checked on Linux")]
@@ -3384,33 +3385,72 @@ mod tests {
         };
         let _lab = crate::meeting::research::LabGuard::enable();
         let folder = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/golden");
+        let long_answer = format!(
+            "Read /srv/projects/hex/docs/meeting-research-guide.md and \
+             https://example.com/docs/meeting-research/answer-card/section/workspace-permissions?source=transcript#answer.\n\n{}",
+            "The answer continues with details. ".repeat(24)
+        );
+        let cases = [
+            (
+                "research",
+                Some("What did we decide about pricing?"),
+                crate::meeting::research::CardStatus::Complete {
+                    answer: "We chose the annual plan.\n\nThe billing team will confirm the renewal date."
+                        .into(),
+                },
+            ),
+            (
+                "research-working",
+                Some("What did we decide about pricing?"),
+                crate::meeting::research::CardStatus::Working,
+            ),
+            (
+                "research-failed",
+                Some("What did we decide about pricing?"),
+                crate::meeting::research::CardStatus::Failed(
+                    crate::meeting::research::Failure::NotRunning,
+                ),
+            ),
+            (
+                "research-long",
+                Some("What did we decide about pricing?"),
+                crate::meeting::research::CardStatus::Complete {
+                    answer: long_answer,
+                },
+            ),
+            (
+                "research-no-question",
+                None,
+                crate::meeting::research::CardStatus::Working,
+            ),
+        ];
         let mut misses = Vec::new();
+        let size = recording_switches::fixed_window_with(
+            0.0,
+            WindowLabs {
+                radar: false,
+                research: true,
+            },
+        );
         for dark in [false, true] {
             let theme = if dark { "dark" } else { "light" };
-            let file = format!("meeting-capsule-research-{theme}");
-            let path = folder.join(format!("{file}.png"));
-            let size = recording_switches::fixed_window_with(
-                0.0,
-                WindowLabs {
-                    radar: false,
-                    research: true,
-                },
-            );
-            let (mut rt, _, _) = runtime(live_recording("fixture"), false, dark, size);
-            rt.update(|c, _| {
-                fixture_scope(c);
-                c.research.set_card(Some(crate::meeting::research::Card {
-                    question: Some("What did we decide about pricing?".into()),
-                    status: crate::meeting::research::CardStatus::Complete {
-                        answer: "We chose the annual plan.\n\nThe billing team will confirm the renewal date.".into(),
-                    },
-                }));
-            });
-            let (w, h, pixels) = render(&gpu, &mut rt, size);
-            if let Err(miss) =
-                crate::rune_ui::offscreen::compare_golden(&file, &path, w, h, &pixels)
-            {
-                misses.push(miss);
+            for (name, question, status) in &cases {
+                let file = format!("meeting-capsule-{name}-{theme}");
+                let path = folder.join(format!("{file}.png"));
+                let (mut rt, _, _) = runtime(live_recording("fixture"), false, dark, size);
+                let question = (*question).map(str::to_owned);
+                let status = crate::meeting::research::CardStatus::clone(status);
+                rt.update(move |c, _| {
+                    fixture_scope(c);
+                    c.research
+                        .set_card(Some(crate::meeting::research::Card { question, status }));
+                });
+                let (w, h, pixels) = render(&gpu, &mut rt, size);
+                if let Err(miss) =
+                    crate::rune_ui::offscreen::compare_golden(&file, &path, w, h, &pixels)
+                {
+                    misses.push(miss);
+                }
             }
         }
         assert!(misses.is_empty(), "{}", misses.join("\n"));
