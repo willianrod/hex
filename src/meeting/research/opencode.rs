@@ -16,13 +16,13 @@
 //! MCP tools/resources stay denied in the first pass.
 
 use std::collections::HashSet;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::AtomicBool;
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use super::{Agent, Deadline, Failure};
+use super::{Agent, Failure, RequestContext, SessionId};
 use crate::desktop::opencode_service::{self, Missing, Service};
 
 const DISCOVERY_BUDGET: Duration = Duration::from_secs(3);
@@ -39,7 +39,8 @@ struct PermissionRule {
 
 /// Read-only default-deny ruleset for every research session. The first rule
 /// denies everything, so no MCP tool, skill, subagent, shell, or edit can
-/// run unless explicitly listed below.
+/// run unless explicitly listed below. Sensitive env files inherit the base
+/// policy's protection without letting the broad read allow override it.
 const READ_ONLY_PERMISSIONS: &[PermissionRule] = &[
     PermissionRule {
         action: "*",
@@ -49,6 +50,25 @@ const READ_ONLY_PERMISSIONS: &[PermissionRule] = &[
     PermissionRule {
         action: "read",
         resource: "*",
+        effect: "allow",
+    },
+    // Inherit the base policy's sensitive-file protection: the broad read
+    // allow above is later in the session ruleset and would otherwise
+    // override the base `*.env` / `*.env.*` ask rules. Deny instead of ask
+    // because no one answers an interactive prompt during a meeting request.
+    PermissionRule {
+        action: "read",
+        resource: "*.env",
+        effect: "deny",
+    },
+    PermissionRule {
+        action: "read",
+        resource: "*.env.*",
+        effect: "deny",
+    },
+    PermissionRule {
+        action: "read",
+        resource: "*.env.example",
         effect: "allow",
     },
     PermissionRule {
@@ -255,78 +275,27 @@ impl Baseline {
     }
 }
 
-#[derive(Clone, Copy)]
-struct Call<'a> {
-    deadline: Deadline,
-    cancel: &'a AtomicBool,
-    /// Normal requests stop when the lab turns off or Hex begins quitting.
-    /// Best-effort interrupts keep only their transport deadline.
-    gated: bool,
-}
-
-impl<'a> Call<'a> {
-    fn new(deadline: Deadline, cancel: &'a AtomicBool) -> Self {
-        Self {
-            deadline,
-            cancel,
-            gated: true,
-        }
-    }
-
-    /// A best-effort transport call whose only stop is its short deadline.
-    fn transport(deadline: Deadline, cancel: &'a AtomicBool) -> Self {
-        Self {
-            deadline,
-            cancel,
-            gated: false,
-        }
-    }
-
-    fn capped(self, budget: Duration) -> Self {
-        Self {
-            deadline: self.deadline.capped(budget),
-            cancel: self.cancel,
-            gated: self.gated,
-        }
-    }
-
-    fn stopped(self) -> bool {
-        self.cancel.load(Ordering::Acquire)
-            || (self.gated && (!super::lab_enabled() || crate::desktop::process_exit::quitting()))
-    }
-
-    fn remaining(self) -> Result<Duration, Failure> {
-        if self.stopped() {
-            return Err(Failure::Cancelled);
-        }
-        let left = self.deadline.remaining();
-        if left.is_zero() {
+/// One request through the authenticated loopback service, classifying stop
+/// and timeout causes without parsing error text.
+fn send_request(
+    service: &Service,
+    method: &str,
+    path: &str,
+    body: Option<&[u8]>,
+    call: RequestContext<'_>,
+) -> Result<opencode_service::Response, Failure> {
+    let left = call.remaining()?;
+    match service.request(method, path, body, None, left, call.cancel()) {
+        Ok(response) => Ok(response),
+        Err(_) if call.stopped() => Err(Failure::Cancelled),
+        Err(error)
+            if error
+                .downcast_ref::<opencode_service::RequestError>()
+                .is_some_and(opencode_service::RequestError::is_timed_out) =>
+        {
             Err(Failure::TimedOut)
-        } else {
-            Ok(left)
         }
-    }
-
-    fn request(
-        self,
-        service: &Service,
-        method: &str,
-        path: &str,
-        body: Option<&[u8]>,
-    ) -> Result<opencode_service::Response, Failure> {
-        let left = self.remaining()?;
-        match service.request(method, path, body, None, left, self.cancel) {
-            Ok(response) => Ok(response),
-            Err(_) if self.stopped() => Err(Failure::Cancelled),
-            Err(error) => {
-                let text = format!("{error:#}");
-                if text.contains("exceeded") || text.contains("didn't answer") {
-                    Err(Failure::TimedOut)
-                } else {
-                    Err(Failure::RequestFailed)
-                }
-            }
-        }
+        Err(_) => Err(Failure::RequestFailed),
     }
 }
 
@@ -337,23 +306,18 @@ fn map_missing(missing: Missing) -> Failure {
     }
 }
 
-fn find_service(agent: &OpenCodeAgent, call: Call<'_>) -> Result<Service, Failure> {
+fn find_service(call: RequestContext<'_>) -> Result<Service, Failure> {
     if call.stopped() {
         return Err(Failure::Cancelled);
     }
-    let left = call.deadline.remaining();
+    let left = call.deadline().remaining();
     if left.is_zero() {
         return Err(Failure::TimedOut);
     }
-    #[cfg(test)]
-    if let Some(service) = agent.service.clone() {
-        return Ok(service);
-    }
-    let _ = agent;
-    match opencode_service::find_cancellable(left.min(DISCOVERY_BUDGET), call.cancel) {
+    match opencode_service::find_cancellable(left.min(DISCOVERY_BUDGET), call.cancel()) {
         Ok(service) => Ok(service),
         Err(_) if call.stopped() => Err(Failure::Cancelled),
-        Err(_) if call.deadline.expired() => Err(Failure::TimedOut),
+        Err(_) if call.deadline().expired() => Err(Failure::TimedOut),
         Err(missing) => Err(map_missing(missing)),
     }
 }
@@ -365,26 +329,25 @@ fn body_has_tag(body: &[u8], tag: &str) -> bool {
         .is_some_and(|value| value.contains(tag))
 }
 
-fn valid_session_id(id: &str) -> bool {
-    id.starts_with("ses_")
-        && id.len() > 4
-        && id.len() <= 128
-        && id
-            .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-'))
-}
-
 fn encode_body<T: Serialize>(value: &T) -> Result<Vec<u8>, Failure> {
     serde_json::to_vec(value).map_err(|_| Failure::RequestFailed)
 }
 
-fn resolve_workspace(service: &Service, call: Call<'_>) -> Result<Option<String>, Failure> {
-    let response = call
-        .request(service, "GET", "/api/session?order=desc&limit=50", None)
-        .map_err(|failure| match failure {
-            Failure::Cancelled | Failure::TimedOut => failure,
-            _ => Failure::WorkspaceUnavailable,
-        })?;
+fn resolve_workspace(
+    service: &Service,
+    call: RequestContext<'_>,
+) -> Result<Option<String>, Failure> {
+    let response = send_request(
+        service,
+        "GET",
+        "/api/session?order=desc&limit=50",
+        None,
+        call,
+    )
+    .map_err(|failure| match failure {
+        Failure::Cancelled | Failure::TimedOut => failure,
+        _ => Failure::WorkspaceUnavailable,
+    })?;
     if response.status != 200 {
         return Err(Failure::WorkspaceUnavailable);
     }
@@ -411,12 +374,10 @@ fn resolve_workspace(service: &Service, call: Call<'_>) -> Result<Option<String>
 fn create_session(
     agent: &OpenCodeAgent,
     title: &str,
-    deadline: Deadline,
-    cancel: &AtomicBool,
-) -> Result<String, Failure> {
-    let call = Call::new(deadline, cancel);
+    call: RequestContext<'_>,
+) -> Result<SessionId, Failure> {
     call.remaining()?;
-    let service = find_service(agent, call)?;
+    let service = agent.service(call)?;
     let create = call.capped(SESSION_CREATE_BUDGET);
     let workspace = resolve_workspace(&service, create)?;
     let body = CreateBody {
@@ -426,11 +387,12 @@ fn create_session(
         permissions: READ_ONLY_PERMISSIONS,
     };
     let body = encode_body(&body).map_err(|_| Failure::SessionFailed)?;
-    let response = create
-        .request(&service, "POST", "/api/session", Some(&body))
-        .map_err(|failure| match failure {
-            Failure::Cancelled | Failure::TimedOut => failure,
-            _ => Failure::SessionFailed,
+    let response =
+        send_request(&service, "POST", "/api/session", Some(&body), create).map_err(|failure| {
+            match failure {
+                Failure::Cancelled | Failure::TimedOut => failure,
+                _ => Failure::SessionFailed,
+            }
         })?;
     if response.status == 404 && body_has_tag(&response.body, "LocationNotFound") {
         return Err(Failure::WorkspaceUnavailable);
@@ -440,38 +402,17 @@ fn create_session(
     }
     let created: CreateResponse =
         serde_json::from_slice(&response.body).map_err(|_| Failure::SessionFailed)?;
-    valid_session_id(&created.data.id)
-        .then_some(created.data.id)
-        .ok_or(Failure::SessionFailed)
+    SessionId::parse(created.data.id)
 }
 
-fn fetch_session_info(
+/// Reads one JSON resource from a session, mapping missing sessions and
+/// failed or unparseable responses consistently.
+fn fetch_session_json<T: serde::de::DeserializeOwned>(
     service: &Service,
-    session: &str,
-    call: Call<'_>,
-) -> Result<SessionInfo, Failure> {
-    let path = format!("/api/session/{session}");
-    let response = call.request(service, "GET", &path, None)?;
-    if response.status == 404 {
-        return Err(Failure::SessionLost);
-    }
-    if !(200..300).contains(&response.status) {
-        return Err(Failure::RequestFailed);
-    }
-    Ok(
-        serde_json::from_slice::<SessionInfoResponse>(&response.body)
-            .map_err(|_| Failure::RequestFailed)?
-            .data,
-    )
-}
-
-fn fetch_assistant_messages(
-    service: &Service,
-    session: &str,
-    call: Call<'_>,
-) -> Result<AssistantMessages, Failure> {
-    let path = format!("/api/session/{session}/message?order=desc&limit=8&type=assistant");
-    let response = call.request(service, "GET", &path, None)?;
+    path: &str,
+    call: RequestContext<'_>,
+) -> Result<T, Failure> {
+    let response = send_request(service, "GET", path, None, call)?;
     if response.status == 404 {
         return Err(Failure::SessionLost);
     }
@@ -481,7 +422,29 @@ fn fetch_assistant_messages(
     serde_json::from_slice(&response.body).map_err(|_| Failure::RequestFailed)
 }
 
-fn fetch_baseline(service: &Service, session: &str, call: Call<'_>) -> Result<Baseline, Failure> {
+fn fetch_session_info(
+    service: &Service,
+    session: &SessionId,
+    call: RequestContext<'_>,
+) -> Result<SessionInfo, Failure> {
+    let path = format!("/api/session/{session}");
+    fetch_session_json::<SessionInfoResponse>(service, &path, call).map(|response| response.data)
+}
+
+fn fetch_assistant_messages(
+    service: &Service,
+    session: &SessionId,
+    call: RequestContext<'_>,
+) -> Result<AssistantMessages, Failure> {
+    let path = format!("/api/session/{session}/message?order=desc&limit=8&type=assistant");
+    fetch_session_json(service, &path, call)
+}
+
+fn fetch_baseline(
+    service: &Service,
+    session: &SessionId,
+    call: RequestContext<'_>,
+) -> Result<Baseline, Failure> {
     let session_info = fetch_session_info(service, session, call)?;
     let messages = fetch_assistant_messages(service, session, call)?;
     Ok(Baseline::new(session_info, &messages))
@@ -498,12 +461,12 @@ fn completed_outcome(info: &SessionInfo) -> Result<(), Failure> {
 
 fn wait_for_session(
     service: &Service,
-    session: &str,
-    call: Call<'_>,
+    session: &SessionId,
+    call: RequestContext<'_>,
     baseline: &Baseline,
 ) -> Result<(), Failure> {
     let path = format!("/api/experimental/session/{session}/wait");
-    let response = call.request(service, "POST", &path, None)?;
+    let response = send_request(service, "POST", &path, None, call)?;
     match response.status {
         200 | 204 => {
             let info = fetch_session_info(service, session, call)?;
@@ -561,57 +524,61 @@ fn extract_answer(messages: &AssistantMessages, baseline: &Baseline) -> Result<S
     }
 }
 
+impl OpenCodeAgent {
+    fn service(&self, call: RequestContext<'_>) -> Result<Service, Failure> {
+        #[cfg(test)]
+        if let Some(service) = self.service.clone() {
+            return Ok(service);
+        }
+        find_service(call)
+    }
+}
+
 impl Agent for OpenCodeAgent {
     fn create_session(
         &self,
         title: &str,
-        deadline: Deadline,
-        cancel: &AtomicBool,
-    ) -> Result<String, Failure> {
-        create_session(self, title, deadline, cancel)
+        request: RequestContext<'_>,
+    ) -> Result<SessionId, Failure> {
+        create_session(self, title, request)
     }
 
     fn ask(
         &self,
-        session: &str,
+        session: &SessionId,
         prompt: &str,
-        deadline: Deadline,
-        cancel: &AtomicBool,
+        request: RequestContext<'_>,
     ) -> Result<String, Failure> {
-        if !valid_session_id(session) {
-            return Err(Failure::SessionLost);
-        }
-        let call = Call::new(deadline, cancel);
-        call.remaining()?;
-        let service = find_service(self, call)?;
-        let baseline = fetch_baseline(&service, session, call)?;
+        request.remaining()?;
+        let service = self.service(request)?;
+        let gate = request.prompt_gate();
+        request.remaining()?;
+        let baseline = fetch_baseline(&service, session, request)?;
         let body = encode_body(&json!({ "text": prompt }))?;
         let path = format!("/api/session/{session}/prompt");
-        let response = call.request(&service, "POST", &path, Some(&body))?;
+        let response = send_request(&service, "POST", &path, Some(&body), request)?;
+        drop(gate);
         if response.status == 404 {
             return Err(Failure::SessionLost);
         }
         if !(200..300).contains(&response.status) {
             return Err(Failure::RequestFailed);
         }
-        wait_for_session(&service, session, call, &baseline)?;
-        let messages = fetch_assistant_messages(&service, session, call)?;
+        wait_for_session(&service, session, request, &baseline)?;
+        let messages = fetch_assistant_messages(&service, session, request)?;
         extract_answer(&messages, &baseline)
     }
 
-    fn interrupt(&self, session: &str) {
-        if !valid_session_id(session) {
-            return;
-        }
+    fn interrupt(&self, session: &SessionId) {
         let cancel = AtomicBool::new(false);
-        let deadline = Deadline::after(INTERRUPT_BUDGET);
-        let discovery = Call::transport(deadline, &cancel);
-        let Ok(service) = find_service(self, discovery) else {
+        let deadline = super::Deadline::after(INTERRUPT_BUDGET);
+        let discovery = RequestContext::transport(deadline, &cancel);
+        let Ok(service) = self.service(discovery) else {
             return;
         };
         let path = format!("/api/session/{session}/interrupt?resume=false");
-        let call = Call::transport(deadline, &cancel);
-        let _ = call.request(&service, "POST", &path, None);
+        let call = RequestContext::transport(deadline, &cancel);
+        let _ = send_request(&service, "POST", &path, None, call);
     }
 }
 

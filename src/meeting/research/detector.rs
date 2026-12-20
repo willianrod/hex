@@ -15,10 +15,9 @@ struct ProcessedTail {
     text: String,
 }
 
-/// Tracks microphone transcript entries and emits one trigger per newly
-/// completed occurrence of the configured phrase.
+/// Tracks microphone transcript entries and emits the newest newly completed
+/// trigger in each observed batch.
 pub struct Detector {
-    meeting_id: Option<String>,
     initialized: bool,
     tail: Option<ProcessedTail>,
     last_fired: Option<(String, Instant)>,
@@ -33,7 +32,6 @@ impl Default for Detector {
 impl Detector {
     pub fn new() -> Self {
         Self {
-            meeting_id: None,
             initialized: false,
             tail: None,
             last_fired: None,
@@ -46,24 +44,22 @@ impl Detector {
 
     /// Records the current transcript edge without matching it, so attaching
     /// mid-meeting or turning the lab on never replays old speech.
-    pub fn prime(&mut self, meeting_id: &str, entries: &[TranscriptEntry]) {
+    pub fn prime(&mut self, entries: &[TranscriptEntry]) {
         self.reset();
-        self.meeting_id = Some(meeting_id.to_owned());
         self.tail = capture_tail(entries);
         self.initialized = true;
     }
 
-    /// Observes `entries` at `now`; returns one trigger for newly completed
-    /// microphone speech, respecting the cooldown.
+    /// Observes `entries` at `now`; returns the newest trigger for newly
+    /// completed microphone speech in this batch, respecting the cooldown.
     pub fn observe(
         &mut self,
-        meeting_id: &str,
         entries: &[TranscriptEntry],
         phrase: &str,
         now: Instant,
     ) -> Option<Trigger> {
-        if self.meeting_id.as_deref() != Some(meeting_id) || !self.initialized {
-            self.prime(meeting_id, entries);
+        if !self.initialized {
+            self.prime(entries);
             return None;
         }
         let microphone: Vec<&TranscriptEntry> = entries
@@ -90,7 +86,7 @@ impl Detector {
             candidates.extend(microphone.iter().map(|entry| (*entry, 0)));
         }
         let mut fired = None;
-        'entries: for (entry, consumed) in candidates {
+        for (entry, consumed) in candidates {
             for trigger in triggers_in_text(&entry.text, phrase)
                 .into_iter()
                 .skip(consumed)
@@ -102,8 +98,9 @@ impl Detector {
                     continue;
                 }
                 self.last_fired = Some((key, now));
+                // A later trigger in the same poll batch supersedes an
+                // earlier one instead of being dropped with the consumed tail.
                 fired = Some(trigger);
-                break 'entries;
             }
         }
         self.tail = capture_tail(entries);

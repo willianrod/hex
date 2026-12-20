@@ -101,7 +101,10 @@ authenticated HTTP transport above, never starting or probing anything:
   `glob`, `grep`) and read-only web tools (`webfetch`, `websearch`), so edits,
   shell, subagents, skills, and all MCP tools and resources stay unavailable
   in this first pass (the session API cannot classify read-only versus
-  write-capable MCP tools). Session ids from this route start with `ses_`.
+  write-capable MCP tools). Because the broad `read` allow would otherwise
+  override the base policy's `*.env` and `*.env.*` ask rules, later `read`
+  rules deny both sensitive env patterns and keep `*.env.example` allowed.
+  Session ids from this route start with `ses_`.
 - `POST /api/session/{id}/prompt` accepts `{"text": ...}` and returns once the
   prompt is queued. `POST /api/experimental/session/{id}/wait` waits until the
   run stops (the adapter falls back to polling `GET /api/session/{id}` when an
@@ -128,7 +131,10 @@ authenticated HTTP transport above, never starting or probing anything:
 Verified against the published OpenAPI reference and a running OpenCode
 2.5.1 service (session creation with `agent`, `location`, and `permissions`
 retained and returned by `GET /api/session/{id}`; wait returned HTTP 204;
-assistant message reads and interrupt requests answered as documented).
+assistant message reads and interrupt requests answered as documented). The
+permission-evaluation endpoint confirmed the ordered read rules on that
+service: `.env`, `foo.env`, `.env.local`, `.env.production`, and `foo.env.test`
+resolve to `deny`, while `.env.example` and `README.md` resolve to `allow`.
 
 ## Updating The Baseline
 

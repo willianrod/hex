@@ -148,12 +148,21 @@ impl WindowLabs {
     }
 }
 
+/// The three heights the fixed recording window balances: the fully open
+/// pill (including notices and switch rows), the recording capsule's fixed
+/// base, and the resting pill.
+pub(super) struct FixedWindowHeights {
+    pub open: f32,
+    pub base: f32,
+    pub rest: f32,
+}
+
 /// The fixed recording window's height: room for the open pill, the radar card,
 /// and the research card, including a resting card when research is on.
-pub(super) fn fixed_window_height(open: f32, base: f32, rest: f32, labs: WindowLabs) -> f32 {
-    let research = labs.research_extra();
-    let window = base.max(rest + research) + research;
-    window.max(open + labs.card_height())
+pub(super) fn fixed_window_height(heights: FixedWindowHeights, labs: WindowLabs) -> f32 {
+    let research_extra = labs.research_extra();
+    let window = heights.base.max(heights.rest + research_extra) + research_extra;
+    window.max(heights.open + labs.card_height())
 }
 /// The finished meeting's title and summary grow the panel on this.
 pub(super) const RECORDING_OPEN: Spring = Spring::new(0.42, 0.0);

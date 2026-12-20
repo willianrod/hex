@@ -1,9 +1,10 @@
 //! Shared placement and shell for the cards stacked beside the recording
 //! pill: Radar's alert card and the research card.
 
-use rune::{El, col};
+use rune::{Cursor, El, Tx, col};
+use rune_kit::{Button, ButtonVariant};
 
-use super::super::controls::Paint;
+use super::super::controls::{CAPSULE, Paint, PushSize};
 use super::super::glass;
 use super::metrics::CAPSULE_INSET;
 use super::{Capsule, State};
@@ -56,4 +57,27 @@ pub(super) fn card_shell(p: Paint, body: El) -> El {
         }
         body
     })
+}
+
+/// A small push button inside a stacked card (Radar or research), sized to
+/// the capsule grammar and sharing the button's inset radius.
+pub(super) fn card_button(
+    p: Paint,
+    key: &'static str,
+    label: &str,
+    primary: bool,
+    on_press: impl Fn(&mut Capsule, &mut Tx) + 'static,
+) -> El {
+    Button::new(label)
+        .variant(if primary {
+            ButtonVariant::Contrast
+        } else {
+            ButtonVariant::Neutral
+        })
+        .build_small_push(p.k)
+        .key(key)
+        .radius(CAPSULE.inner(CAPSULE.button_inset))
+        .cursor(Cursor::Pointer)
+        .no_window_drag()
+        .on_press(on_press)
 }

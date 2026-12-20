@@ -3,14 +3,6 @@ use std::time::Duration;
 
 use super::*;
 
-fn wait_until(mut ready: impl FnMut() -> bool) {
-    let started = Instant::now();
-    while !ready() && started.elapsed() < Duration::from_secs(2) {
-        std::thread::sleep(Duration::from_millis(5));
-    }
-    assert!(ready(), "condition not met before timeout");
-}
-
 #[test]
 fn timeout_interrupts_the_remote_session_and_a_later_trigger_recreates_it() {
     let _lab = LabGuard::enable();
@@ -160,7 +152,7 @@ fn dismiss_and_new_trigger_invalidate_older_card_updates() {
     controller.inner.finish(
         old_generation,
         "m",
-        "ses_test",
+        Some(&session("ses_test")),
         Ok("Question: late\nLate answer."),
     );
     assert!(
@@ -189,7 +181,7 @@ fn dismiss_and_new_trigger_invalidate_older_card_updates() {
     controller.inner.finish(
         old_generation,
         "m",
-        "ses_test",
+        Some(&session("ses_test")),
         Ok("Question: stale\nStale answer."),
     );
     let latest = cards.updates().last().cloned().expect("working update");
@@ -211,7 +203,7 @@ fn dismiss_and_new_trigger_invalidate_older_card_updates() {
     controller.inner.finish(
         new_generation,
         "m",
-        "ses_test",
+        Some(&session("ses_test")),
         Ok("Question: fresh\nFresh answer."),
     );
     let completed = cards
@@ -233,7 +225,7 @@ fn detector_cooldown_keys_the_normalized_phrase_and_question() {
     let mut detector = Detector::new();
     let t0 = Instant::now();
     let seed = vec![mic(0, 1_000, "prime")];
-    assert_eq!(detector.observe("m", &seed, DEFAULT_PHRASE, t0), None);
+    assert_eq!(detector.observe(&seed, DEFAULT_PHRASE, t0), None);
 
     let mut entries = vec![
         mic(0, 1_000, "prime"),
@@ -244,12 +236,7 @@ fn detector_cooldown_keys_the_normalized_phrase_and_question() {
         ),
     ];
     let trigger = detector
-        .observe(
-            "m",
-            &entries,
-            DEFAULT_PHRASE,
-            t0 + Duration::from_millis(100),
-        )
+        .observe(&entries, DEFAULT_PHRASE, t0 + Duration::from_millis(100))
         .expect("first trigger");
     assert_eq!(trigger.question.as_deref(), Some("at the billing decision"));
 
@@ -261,14 +248,14 @@ fn detector_cooldown_keys_the_normalized_phrase_and_question() {
         "Okay, let me take a look at the billing decision.",
     ));
     assert_eq!(
-        detector.observe("m", &entries, DEFAULT_PHRASE, t0 + Duration::from_secs(1)),
+        detector.observe(&entries, DEFAULT_PHRASE, t0 + Duration::from_secs(1)),
         None
     );
 
     // A genuinely different trailing question is a new request.
     entries.push(mic(3_000, 4_000, "let me take a look at the launch date"));
     let trigger = detector
-        .observe("m", &entries, DEFAULT_PHRASE, t0 + Duration::from_secs(2))
+        .observe(&entries, DEFAULT_PHRASE, t0 + Duration::from_secs(2))
         .expect("different question triggers");
     assert_eq!(trigger.question.as_deref(), Some("at the launch date"));
 }

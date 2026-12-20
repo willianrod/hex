@@ -8,8 +8,8 @@ use rune::{El, Tx};
 
 use super::super::controls::{PAUSE, Paint};
 use super::metrics::{
-    CAPSULE_INSET, NOTICE_HEIGHT, RECORDING_WINDOW, ROW_GAP, ROW_HEIGHT, WindowLabs,
-    fixed_window_height,
+    CAPSULE_INSET, FixedWindowHeights, NOTICE_HEIGHT, RECORDING_WINDOW, ROW_GAP, ROW_HEIGHT,
+    WindowLabs, fixed_window_height,
 };
 use super::{Capsule, ControllerCommand};
 use crate::desktop::i18n::tr;
@@ -52,9 +52,11 @@ pub(super) fn fixed_window_with(switches: f32, labs: WindowLabs) -> (f32, f32) {
     (
         RECORDING_WINDOW.0,
         fixed_window_height(
-            open,
-            RECORDING_WINDOW.1,
-            super::panel::rest_window(None).1,
+            FixedWindowHeights {
+                open,
+                base: RECORDING_WINDOW.1,
+                rest: super::panel::rest_window(None).1,
+            },
             labs,
         ),
     )

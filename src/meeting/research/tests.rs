@@ -1,5 +1,5 @@
 use std::collections::VecDeque;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::Ordering;
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
@@ -88,6 +88,46 @@ enum Ask {
 }
 
 #[derive(Default)]
+struct Gate {
+    state: Mutex<(bool, bool)>,
+    changed: Condvar,
+}
+
+impl Gate {
+    fn enter_and_wait(&self) {
+        let mut state = self.state.lock().unwrap();
+        state.0 = true;
+        self.changed.notify_all();
+        while !state.1 {
+            state = self.changed.wait(state).unwrap();
+        }
+    }
+
+    fn wait_entered(&self) -> bool {
+        let deadline = Instant::now() + Duration::from_secs(2);
+        let mut state = self.state.lock().unwrap();
+        while !state.0 {
+            let left = deadline.checked_duration_since(Instant::now());
+            let Some(left) = left else {
+                return false;
+            };
+            let (next, timeout) = self.changed.wait_timeout(state, left).unwrap();
+            state = next;
+            if timeout.timed_out() && !state.0 {
+                return false;
+            }
+        }
+        true
+    }
+
+    fn release(&self) {
+        let mut state = self.state.lock().unwrap();
+        state.1 = true;
+        self.changed.notify_all();
+    }
+}
+
+#[derive(Default)]
 struct FakeAgent {
     create_results: Mutex<VecDeque<Result<String, Failure>>>,
     behaviors: Mutex<VecDeque<Ask>>,
@@ -96,6 +136,9 @@ struct FakeAgent {
     ask_deadlines: Mutex<Vec<Deadline>>,
     asks: Mutex<Vec<(String, String)>>,
     interrupted: Mutex<Vec<String>>,
+    events: Mutex<Vec<String>>,
+    create_gate: Mutex<Option<Arc<Gate>>>,
+    interrupt_gate: Mutex<Option<Arc<Gate>>>,
 }
 
 impl FakeAgent {
@@ -107,6 +150,20 @@ impl FakeAgent {
     fn with_asks(self, asks: impl IntoIterator<Item = Ask>) -> Self {
         self.behaviors.lock().unwrap().extend(asks);
         self
+    }
+
+    fn with_create_gate(self, gate: Arc<Gate>) -> Self {
+        *self.create_gate.lock().unwrap() = Some(gate);
+        self
+    }
+
+    fn with_interrupt_gate(self, gate: Arc<Gate>) -> Self {
+        *self.interrupt_gate.lock().unwrap() = Some(gate);
+        self
+    }
+
+    fn events(&self) -> Vec<String> {
+        self.events.lock().unwrap().clone()
     }
 
     fn created(&self) -> Vec<String> {
@@ -134,30 +191,40 @@ impl Agent for FakeAgent {
     fn create_session(
         &self,
         title: &str,
-        deadline: Deadline,
-        _cancelled: &AtomicBool,
-    ) -> Result<String, Failure> {
+        request: RequestContext<'_>,
+    ) -> Result<SessionId, Failure> {
         self.created.lock().unwrap().push(title.to_owned());
-        self.create_deadlines.lock().unwrap().push(deadline);
-        self.create_results
+        self.create_deadlines
+            .lock()
+            .unwrap()
+            .push(request.deadline());
+        if let Some(gate) = self.create_gate.lock().unwrap().take() {
+            gate.enter_and_wait();
+        }
+        let id = self
+            .create_results
             .lock()
             .unwrap()
             .pop_front()
-            .unwrap_or_else(|| Ok("ses_test".into()))
+            .unwrap_or_else(|| Ok("ses_test".into()));
+        id.and_then(SessionId::parse)
     }
 
     fn ask(
         &self,
-        session: &str,
+        session: &SessionId,
         prompt: &str,
-        deadline: Deadline,
-        cancelled: &AtomicBool,
+        request: RequestContext<'_>,
     ) -> Result<String, Failure> {
-        self.ask_deadlines.lock().unwrap().push(deadline);
+        self.ask_deadlines.lock().unwrap().push(request.deadline());
         self.asks
             .lock()
             .unwrap()
-            .push((session.to_owned(), prompt.to_owned()));
+            .push((session.as_str().to_owned(), prompt.to_owned()));
+        self.events
+            .lock()
+            .unwrap()
+            .push(format!("ask {}", session.as_str()));
         match self
             .behaviors
             .lock()
@@ -170,7 +237,7 @@ impl Agent for FakeAgent {
             Ask::WaitCancel => {
                 let started = Instant::now();
                 while started.elapsed() < Duration::from_secs(3) {
-                    if cancelled.load(Ordering::Acquire) {
+                    if request.cancel().load(Ordering::Acquire) {
                         return Err(Failure::Cancelled);
                     }
                     std::thread::sleep(Duration::from_millis(5));
@@ -180,9 +247,31 @@ impl Agent for FakeAgent {
         }
     }
 
-    fn interrupt(&self, session: &str) {
-        self.interrupted.lock().unwrap().push(session.to_owned());
+    fn interrupt(&self, session: &SessionId) {
+        if let Some(gate) = self.interrupt_gate.lock().unwrap().take() {
+            gate.enter_and_wait();
+        }
+        self.events
+            .lock()
+            .unwrap()
+            .push(format!("interrupt {}", session.as_str()));
+        self.interrupted
+            .lock()
+            .unwrap()
+            .push(session.as_str().to_owned());
     }
+}
+
+fn session(id: &str) -> SessionId {
+    SessionId::parse(id).unwrap()
+}
+
+fn wait_until(mut ready: impl FnMut() -> bool) {
+    let started = Instant::now();
+    while !ready() && started.elapsed() < Duration::from_secs(2) {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert!(ready(), "condition not met before timeout");
 }
 
 fn metadata() -> MeetingMetadata {
@@ -236,32 +325,32 @@ fn detector_reads_only_new_microphone_text_and_honors_cooldown() {
         mic(1_000, 2_000, "let me take a look at the billing decision"),
     ];
     // First observation seeds the cursor: existing speech never triggers.
-    assert_eq!(detector.observe("m", &initial, DEFAULT_PHRASE, t0), None);
+    assert_eq!(detector.observe(&initial, DEFAULT_PHRASE, t0), None);
 
     let mut entries = initial.clone();
     entries.push(system(2_000, 3_000, "let me take a look remotely"));
-    assert_eq!(detector.observe("m", &entries, DEFAULT_PHRASE, t0), None);
+    assert_eq!(detector.observe(&entries, DEFAULT_PHRASE, t0), None);
 
     entries.push(mic(3_000, 4_000, "let me take a look at renewals"));
     let trigger = detector
-        .observe("m", &entries, DEFAULT_PHRASE, t0)
+        .observe(&entries, DEFAULT_PHRASE, t0)
         .expect("microphone phrase triggers");
     assert_eq!(trigger.question.as_deref(), Some("at renewals"));
 
     // The same entries are never replayed as new.
-    assert_eq!(detector.observe("m", &entries, DEFAULT_PHRASE, t0), None);
+    assert_eq!(detector.observe(&entries, DEFAULT_PHRASE, t0), None);
 
     entries.push(mic(4_000, 5_000, "Let me take a look."));
     assert_eq!(
         detector
-            .observe("m", &entries, DEFAULT_PHRASE, t0 + Duration::from_secs(1))
+            .observe(&entries, DEFAULT_PHRASE, t0 + Duration::from_secs(1))
             .map(|trigger| trigger.question),
         Some(None),
         "a new utterance triggers"
     );
     entries.push(mic(5_000, 6_000, "LET ME TAKE A LOOK!"));
     assert_eq!(
-        detector.observe("m", &entries, DEFAULT_PHRASE, t0 + Duration::from_secs(2)),
+        detector.observe(&entries, DEFAULT_PHRASE, t0 + Duration::from_secs(2)),
         None,
         "a repeated recognition of the same utterance is held by the cooldown"
     );
@@ -269,10 +358,9 @@ fn detector_reads_only_new_microphone_text_and_honors_cooldown() {
     assert_eq!(
         detector
             .observe(
-                "m",
                 &entries,
                 DEFAULT_PHRASE,
-                t0 + TRIGGER_COOLDOWN + Duration::from_secs(2)
+                t0 + TRIGGER_COOLDOWN + Duration::from_secs(2),
             )
             .map(|trigger| trigger.question),
         Some(None)
@@ -280,8 +368,8 @@ fn detector_reads_only_new_microphone_text_and_honors_cooldown() {
 
     // A primed attach ignores everything already in the transcript.
     let mut primed = Detector::new();
-    primed.prime("m", &entries);
-    assert_eq!(primed.observe("m", &entries, DEFAULT_PHRASE, t0), None);
+    primed.prime(&entries);
+    assert_eq!(primed.observe(&entries, DEFAULT_PHRASE, t0), None);
 }
 
 #[test]
@@ -289,16 +377,11 @@ fn detector_extension_does_not_retrigger_and_detects_a_spanning_phrase() {
     let mut detector = Detector::new();
     let t0 = Instant::now();
     let initial = vec![mic(0, 1_000, "hello let me take a")];
-    assert_eq!(detector.observe("m", &initial, DEFAULT_PHRASE, t0), None);
+    assert_eq!(detector.observe(&initial, DEFAULT_PHRASE, t0), None);
 
     let extended = vec![mic(0, 2_000, "hello let me take a look at pricing")];
     let trigger = detector
-        .observe(
-            "m",
-            &extended,
-            DEFAULT_PHRASE,
-            t0 + Duration::from_millis(100),
-        )
+        .observe(&extended, DEFAULT_PHRASE, t0 + Duration::from_millis(100))
         .expect("a phrase spanning the extension triggers");
     assert_eq!(trigger.question.as_deref(), Some("at pricing"));
 
@@ -311,10 +394,9 @@ fn detector_extension_does_not_retrigger_and_detects_a_spanning_phrase() {
     )];
     assert_eq!(
         detector.observe(
-            "m",
             &revised,
             DEFAULT_PHRASE,
-            t0 + TRIGGER_COOLDOWN + Duration::from_secs(5)
+            t0 + TRIGGER_COOLDOWN + Duration::from_secs(5),
         ),
         None
     );
@@ -325,13 +407,94 @@ fn detector_extension_does_not_retrigger_and_detects_a_spanning_phrase() {
     )];
     assert_eq!(
         detector.observe(
-            "m",
             &prefixed,
             DEFAULT_PHRASE,
-            t0 + TRIGGER_COOLDOWN + Duration::from_secs(6)
+            t0 + TRIGGER_COOLDOWN + Duration::from_secs(6),
         ),
         None
     );
+}
+
+#[test]
+fn detector_returns_the_newest_trigger_in_one_poll_batch_without_dropping_or_replaying() {
+    let mut detector = Detector::new();
+    let t0 = Instant::now();
+    let seed = vec![mic(0, 1_000, "prime")];
+    assert_eq!(detector.observe(&seed, DEFAULT_PHRASE, t0), None);
+
+    let entries = vec![
+        mic(0, 1_000, "prime"),
+        mic(1_000, 2_000, "let me take a look at first"),
+        mic(2_000, 3_000, "let me take a look at second"),
+    ];
+    let trigger = detector
+        .observe(&entries, DEFAULT_PHRASE, t0 + Duration::from_secs(1))
+        .expect("both fresh entries are evaluated; newest wins");
+    assert_eq!(trigger.question.as_deref(), Some("at second"));
+    assert_eq!(
+        detector.observe(
+            &entries,
+            DEFAULT_PHRASE,
+            t0 + TRIGGER_COOLDOWN + Duration::from_secs(2)
+        ),
+        None,
+        "neither entry in the batch is replayed later"
+    );
+
+    let mut detector = Detector::new();
+    assert_eq!(detector.observe(&seed, DEFAULT_PHRASE, t0), None);
+    let entries = vec![
+        mic(0, 1_000, "prime"),
+        mic(
+            1_000,
+            2_000,
+            "let me take a look at pricing, then let me take a look at billing",
+        ),
+    ];
+    let trigger = detector
+        .observe(&entries, DEFAULT_PHRASE, t0 + Duration::from_secs(1))
+        .expect("the newest phrase occurrence in the same entry wins");
+    assert_eq!(trigger.question.as_deref(), Some("at billing"));
+    assert_eq!(
+        detector.observe(
+            &entries,
+            DEFAULT_PHRASE,
+            t0 + TRIGGER_COOLDOWN + Duration::from_secs(2)
+        ),
+        None,
+        "the batch's multiple occurrences are all consumed"
+    );
+}
+
+#[test]
+fn controller_takes_the_newest_trigger_from_one_batch() {
+    let _lab = LabGuard::enable();
+    let cards = Cards::default();
+    let sink = cards.clone();
+    let agent =
+        Arc::new(FakeAgent::default().with_asks([Ask::Reply("Question: second\nSecond answer.")]));
+    let controller = Controller::new(agent.clone(), Arc::new(move |card| sink.push(card)));
+    let meta = metadata();
+    let t0 = Instant::now();
+    controller.prime("m", &[]);
+    let entries = vec![
+        mic(1_000, 2_000, "let me take a look at first"),
+        mic(2_000, 3_000, "let me take a look at second"),
+    ];
+    assert!(controller.observe("m", &entries, &meta, true, t0));
+    let completed = cards
+        .wait_for(Duration::from_secs(2), |card| {
+            matches!(
+                card,
+                Some(Card {
+                    status: CardStatus::Complete { answer },
+                    ..
+                }) if answer == "Second answer."
+            )
+        })
+        .expect("newest trigger in the batch answers");
+    assert_eq!(completed.unwrap().question.as_deref(), Some("at second"));
+    assert_eq!(agent.asks().len(), 1);
 }
 
 #[test]
@@ -582,6 +745,7 @@ fn failures_flow_to_the_card_and_session_loss_recreates_the_session() {
         (Ask::Fail(Failure::TimedOut), Failure::TimedOut),
         (Ask::Fail(Failure::ModelFailed), Failure::ModelFailed),
         (Ask::Fail(Failure::EmptyAnswer), Failure::EmptyAnswer),
+        (Ask::Fail(Failure::Cancelled), Failure::Cancelled),
     ] {
         let cards = Cards::default();
         let sink = cards.clone();
@@ -817,7 +981,7 @@ fn lab_off_cancels_an_in_flight_request_and_clears_the_card() {
 }
 
 #[test]
-fn app_quit_cancels_work_and_best_effort_interrupts_the_remote_session() {
+fn app_quit_clears_the_card_cancels_work_and_best_effort_interrupts_remote() {
     let _lab = LabGuard::enable();
     let cards = Cards::default();
     let sink = cards.clone();
@@ -828,30 +992,36 @@ fn app_quit_cancels_work_and_best_effort_interrupts_the_remote_session() {
     let entries = vec![mic(0, 1_000, "let me take a look")];
     controller.prime("m", &[]);
     assert!(controller.observe("m", &entries, &meta, true, t0));
+    cards
+        .wait_for(Duration::from_secs(2), |card| card.is_some())
+        .expect("working card");
     let started = Instant::now();
     while agent.asks().is_empty() && started.elapsed() < Duration::from_secs(1) {
         std::thread::sleep(Duration::from_millis(5));
     }
     assert_eq!(agent.asks().len(), 1);
-    assert_eq!(
-        controller
-            .inner
-            .lock()
-            .active
-            .as_ref()
-            .map(|active| active.cancel.load(Ordering::Acquire)),
-        Some(false)
-    );
+    let active = controller
+        .inner
+        .lock()
+        .active
+        .clone()
+        .expect("active request");
+    assert!(!active.cancel.load(Ordering::Acquire));
 
     cancel_all();
+    assert!(active.cancel.load(Ordering::Acquire));
     assert_eq!(
-        controller
-            .inner
-            .lock()
-            .active
-            .as_ref()
-            .map(|active| active.cancel.load(Ordering::Acquire)),
-        Some(true)
+        cards.all().last(),
+        Some(&None),
+        "app quit invokes the card callback to clear the visible card"
+    );
+    let state = controller.inner.lock();
+    assert!(state.card.is_none(), "controller card state clears on quit");
+    assert!(state.active.is_none(), "quit forgets the cancelled request");
+    drop(state);
+    assert!(
+        !controller.observe("m", &entries, &meta, true, t0 + Duration::from_secs(5)),
+        "a quit-halted controller never starts new work"
     );
     let started = Instant::now();
     while !agent.interrupted().contains(&"ses_test".to_owned())
@@ -893,7 +1063,7 @@ fn lab_off_and_meeting_change_invalidate_late_finish_results() {
         controller.inner.finish(
             generation,
             "m",
-            "ses_test",
+            Some(&session("ses_test")),
             Ok("Question: stale\nStale answer."),
         );
         assert_eq!(
@@ -955,6 +1125,175 @@ fn closing_cancels_the_request_and_keeps_the_meeting_session_for_a_later_trigger
     assert_eq!(agent.created().len(), 1);
     assert_eq!(agent.asks().len(), 2);
     assert_eq!(agent.asks()[0].0, agent.asks()[1].0);
+}
+
+#[test]
+fn superseded_trigger_never_interrupts_a_newer_prompt() {
+    let _lab = LabGuard::enable();
+    let cards = Cards::default();
+    let sink = cards.clone();
+    let gate = Arc::new(Gate::default());
+    let agent = Arc::new(
+        FakeAgent::default()
+            .with_interrupt_gate(gate.clone())
+            .with_asks([
+                Ask::WaitCancel,
+                Ask::Reply("Question: third\nThird answer."),
+            ]),
+    );
+    let controller = Controller::new(agent.clone(), Arc::new(move |card| sink.push(card)));
+    let meta = metadata();
+    let t0 = Instant::now();
+    controller.prime("m", &[]);
+    let mut entries = vec![mic(0, 1_000, "let me take a look at first")];
+    assert!(controller.observe("m", &entries, &meta, true, t0));
+    wait_until(|| !agent.asks().is_empty());
+
+    // T2 supersedes T1 and blocks inside its interrupt of T1's shared session.
+    entries.push(mic(2_000, 3_000, "let me take a look at second"));
+    assert!(controller.observe(
+        "m",
+        &entries,
+        &meta,
+        true,
+        t0 + TRIGGER_COOLDOWN + Duration::from_secs(1)
+    ));
+    assert!(gate.wait_entered(), "T2 reached its interrupt");
+    // T3 supersedes T2 before T2 ever posts a prompt.
+    entries.push(mic(4_000, 5_000, "let me take a look at third"));
+    assert!(controller.observe(
+        "m",
+        &entries,
+        &meta,
+        true,
+        t0 + 2 * TRIGGER_COOLDOWN + Duration::from_secs(2)
+    ));
+    gate.release();
+    cards
+        .wait_for(Duration::from_secs(2), |card| {
+            matches!(
+                card,
+                Some(Card {
+                    status: CardStatus::Complete { answer },
+                    ..
+                }) if answer == "Third answer."
+            )
+        })
+        .expect("T3 answers after the superseded interrupt");
+    let asks = agent.asks();
+    assert_eq!(asks.len(), 2, "T2 never prompted: {asks:?}");
+    assert!(asks[1].1.contains("at third"));
+    assert_eq!(agent.interrupted(), vec!["ses_test"]);
+    assert_eq!(
+        agent.events(),
+        vec![
+            "ask ses_test".to_owned(),
+            "interrupt ses_test".to_owned(),
+            "ask ses_test".to_owned()
+        ],
+        "the stale interrupt is ordered before T3's prompt"
+    );
+}
+
+#[test]
+fn trigger_superseded_while_creating_the_session_never_prompts() {
+    let _lab = LabGuard::enable();
+    let cards = Cards::default();
+    let sink = cards.clone();
+    let gate = Arc::new(Gate::default());
+    let agent = Arc::new(
+        FakeAgent::default()
+            .with_create_gate(gate.clone())
+            .with_asks([Ask::Reply("Question: third\nThird answer.")]),
+    );
+    let controller = Controller::new(agent.clone(), Arc::new(move |card| sink.push(card)));
+    let meta = metadata();
+    let t0 = Instant::now();
+    controller.prime("m", &[]);
+    let mut entries = vec![mic(0, 1_000, "let me take a look at second")];
+    assert!(controller.observe("m", &entries, &meta, true, t0));
+    assert!(gate.wait_entered(), "T2 is still creating its session");
+    entries.push(mic(2_000, 3_000, "let me take a look at third"));
+    assert!(controller.observe(
+        "m",
+        &entries,
+        &meta,
+        true,
+        t0 + TRIGGER_COOLDOWN + Duration::from_secs(1)
+    ));
+    gate.release();
+    cards
+        .wait_for(Duration::from_secs(2), |card| {
+            matches!(
+                card,
+                Some(Card {
+                    status: CardStatus::Complete { answer },
+                    ..
+                }) if answer == "Third answer."
+            )
+        })
+        .expect("T3 reuses the session created by the superseded T2");
+    let asks = agent.asks();
+    assert_eq!(asks.len(), 1);
+    assert!(asks[0].1.contains("at third"));
+    assert_eq!(agent.created().len(), 1);
+    assert!(agent.interrupted().is_empty());
+}
+
+#[test]
+fn dismiss_then_immediate_retrigger_orders_the_delayed_interrupt_before_the_prompt() {
+    let _lab = LabGuard::enable();
+    let cards = Cards::default();
+    let sink = cards.clone();
+    let gate = Arc::new(Gate::default());
+    let agent = Arc::new(
+        FakeAgent::default()
+            .with_interrupt_gate(gate.clone())
+            .with_asks([
+                Ask::WaitCancel,
+                Ask::Reply("Question: retriggered\nSecond answer."),
+            ]),
+    );
+    let controller = Controller::new(agent.clone(), Arc::new(move |card| sink.push(card)));
+    let meta = metadata();
+    let t0 = Instant::now();
+    controller.prime("m", &[]);
+    let mut entries = vec![mic(0, 1_000, "let me take a look at first")];
+    assert!(controller.observe("m", &entries, &meta, true, t0));
+    wait_until(|| !agent.asks().is_empty());
+
+    controller.dismiss();
+    assert!(gate.wait_entered(), "dismiss's interrupt is delayed");
+    entries.push(mic(2_000, 3_000, "let me take a look at second"));
+    assert!(controller.observe(
+        "m",
+        &entries,
+        &meta,
+        true,
+        t0 + TRIGGER_COOLDOWN + Duration::from_secs(1)
+    ));
+    gate.release();
+    cards
+        .wait_for(Duration::from_secs(2), |card| {
+            matches!(
+                card,
+                Some(Card {
+                    status: CardStatus::Complete { answer },
+                    ..
+                }) if answer == "Second answer."
+            )
+        })
+        .expect("retrigger answers after the delayed dismiss interrupt");
+    assert_eq!(
+        agent.events(),
+        vec![
+            "ask ses_test".to_owned(),
+            "interrupt ses_test".to_owned(),
+            "ask ses_test".to_owned()
+        ],
+        "the delayed interrupt cannot land after the new prompt"
+    );
+    assert_eq!(agent.interrupted(), vec!["ses_test"]);
 }
 
 #[path = "tests/lifecycle.rs"]

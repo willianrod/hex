@@ -690,24 +690,13 @@ impl Pill {
         std::thread::spawn(move || {
             let mut reader = meeting::TranscriptReader::default();
             let mut radar_session = meeting::radar::RadarSession::new();
-            let mut controller: Option<meeting::research::Controller> = None;
-            let mut installed = false;
+            let mut research = research::Ticker::default();
             while pill.records(&id) {
                 std::thread::sleep(Duration::from_secs(1));
                 let visible = pill.reconcile().as_ref() == Some(&id);
                 let lab_on = crate::labs::meeting_research();
                 let stopping = pill.lock().stopping(&id);
-                if stopping {
-                    if let Some(current) = controller.take() {
-                        current.halt();
-                    }
-                } else if !lab_on && let Some(current) = &controller {
-                    current.lab_off();
-                }
-                if (!lab_on || stopping) && installed {
-                    research::uninstall(&pill.handle);
-                    installed = false;
-                }
+                research.sync(&pill.handle, lab_on, stopping);
                 let (entries, changed) = match reader.read_shared(&id) {
                     Ok(read) => read,
                     Err(error) => {
@@ -716,30 +705,7 @@ impl Pill {
                     }
                 };
                 if lab_on && !stopping {
-                    let mut fresh = false;
-                    if controller.is_none() {
-                        let current = meeting::research::Controller::new(
-                            std::sync::Arc::new(meeting::research::opencode::OpenCodeAgent::new()),
-                            research::card_callback(pill.handle.clone()),
-                        );
-                        current.prime(&id, &entries);
-                        controller = Some(current);
-                        fresh = true;
-                    }
-                    if !installed && let Some(current) = &controller {
-                        research::install(&pill.handle, current.clone(), &id);
-                        installed = true;
-                    }
-                    if !fresh && let Some(current) = &controller {
-                        let title = pill
-                            .lock()
-                            .recording
-                            .as_ref()
-                            .map(|recording| recording.title.clone())
-                            .unwrap_or_default();
-                        let metadata = meeting::research::load_metadata(&id, &title);
-                        current.observe(&id, &entries, &metadata, true, Instant::now());
-                    }
+                    research.observe(&pill, &id, &entries);
                 }
                 let radar_update = radar_session.observe(&id, &entries, changed);
                 if !visible || (!changed && radar_update.is_none()) {
@@ -774,12 +740,7 @@ impl Pill {
                     }
                 });
             }
-            if installed {
-                research::uninstall(&pill.handle);
-            }
-            if let Some(controller) = controller {
-                controller.halt();
-            }
+            research.stop(&pill.handle);
         });
     }
 }
@@ -811,8 +772,11 @@ impl MeetingCapsules {
                 // recording of the screen leaves them out, as far as the OS can.
                 .options(rune::OverlayOptions {
                     exclude_from_capture: capsule_exclude_from_capture(),
-                    keys: if cfg!(target_os = "macos") {
-                        rune::KeyPolicy::OnDemand
+                    // The research card lives on the recording capsule;
+                    // only there, and only while its lab is on, does Escape
+                    // need capsule keys. Other capsules keep KeyPolicy::None.
+                    keys: if recording {
+                        research::capsule_key_policy()
                     } else {
                         rune::KeyPolicy::None
                     },
@@ -822,12 +786,13 @@ impl MeetingCapsules {
                 // at rest (same as every other Hex overlay).
                 .release_gpu_when_hidden();
             let spec = if recording {
-                spec.compositor(waveform::Ink::default())
+                spec.on_key(research::overlay_key)
+                    .compositor(waveform::Ink::default())
             } else {
                 spec
             };
             let handle = app.overlay(
-                spec.on_key(research::overlay_key).poll(poll),
+                spec.poll(poll),
                 Capsule {
                     state: State::Empty,
                     presentation: Default::default(),
@@ -3357,7 +3322,7 @@ mod tests {
             eprintln!("skipping research card golden: no GPU adapter");
             return;
         };
-        let _lab = research::TestLab::enable();
+        let _lab = crate::meeting::research::LabGuard::enable();
         let folder = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/golden");
         let mut misses = Vec::new();
         for dark in [false, true] {

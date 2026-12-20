@@ -3,46 +3,15 @@
 //! capsule's overlay window, corner, non-activating behavior, and capture
 //! exclusion.
 
-use rune::{Cursor, El, ScrollSpec, Tx, col, row, text};
-use rune_kit::{Button, ButtonVariant, ScrollBar as _};
+use rune::{El, ScrollSpec, Tx, col, row, text};
+use rune_kit::ScrollBar as _;
 
-use super::super::controls::{CAPSULE, Paint, PushSize, status_dot};
+use super::super::controls::{Paint, status_dot};
 use super::Capsule;
 use super::metrics::{CARD_PAD, PANEL_RADIUS, PANEL_WIDTH, RESEARCH_ANSWER_MAX_HEIGHT};
 use crate::desktop::i18n::tr;
-use crate::meeting::research::{CardStatus, CardUpdate, Failure};
+use crate::meeting::research::{CardStatus, CardUpdate, Failure, lab_enabled};
 use std::sync::Arc;
-
-#[cfg(test)]
-thread_local! {
-    static TEST_LAB: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
-}
-
-#[cfg(test)]
-pub(super) struct TestLab;
-
-#[cfg(test)]
-impl TestLab {
-    pub(super) fn enable() -> Self {
-        TEST_LAB.with(|lab| lab.set(true));
-        Self
-    }
-}
-
-#[cfg(test)]
-impl Drop for TestLab {
-    fn drop(&mut self) {
-        TEST_LAB.with(|lab| lab.set(false));
-    }
-}
-
-fn lab_enabled() -> bool {
-    #[cfg(test)]
-    if TEST_LAB.with(|lab| lab.get()) {
-        return true;
-    }
-    crate::labs::meeting_research()
-}
 
 #[derive(Default)]
 pub(super) struct State {
@@ -88,10 +57,23 @@ impl Capsule {
     }
 }
 
+/// Capsule key policy: only a dev macOS build with Labs › Meeting research
+/// on needs capsule keys for Escape-to-close; stable builds and lab-off
+/// keep the capsule's original non-key behavior. The lab descriptor already
+/// restricts availability to macOS developer builds.
+pub(super) fn capsule_key_policy() -> rune::KeyPolicy {
+    if lab_enabled() {
+        rune::KeyPolicy::OnDemand
+    } else {
+        rune::KeyPolicy::None
+    }
+}
+
 /// Escape closes the research card while the capsule overlay has focus,
-/// without closing the recording capsule itself.
+/// without closing the recording capsule itself. Inert while the lab is off.
 pub(super) fn overlay_key(capsule: &mut Capsule, event: &rune::KeyEvent, tx: &mut Tx) -> bool {
-    if event.key == rune::Key::Escape
+    if lab_enabled()
+        && event.key == rune::Key::Escape
         && matches!(
             capsule.state,
             super::State::Recording {
@@ -124,14 +106,9 @@ fn failure_copy(failure: Failure) -> String {
 }
 
 fn close_button(p: Paint) -> El {
-    Button::new(tr("Close"))
-        .variant(ButtonVariant::Neutral)
-        .build_small_push(p.k)
-        .key("research-close")
-        .radius(CAPSULE.inner(CAPSULE.button_inset))
-        .cursor(Cursor::Pointer)
-        .no_window_drag()
-        .on_press(|c: &mut Capsule, tx: &mut Tx| c.dismiss_research(tx))
+    super::stack::card_button(p, "research-close", tr("Close"), false, |c, tx| {
+        c.dismiss_research(tx)
+    })
 }
 
 /// Renders the active research card, if the lab is on and a card is shown.
@@ -238,6 +215,93 @@ pub(super) fn card(p: Paint, capsule: &Capsule) -> Option<El> {
     Some(super::stack::card_shell(p, body))
 }
 
+/// Per-recording research wiring driven by the capsule's one-second tick:
+/// creates the controller, installs its card callback, feeds transcript
+/// observations with meeting metadata, and tears everything down on stop or
+/// lab off.
+#[derive(Default)]
+pub(super) struct Ticker {
+    controller: Option<crate::meeting::research::Controller>,
+    installed: bool,
+}
+
+impl Ticker {
+    /// Reconciles the controller with stopping and the lab gate before the
+    /// transcript read; a read error never skips teardown.
+    pub(super) fn sync(
+        &mut self,
+        handle: &rune::OverlayHandle<Capsule>,
+        lab_on: bool,
+        stopping: bool,
+    ) {
+        if stopping {
+            if let Some(current) = self.controller.take() {
+                current.halt();
+            }
+        } else if !lab_on && let Some(current) = &self.controller {
+            current.lab_off();
+        }
+        if (!lab_on || stopping) && self.installed {
+            uninstall(handle);
+            self.installed = false;
+        }
+    }
+
+    /// Feeds one transcript observation while the lab is on and the
+    /// recording is live.
+    pub(super) fn observe(
+        &mut self,
+        pill: &super::Pill,
+        meeting_id: &str,
+        entries: &[crate::meeting::TranscriptEntry],
+    ) {
+        let mut fresh = false;
+        if self.controller.is_none() {
+            let current = crate::meeting::research::Controller::new(
+                Arc::new(crate::meeting::research::opencode::OpenCodeAgent::new()),
+                card_callback(pill.handle.clone()),
+            );
+            current.prime(meeting_id, entries);
+            self.controller = Some(current);
+            fresh = true;
+        }
+        if !self.installed
+            && let Some(current) = &self.controller
+        {
+            install(&pill.handle, current.clone(), meeting_id);
+            self.installed = true;
+        }
+        if !fresh && let Some(current) = &self.controller {
+            let title = pill
+                .lock()
+                .recording
+                .as_ref()
+                .map(|recording| recording.title.clone())
+                .unwrap_or_default();
+            let metadata = crate::meeting::research::load_metadata(meeting_id, &title);
+            current.observe(
+                meeting_id,
+                entries,
+                &metadata,
+                true,
+                std::time::Instant::now(),
+            );
+        }
+    }
+
+    /// Tears down the overlay controller and card when the recording loop
+    /// exits.
+    pub(super) fn stop(&mut self, handle: &rune::OverlayHandle<Capsule>) {
+        if self.installed {
+            uninstall(handle);
+            self.installed = false;
+        }
+        if let Some(controller) = self.controller.take() {
+            controller.halt();
+        }
+    }
+}
+
 /// Wires the capsule's live controller and card callback for one recording.
 /// The controller runs every OpenCode request off the UI thread.
 pub(super) fn install(
@@ -324,6 +388,7 @@ mod tests {
 
     use super::*;
     use crate::app_settings::MeetingIndicatorCorner;
+    use crate::meeting::research::LabGuard;
     use crate::rune_ui::meeting_capsules::recording_switches;
     use crate::rune_ui::meeting_capsules::tests::runtime;
     use crate::rune_ui::meeting_capsules::{Kind, Recording};
@@ -363,7 +428,7 @@ mod tests {
 
     #[test]
     fn a_research_card_shows_question_working_state_and_named_close_control() {
-        let _lab = TestLab::enable();
+        let _lab = LabGuard::enable();
         let (mut rt, _, _) = runtime(
             live_recording(),
             false,
@@ -423,7 +488,7 @@ mod tests {
 
     #[test]
     fn a_long_answer_scrolls_inside_a_bounded_card_in_every_corner() {
-        let _lab = TestLab::enable();
+        let _lab = LabGuard::enable();
         let answer = (0..40)
             .map(|index| format!("Line {index}: the answer continues with details."))
             .collect::<Vec<_>>()
@@ -491,7 +556,7 @@ mod tests {
 
     #[test]
     fn failure_card_shows_clear_message_and_nothing_renders_when_lab_is_off() {
-        let _lab = TestLab::enable();
+        let _lab = LabGuard::enable();
         let (mut rt, _, _) = runtime(
             live_recording(),
             false,
@@ -551,7 +616,7 @@ mod tests {
 
     #[test]
     fn card_header_falls_back_to_researching_only_while_working() {
-        let _lab = TestLab::enable();
+        let _lab = LabGuard::enable();
         let size = recording_switches::fixed_window_with(
             0.0,
             super::super::metrics::WindowLabs {
@@ -639,7 +704,7 @@ mod tests {
 
     #[test]
     fn old_card_callbacks_are_ignored_after_stopping_or_leaving_recording() {
-        let _lab = TestLab::enable();
+        let _lab = LabGuard::enable();
         let size = research_size();
         let (mut rt, _, _) = runtime(live_recording(), false, true, size);
         let controller = test_controller();
@@ -695,7 +760,7 @@ mod tests {
 
     #[test]
     fn research_card_and_work_survive_call_ended_hide_and_keep_recording() {
-        let _lab = TestLab::enable();
+        let _lab = LabGuard::enable();
         let size = research_size();
         let (mut rt, _, _) = runtime(live_recording(), false, true, size);
         let controller = test_controller();
@@ -764,7 +829,7 @@ mod tests {
 
     #[test]
     fn close_and_new_trigger_reject_stale_completion_updates() {
-        let _lab = TestLab::enable();
+        let _lab = LabGuard::enable();
         let size = research_size();
         let (mut rt, _, _) = runtime(live_recording(), false, true, size);
         let controller = test_controller();
@@ -827,7 +892,7 @@ mod tests {
 
     #[test]
     fn escape_closes_the_focused_research_card_without_closing_the_recording() {
-        let _lab = TestLab::enable();
+        let _lab = LabGuard::enable();
         let size = research_size();
         let (mut rt, _, _) = runtime(live_recording(), false, true, size);
         rt.on_key = Some(super::overlay_key);
@@ -867,6 +932,43 @@ mod tests {
     }
 
     #[test]
+    fn capsule_keys_follow_the_research_lab_and_escape_is_inert_while_off() {
+        let size = research_size();
+        let (mut rt, _, _) = runtime(live_recording(), false, true, size);
+        rt.on_key = Some(super::overlay_key);
+        rt.update(|capsule, _| {
+            capsule.research.card = Some(crate::meeting::research::Card {
+                question: Some("Stay open?".into()),
+                status: crate::meeting::research::CardStatus::Working,
+            });
+        });
+        frame_n(&mut rt, 4);
+        assert_eq!(super::capsule_key_policy(), rune::KeyPolicy::None);
+        rt.key(rune::KeyEvent {
+            key: rune::Key::Escape,
+            mods: rune::Mods::default(),
+        });
+        frame_n(&mut rt, 2);
+        assert!(
+            rt.state.research.card.is_some(),
+            "Escape is inert while the lab is off"
+        );
+
+        let _lab = LabGuard::enable();
+        assert_eq!(
+            super::capsule_key_policy(),
+            rune::KeyPolicy::OnDemand,
+            "only an enabled research lab asks the capsule for keys"
+        );
+        rt.key(rune::KeyEvent {
+            key: rune::Key::Escape,
+            mods: rune::Mods::default(),
+        });
+        frame_n(&mut rt, 2);
+        assert!(rt.state.research.card.is_none());
+    }
+
+    #[test]
     fn research_card_inherits_capsule_capture_exclusion_and_overlays_opt_in() {
         #[cfg(hex_capture)]
         {
@@ -880,7 +982,7 @@ mod tests {
         #[cfg(not(hex_capture))]
         assert!(super::super::capsule_exclude_from_capture());
 
-        let _lab = TestLab::enable();
+        let _lab = LabGuard::enable();
         let size = recording_switches::fixed_window_with(
             0.0,
             super::super::metrics::WindowLabs {
@@ -904,7 +1006,7 @@ mod tests {
 
     #[test]
     fn stopping_the_recording_clears_the_card_and_the_window_has_room_for_it() {
-        let _lab = TestLab::enable();
+        let _lab = LabGuard::enable();
         let base = recording_switches::fixed_window_with(
             0.0,
             super::super::metrics::WindowLabs {

@@ -19,6 +19,9 @@ use super::{MeetingManifest, Speakers, TranscriptEntry};
 mod context;
 mod detector;
 pub mod opencode;
+mod request;
+
+pub use request::{Deadline, Failure, RequestContext, SessionId};
 
 #[cfg(test)]
 static TEST_LAB: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
@@ -74,54 +77,6 @@ pub const REQUEST_TIMEOUT: Duration = Duration::from_secs(120);
 
 /// Best-effort remote interrupt wait when Hex quits.
 const QUIT_INTERRUPT_BUDGET: Duration = Duration::from_secs(2);
-
-/// One absolute deadline shared by every stage of a research request.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct Deadline {
-    at: Instant,
-}
-
-impl Deadline {
-    pub fn after(timeout: Duration) -> Self {
-        Self {
-            at: Instant::now() + timeout,
-        }
-    }
-
-    pub fn remaining(self) -> Duration {
-        self.at.saturating_duration_since(Instant::now())
-    }
-
-    pub fn expired(self) -> bool {
-        self.remaining().is_zero()
-    }
-
-    pub(super) fn capped(self, budget: Duration) -> Self {
-        Self {
-            at: self.at.min(Instant::now() + budget),
-        }
-    }
-}
-
-/// Whether a research request at this cancel token must stop now.
-pub(super) fn cancelled(cancel: &AtomicBool) -> bool {
-    cancel.load(Ordering::Acquire) || !lab_enabled() || crate::desktop::process_exit::quitting()
-}
-
-/// A friendly failure class the card renders in the interface language.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum Failure {
-    NotRunning,
-    Outdated,
-    SessionFailed,
-    RequestFailed,
-    WorkspaceUnavailable,
-    ModelFailed,
-    EmptyAnswer,
-    TimedOut,
-    SessionLost,
-    Cancelled,
-}
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum CardStatus {
@@ -195,40 +150,49 @@ pub trait Agent: Send + Sync {
     fn create_session(
         &self,
         title: &str,
-        deadline: Deadline,
-        cancelled: &AtomicBool,
-    ) -> Result<String, Failure>;
+        request: RequestContext<'_>,
+    ) -> Result<SessionId, Failure>;
 
     fn ask(
         &self,
-        session: &str,
+        session: &SessionId,
         prompt: &str,
-        deadline: Deadline,
-        cancelled: &AtomicBool,
+        request: RequestContext<'_>,
     ) -> Result<String, Failure>;
 
-    fn interrupt(&self, session: &str);
+    fn interrupt(&self, session: &SessionId);
 }
 
 struct ActiveRequest {
     agent: Arc<dyn Agent>,
     cancel: AtomicBool,
-    session: Mutex<Option<String>>,
+    session: Mutex<Option<SessionId>>,
+    /// Set once the worker reaches its prompt so cancelling a request that
+    /// never started never interrupts the shared session.
+    prompted: AtomicBool,
 }
 
 impl ActiveRequest {
-    fn session(&self) -> Option<String> {
+    fn session(&self) -> Option<SessionId> {
         self.session
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .clone()
     }
 
-    fn set_session(&self, session: &str) {
+    fn set_session(&self, session: &SessionId) {
         *self
             .session
             .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(session.to_owned());
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(session.clone());
+    }
+
+    fn mark_prompted(&self) {
+        self.prompted.store(true, Ordering::Release);
+    }
+
+    fn has_prompted(&self) -> bool {
+        self.prompted.load(Ordering::Acquire)
     }
 }
 
@@ -236,10 +200,22 @@ impl ActiveRequest {
 struct State {
     meeting_id: Option<String>,
     detector: Detector,
-    session: Option<String>,
+    session: Option<SessionId>,
     active: Option<Arc<ActiveRequest>>,
     card: Option<Card>,
     generation: u64,
+    /// A cancelled request may still be running remotely on this shared
+    /// session; the next prompt interrupts it before posting its own.
+    pending_interrupt: Option<SessionId>,
+}
+
+struct InterruptTarget {
+    agent: Arc<dyn Agent>,
+    session: SessionId,
+    /// Once a request at or after this generation has prompted the same
+    /// shared session, this interrupt is obsolete: the newer request
+    /// interrupted the old run before posting its own prompt.
+    before_generation: u64,
 }
 
 struct ControllerInner {
@@ -252,6 +228,10 @@ struct ControllerInner {
     /// Serializes lazy session creation so concurrent triggers for one
     /// meeting still reuse a single research session.
     session_create: Mutex<()>,
+    /// Serializes prompt submission and remote interrupts for the shared
+    /// meeting session so a delayed interrupt never lands after a newer
+    /// prompt.
+    remote_gate: Mutex<()>,
 }
 
 static CONTROLLERS: Mutex<Vec<Weak<ControllerInner>>> = Mutex::new(Vec::new());
@@ -275,22 +255,57 @@ impl ControllerInner {
         (self.on_card)(CardUpdate { generation, card });
     }
 
-    /// Cancels and forgets the active request, invalidating any late result.
-    /// Returns the remote session to interrupt when one may be running.
-    fn cancel_active(state: &mut State) -> Option<(Arc<dyn Agent>, String)> {
+    /// Advances the generation, cancels and forgets the active request, and
+    /// records that its shared session needs an interrupt when it may have
+    /// reached its prompt.
+    fn cancel_active(state: &mut State) -> Option<InterruptTarget> {
         state.generation = state.generation.wrapping_add(1);
         let active = state.active.take()?;
         active.cancel.store(true, Ordering::Release);
-        active
-            .session()
-            .map(|session| (Arc::clone(&active.agent), session))
+        let session = active.session()?;
+        if !active.has_prompted() {
+            return None;
+        }
+        state.pending_interrupt = Some(session.clone());
+        Some(InterruptTarget {
+            agent: Arc::clone(&active.agent),
+            session,
+            before_generation: state.generation,
+        })
+    }
+
+    /// Sends an interrupt under the remote gate, skipping it once a newer
+    /// request on the same shared session has taken over.
+    fn spawn_interrupt(self: &Arc<Self>, target: InterruptTarget) {
+        let inner = Arc::clone(self);
+        let _ = std::thread::Builder::new()
+            .name("hex-meeting-research-interrupt".into())
+            .spawn(move || {
+                let _gate = inner
+                    .remote_gate
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                {
+                    let state = inner.lock();
+                    if state.generation > target.before_generation
+                        && state.session.as_ref() == Some(&target.session)
+                    {
+                        return;
+                    }
+                }
+                target.agent.interrupt(&target.session);
+                let mut state = inner.lock();
+                if state.pending_interrupt.as_ref() == Some(&target.session) {
+                    state.pending_interrupt = None;
+                }
+            });
     }
 
     fn finish(
-        &self,
+        self: &Arc<Self>,
         generation: u64,
         meeting_id: &str,
-        session: &str,
+        session: Option<&SessionId>,
         result: Result<&str, Failure>,
     ) {
         let (notify, interrupt) = {
@@ -312,14 +327,20 @@ impl ControllerInner {
                     card
                 }
                 Err(failure) => {
-                    if failure == Failure::SessionLost && state.session.as_deref() == Some(session)
-                    {
-                        state.session = None;
-                    }
-                    if failure == Failure::TimedOut && state.session.as_deref() == Some(session) {
-                        state.session = None;
-                        if !session.is_empty() {
-                            interrupt = Some((Arc::clone(&self.agent), session.to_owned()));
+                    if let Some(session) = session {
+                        if failure == Failure::SessionLost
+                            && state.session.as_ref() == Some(session)
+                        {
+                            state.session = None;
+                        }
+                        if failure == Failure::TimedOut && state.session.as_ref() == Some(session) {
+                            state.session = None;
+                            state.pending_interrupt = None;
+                            interrupt = Some(InterruptTarget {
+                                agent: Arc::clone(&self.agent),
+                                session: session.clone(),
+                                before_generation: state.generation,
+                            });
                         }
                     }
                     let mut card = state
@@ -333,18 +354,18 @@ impl ControllerInner {
             state.card = Some(card.clone());
             (Some(card), interrupt)
         };
-        if let Some((agent, session)) = interrupt {
-            interrupt_async(agent, session);
+        if let Some(target) = interrupt {
+            self.spawn_interrupt(target);
         }
         if let Some(card) = notify {
             self.notify(generation, Some(card));
         }
     }
 
-    /// Turns matching off immediately: cancels in-flight work, clears the
-    /// card, and resets the detector so re-enabling never replays old speech.
-    /// Returns the remote session to interrupt when one may be running.
-    fn lab_off_now(&self) -> Option<(Arc<dyn Agent>, String)> {
+    /// Turns matching off immediately: cancels in-flight work, interrupts
+    /// its remote session, clears the card, and resets the detector so
+    /// re-enabling never replays old speech.
+    fn lab_off_now(self: &Arc<Self>) {
         let (generation, cleared, interrupt) = {
             let mut state = self.lock();
             state.detector.reset();
@@ -353,10 +374,31 @@ impl ControllerInner {
             let cleared = state.card.take().is_some();
             (generation, cleared, interrupt)
         };
+        if let Some(target) = interrupt {
+            self.spawn_interrupt(target);
+        }
         if cleared {
             self.notify(generation, None);
         }
-        interrupt
+    }
+
+    /// Halts for app quit, cancels in-flight work, and clears the card
+    /// callback. Remote interrupts are gathered by [`cancel_all`] and bounded
+    /// by its quit budget.
+    fn quit_now(self: &Arc<Self>) {
+        let (generation, cleared) = {
+            let mut state = self.lock();
+            self.halted.store(true, Ordering::Release);
+            state.detector.reset();
+            let _ = ControllerInner::cancel_active(&mut state);
+            state.pending_interrupt = None;
+            let generation = state.generation;
+            let cleared = state.card.take().is_some();
+            (generation, cleared)
+        };
+        if cleared {
+            self.notify(generation, None);
+        }
     }
 }
 
@@ -367,7 +409,13 @@ struct Plan {
     deadline: Deadline,
     prompt: String,
     title: String,
-    card: Card,
+}
+
+impl Plan {
+    fn is_current(&self, state: &State) -> bool {
+        state.generation == self.generation
+            && state.meeting_id.as_deref() == Some(self.meeting_id.as_str())
+    }
 }
 
 /// The per-meeting research session controller: owns the spoken detector,
@@ -386,6 +434,7 @@ impl Controller {
             state: Mutex::new(State::default()),
             halted: AtomicBool::new(false),
             session_create: Mutex::new(()),
+            remote_gate: Mutex::new(()),
         });
         register_controller(&inner);
         Self { inner }
@@ -400,7 +449,7 @@ impl Controller {
     pub fn prime(&self, meeting_id: &str, entries: &[TranscriptEntry]) {
         let mut state = self.inner.lock();
         state.meeting_id = Some(meeting_id.to_owned());
-        state.detector.prime(meeting_id, entries);
+        state.detector.prime(entries);
     }
 
     /// Observes the live transcript. Returns true when a new research request
@@ -419,10 +468,9 @@ impl Controller {
             return false;
         }
         let lab_on = lab_on && lab_enabled();
-        let mut interrupt: Option<(Arc<dyn Agent>, String)> = None;
+        let mut interrupt = None;
         let mut clear = None;
         let mut working_update = None;
-        let mut previous_session = None;
         let plan = {
             let mut state = self.inner.lock();
             if !lab_on {
@@ -438,21 +486,16 @@ impl Controller {
                     interrupt = ControllerInner::cancel_active(&mut state);
                     state.meeting_id = Some(meeting_id.to_owned());
                     state.session = None;
+                    state.pending_interrupt = None;
                     state.detector.reset();
                     let generation = state.generation;
                     if state.card.take().is_some() {
                         clear = Some(generation);
                     }
                 }
-                let trigger = state
-                    .detector
-                    .observe(meeting_id, entries, DEFAULT_PHRASE, now);
+                let trigger = state.detector.observe(entries, DEFAULT_PHRASE, now);
                 trigger.map(|trigger| {
-                    if let Some(active) = state.active.take() {
-                        active.cancel.store(true, Ordering::Release);
-                        previous_session = active.session().or_else(|| state.session.clone());
-                    }
-                    state.generation = state.generation.wrapping_add(1);
+                    let _ = ControllerInner::cancel_active(&mut state);
                     let generation = state.generation;
                     let explicit = trigger
                         .question
@@ -467,6 +510,7 @@ impl Controller {
                         agent: Arc::clone(&self.inner.agent),
                         cancel: AtomicBool::new(false),
                         session: Mutex::new(state.session.clone()),
+                        prompted: AtomicBool::new(false),
                     });
                     state.active = Some(Arc::clone(&request));
                     state.card = Some(card.clone());
@@ -481,16 +525,15 @@ impl Controller {
                         deadline: Deadline::after(REQUEST_TIMEOUT),
                         prompt,
                         title,
-                        card,
                     }
                 })
             }
         };
-        if let Some((agent, session)) = interrupt {
-            interrupt_async(agent, session);
-        }
         if let Some(generation) = clear {
             self.inner.notify(generation, None);
+        }
+        if let Some(target) = interrupt {
+            self.inner.spawn_interrupt(target);
         }
         let Some(plan) = plan else {
             return false;
@@ -500,10 +543,9 @@ impl Controller {
         }
         register_active(&plan.request);
         let inner = Arc::clone(&self.inner);
-        let interrupt_session = previous_session;
         let _ = std::thread::Builder::new()
             .name("hex-meeting-research".into())
-            .spawn(move || run_request(inner, plan, interrupt_session));
+            .spawn(move || run_request(inner, plan));
         true
     }
 
@@ -519,8 +561,8 @@ impl Controller {
             let interrupt = ControllerInner::cancel_active(&mut state);
             (state.generation, interrupt)
         };
-        if let Some((agent, session)) = interrupt {
-            interrupt_async(agent, session);
+        if let Some(target) = interrupt {
+            self.inner.spawn_interrupt(target);
         }
         generation
     }
@@ -535,10 +577,11 @@ impl Controller {
             state.detector.reset();
             state.session = None;
             state.meeting_id = None;
+            state.pending_interrupt = None;
             interrupt
         };
-        if let Some((agent, session)) = interrupt {
-            interrupt_async(agent, session);
+        if let Some(target) = interrupt {
+            self.inner.spawn_interrupt(target);
         }
     }
 
@@ -553,16 +596,8 @@ impl Controller {
     /// in-flight work, invalidates late results, clears the card, and resets
     /// the detector so re-enabling never replays old speech.
     pub fn lab_off(&self) {
-        if let Some((agent, session)) = self.inner.lab_off_now() {
-            interrupt_async(agent, session);
-        }
+        self.inner.lab_off_now();
     }
-}
-
-fn interrupt_async(agent: Arc<dyn Agent>, session: String) {
-    let _ = std::thread::Builder::new()
-        .name("hex-meeting-research-interrupt".into())
-        .spawn(move || agent.interrupt(&session));
 }
 
 fn research_title(meeting_title: &str) -> String {
@@ -574,11 +609,34 @@ fn research_title(meeting_title: &str) -> String {
     }
 }
 
-fn run_request(inner: Arc<ControllerInner>, plan: Plan, interrupt_session: Option<String>) {
-    if let Some(session) = interrupt_session {
-        inner.agent.interrupt(&session);
+/// Interrupts a shared session still running a cancelled request before
+/// this plan posts its own prompt. Serialized by the remote gate and skipped
+/// when the plan was superseded first.
+fn interrupt_pending(inner: &Arc<ControllerInner>, plan: &Plan, context: RequestContext<'_>) {
+    let _gate = inner
+        .remote_gate
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let pending = {
+        let state = inner.lock();
+        if !plan.is_current(&state) || context.stopped() {
+            return;
+        }
+        state.pending_interrupt.clone()
+    };
+    let Some(session) = pending else {
+        return;
+    };
+    inner.agent.interrupt(&session);
+    let mut state = inner.lock();
+    if state.pending_interrupt.as_ref() == Some(&session) {
+        state.pending_interrupt = None;
     }
-    if cancelled(&plan.request.cancel) {
+}
+
+fn run_request(inner: Arc<ControllerInner>, plan: Plan) {
+    let context = RequestContext::new(plan.deadline, &plan.request.cancel, &inner.remote_gate);
+    if context.stopped() {
         return;
     }
     let session = {
@@ -588,52 +646,40 @@ fn run_request(inner: Arc<ControllerInner>, plan: Plan, interrupt_session: Optio
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         let existing = {
             let state = inner.lock();
-            if state.generation != plan.generation
-                || state.meeting_id.as_deref() != Some(&plan.meeting_id)
-            {
+            if !plan.is_current(&state) {
                 return;
             }
             state.session.clone()
         };
         match existing {
             Some(session) => session,
-            None => {
-                match inner
-                    .agent
-                    .create_session(&plan.title, plan.deadline, &plan.request.cancel)
-                {
-                    Ok(session) => {
-                        let mut state = inner.lock();
-                        if state.meeting_id.as_deref() == Some(&plan.meeting_id)
-                            && state.session.is_none()
-                        {
-                            state.session = Some(session.clone());
-                        }
-                        if state.generation != plan.generation
-                            || state.meeting_id.as_deref() != Some(&plan.meeting_id)
-                            || cancelled(&plan.request.cancel)
-                        {
-                            return;
-                        }
-                        session
+            None => match inner.agent.create_session(&plan.title, context) {
+                Ok(session) => {
+                    let mut state = inner.lock();
+                    if state.meeting_id.as_deref() == Some(&plan.meeting_id)
+                        && state.session.is_none()
+                    {
+                        state.session = Some(session.clone());
                     }
-                    Err(failure) => {
-                        let should_finish = {
-                            let state = inner.lock();
-                            state.generation == plan.generation
-                                && state.meeting_id.as_deref() == Some(&plan.meeting_id)
-                                && !cancelled(&plan.request.cancel)
-                        };
-                        if should_finish {
-                            inner.finish(plan.generation, &plan.meeting_id, "", Err(failure));
-                        }
+                    if !plan.is_current(&state) || context.stopped() {
                         return;
                     }
+                    session
                 }
-            }
+                Err(failure) => {
+                    let should_finish = {
+                        let state = inner.lock();
+                        plan.is_current(&state) && !context.stopped()
+                    };
+                    if should_finish {
+                        inner.finish(plan.generation, &plan.meeting_id, None, Err(failure));
+                    }
+                    return;
+                }
+            },
         }
     };
-    if cancelled(&plan.request.cancel) {
+    if context.stopped() {
         return;
     }
     plan.request.set_session(&session);
@@ -641,20 +687,33 @@ fn run_request(inner: Arc<ControllerInner>, plan: Plan, interrupt_session: Optio
         inner.finish(
             plan.generation,
             &plan.meeting_id,
-            &session,
+            Some(&session),
             Err(Failure::TimedOut),
         );
         return;
     }
-    let result = inner
-        .agent
-        .ask(&session, &plan.prompt, plan.deadline, &plan.request.cancel);
-    if cancelled(&plan.request.cancel) {
+    interrupt_pending(&inner, &plan, context);
+    if context.stopped() {
+        return;
+    }
+    plan.request.mark_prompted();
+    let result = inner.agent.ask(&session, &plan.prompt, context);
+    if context.stopped() {
         return;
     }
     match result {
-        Ok(reply) => inner.finish(plan.generation, &plan.meeting_id, &session, Ok(&reply)),
-        Err(failure) => inner.finish(plan.generation, &plan.meeting_id, &session, Err(failure)),
+        Ok(reply) => inner.finish(
+            plan.generation,
+            &plan.meeting_id,
+            Some(&session),
+            Ok(&reply),
+        ),
+        Err(failure) => inner.finish(
+            plan.generation,
+            &plan.meeting_id,
+            Some(&session),
+            Err(failure),
+        ),
     }
 }
 
@@ -682,7 +741,7 @@ fn cancel_active_tokens() {
     });
 }
 
-fn active_interrupts() -> Vec<(Arc<dyn Agent>, String)> {
+fn active_interrupts() -> Vec<(Arc<dyn Agent>, SessionId)> {
     let mut registry = ACTIVE
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
@@ -714,20 +773,25 @@ pub(crate) fn reconcile_lab(on: bool) {
         registry.retain(|weak| weak.strong_count() > 0);
         registry.iter().filter_map(Weak::upgrade).collect()
     };
-    let mut interrupts = Vec::new();
     for controller in controllers {
-        if let Some(target) = controller.lab_off_now() {
-            interrupts.push(target);
-        }
-    }
-    for (agent, session) in interrupts {
-        interrupt_async(agent, session);
+        controller.lab_off_now();
     }
 }
 
-/// Cancels every in-flight research request for app quit and makes a bounded
-/// best-effort remote interrupt of any active session.
+/// Clears active research cards, cancels every in-flight research request,
+/// and makes a bounded best-effort remote interrupt of any active session
+/// when the app quits.
 pub(crate) fn cancel_all() {
+    let controllers: Vec<Arc<ControllerInner>> = {
+        let mut registry = CONTROLLERS
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        registry.retain(|weak| weak.strong_count() > 0);
+        registry.iter().filter_map(Weak::upgrade).collect()
+    };
+    for controller in controllers {
+        controller.quit_now();
+    }
     let targets = active_interrupts();
     if targets.is_empty() {
         return;

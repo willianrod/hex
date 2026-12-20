@@ -3,11 +3,11 @@
 
 use std::time::{Duration, Instant};
 
-use rune::{Anim, Cursor, El, Spring, Transition, Tx, col, row, text};
-use rune_kit::{Button, ButtonVariant};
+use rune::{Anim, El, Spring, Transition, Tx, col, row, text};
 
-use super::super::controls::{CAPSULE, Paint, PushSize, status_dot};
+use super::super::controls::{Paint, status_dot};
 use super::metrics::{CARD_PAD, PANEL_RADIUS, PANEL_WIDTH};
+use super::stack::card_button;
 use super::state::State;
 use super::stay::Stay;
 use super::{Capsule, ControllerCommand};
@@ -181,27 +181,6 @@ fn alert_header(alert: &RadarAlert) -> String {
     }
 }
 
-fn action_button(
-    p: Paint,
-    key: &'static str,
-    label: &str,
-    primary: bool,
-    on_press: impl Fn(&mut Capsule, &mut Tx) + 'static,
-) -> El {
-    Button::new(label)
-        .variant(if primary {
-            ButtonVariant::Contrast
-        } else {
-            ButtonVariant::Neutral
-        })
-        .build_small_push(p.k)
-        .key(key)
-        .radius(CAPSULE.inner(CAPSULE.button_inset))
-        .cursor(Cursor::Pointer)
-        .no_window_drag()
-        .on_press(on_press)
-}
-
 /// Renders the quiet "Tap on the Shoulder" alert card beside the recording pill.
 pub(super) fn card(p: Paint, capsule: &Capsule) -> Option<El> {
     if !crate::labs::meeting_radar() {
@@ -215,14 +194,14 @@ pub(super) fn card(p: Paint, capsule: &Capsule) -> Option<El> {
     let header = alert_header(&active.alert);
     let muted = crate::meeting::playback_muted();
     let primary = if muted {
-        action_button(p, "radar-unmute", tr("Unmute"), true, |c, tx| {
+        card_button(p, "radar-unmute", tr("Unmute"), true, |c, tx| {
             crate::meeting::radar::set_playback_muted(false);
             c.send(ControllerCommand::SetPlaybackMuted(false));
             c.radar.dismiss();
             c.stir(tx);
         })
     } else {
-        action_button(p, "radar-open", tr("Open"), true, |c, tx| {
+        card_button(p, "radar-open", tr("Open"), true, |c, tx| {
             if let (Some(open), Some(State::Recording { recording, .. })) =
                 (&c.open_meeting, c.drawn())
             {
@@ -232,7 +211,7 @@ pub(super) fn card(p: Paint, capsule: &Capsule) -> Option<El> {
             c.stir(tx);
         })
     };
-    let dismiss = action_button(p, "radar-dismiss", tr("Dismiss"), false, |c, tx| {
+    let dismiss = card_button(p, "radar-dismiss", tr("Dismiss"), false, |c, tx| {
         c.radar.dismiss();
         c.stir(tx);
     });

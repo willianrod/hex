@@ -6,9 +6,56 @@ use serde_json::Value;
 use super::*;
 use crate::desktop::opencode_service::Missing;
 use crate::desktop::opencode_service::tests::{fixture, serve};
-use crate::meeting::research::{Agent, LabGuard};
+use crate::meeting::research::{Agent, Deadline, LabGuard, RequestContext, SessionId};
 
 const EMPTY_MESSAGES: &str = r#"{"data":[],"cursor":{"previous":null,"next":null}}"#;
+fn session(id: &str) -> SessionId {
+    SessionId::parse(id).unwrap()
+}
+
+trait TestAgent {
+    fn create_for(
+        &self,
+        title: &str,
+        deadline: Deadline,
+        cancel: &AtomicBool,
+    ) -> Result<SessionId, Failure>;
+    fn ask_for(
+        &self,
+        session: &str,
+        prompt: &str,
+        deadline: Deadline,
+        cancel: &AtomicBool,
+    ) -> Result<String, Failure>;
+}
+
+impl TestAgent for OpenCodeAgent {
+    fn create_for(
+        &self,
+        title: &str,
+        deadline: Deadline,
+        cancel: &AtomicBool,
+    ) -> Result<SessionId, Failure> {
+        let gate = std::sync::Mutex::new(());
+        self.create_session(title, RequestContext::new(deadline, cancel, &gate))
+    }
+
+    fn ask_for(
+        &self,
+        session: &str,
+        prompt: &str,
+        deadline: Deadline,
+        cancel: &AtomicBool,
+    ) -> Result<String, Failure> {
+        let gate = std::sync::Mutex::new(());
+        let session = SessionId::parse(session).unwrap();
+        self.ask(
+            &session,
+            prompt,
+            RequestContext::new(deadline, cancel, &gate),
+        )
+    }
+}
 
 fn baseline_routes(
     session: &str,
@@ -77,13 +124,13 @@ fn create_session_uses_the_latest_workspace_plan_agent_and_read_only_rules() {
     ]);
     let agent = OpenCodeAgent::new().with_service(fixture(&url));
     let id = agent
-        .create_session(
+        .create_for(
             "Hex research · Design sync",
             Deadline::after(Duration::from_secs(30)),
             &AtomicBool::new(false),
         )
         .unwrap();
-    assert_eq!(id, "ses_research");
+    assert_eq!(id.as_str(), "ses_research");
     let received = server.join().unwrap();
     assert_eq!(received.len(), 2);
     let body: Value = serde_json::from_slice(&received[1].1).unwrap();
@@ -93,22 +140,46 @@ fn create_session_uses_the_latest_workspace_plan_agent_and_read_only_rules() {
     let rules = body["permissions"].as_array().unwrap();
     assert_eq!(rules[0]["action"], "*");
     assert_eq!(rules[0]["effect"], "deny");
+    let read_allow = rules
+        .iter()
+        .position(|rule| {
+            rule["action"] == "read" && rule["effect"] == "allow" && rule["resource"] == "*"
+        })
+        .expect("broad read allow");
+    let env_deny = rules
+        .iter()
+        .position(|rule| {
+            rule["action"] == "read" && rule["effect"] == "deny" && rule["resource"] == "*.env"
+        })
+        .expect("*.env deny");
+    let env_dot_deny = rules
+        .iter()
+        .position(|rule| {
+            rule["action"] == "read" && rule["effect"] == "deny" && rule["resource"] == "*.env.*"
+        })
+        .expect("*.env.* deny");
+    assert!(read_allow < env_deny && env_deny < env_dot_deny);
+    assert!(rules.iter().all(|rule| {
+        !(rule["action"] == "read" && rule["resource"] == "*.env" && rule["effect"] == "allow")
+    }));
     assert!(rules.iter().any(|rule| {
-        rule["action"] == "read" && rule["effect"] == "allow" && rule["resource"] == "*"
+        rule["action"] == "read" && rule["resource"] == "*.env.example" && rule["effect"] == "allow"
     }));
     assert!(
         rules
             .iter()
             .any(|rule| rule["action"] == "grep" && rule["effect"] == "allow")
     );
-    let allowed: Vec<&str> = rules
+    let mut allowed: Vec<&str> = rules
         .iter()
         .filter(|rule| rule["effect"] == "allow")
         .filter_map(|rule| rule["action"].as_str())
         .collect();
+    allowed.sort_unstable();
+    allowed.dedup();
     assert_eq!(
         allowed,
-        ["read", "glob", "grep", "webfetch", "websearch"],
+        ["glob", "grep", "read", "webfetch", "websearch"],
         "first-pass research allows local read/search and web reads only; no MCP tools or resources"
     );
     assert!(rules.iter().all(|rule| {
@@ -143,8 +214,9 @@ fn workspace_lookup_and_location_failures_surface_workspace_unavailable() {
     let agent = OpenCodeAgent::new().with_service(fixture(&url));
     assert_eq!(
         agent
-            .create_session("Hex research · Empty", deadline, &cancel)
-            .unwrap(),
+            .create_for("Hex research · Empty", deadline, &cancel)
+            .unwrap()
+            .as_str(),
         "ses_empty"
     );
     let received = server.join().unwrap();
@@ -160,7 +232,7 @@ fn workspace_lookup_and_location_failures_surface_workspace_unavailable() {
     )]);
     let agent = OpenCodeAgent::new().with_service(fixture(&url));
     assert_eq!(
-        agent.create_session("Hex research · Bad status", deadline, &cancel),
+        agent.create_for("Hex research · Bad status", deadline, &cancel),
         Err(Failure::WorkspaceUnavailable)
     );
     assert_eq!(server.join().unwrap().len(), 1);
@@ -173,7 +245,7 @@ fn workspace_lookup_and_location_failures_surface_workspace_unavailable() {
     )]);
     let agent = OpenCodeAgent::new().with_service(fixture(&url));
     assert_eq!(
-        agent.create_session("Hex research · Bad parse", deadline, &cancel),
+        agent.create_for("Hex research · Bad parse", deadline, &cancel),
         Err(Failure::WorkspaceUnavailable)
     );
     assert_eq!(server.join().unwrap().len(), 1);
@@ -188,7 +260,7 @@ fn workspace_lookup_and_location_failures_surface_workspace_unavailable() {
     });
     let agent = OpenCodeAgent::new().with_service(fixture(&url));
     assert_eq!(
-        agent.create_session("Hex research · Gone", deadline, &cancel),
+        agent.create_for("Hex research · Gone", deadline, &cancel),
         Err(Failure::WorkspaceUnavailable)
     );
     server.join().unwrap();
@@ -207,7 +279,7 @@ fn workspace_lookup_and_location_failures_surface_workspace_unavailable() {
     ]);
     let agent = OpenCodeAgent::new().with_service(fixture(&url));
     assert_eq!(
-        agent.create_session("Hex research · Location", deadline, &cancel),
+        agent.create_for("Hex research · Location", deadline, &cancel),
         Err(Failure::WorkspaceUnavailable)
     );
     assert_eq!(server.join().unwrap().len(), 2);
@@ -247,7 +319,7 @@ fn ask_sends_prompt_waits_and_reads_the_final_assistant_text() {
     let (url, server) = serve(routes);
     let agent = OpenCodeAgent::new().with_service(fixture(&url));
     let answer = agent
-        .ask(
+        .ask_for(
             "ses_test",
             "Research prompt",
             Deadline::after(Duration::from_secs(30)),
@@ -305,7 +377,7 @@ fn polling_fallback_ignores_a_stale_outcome_and_reads_the_new_answer() {
     let agent = OpenCodeAgent::new().with_service(fixture(&url));
     assert_eq!(
         agent
-            .ask(
+            .ask_for(
                 "ses_test",
                 "prompt",
                 Deadline::after(Duration::from_secs(30)),
@@ -356,7 +428,7 @@ fn ask_maps_empty_answer_reused_history_model_failure_timeout_and_session_loss()
         let (url, server) = serve(routes);
         let agent = OpenCodeAgent::new().with_service(fixture(&url));
         assert_eq!(
-            agent.ask("ses_test", "prompt", deadline, &cancel),
+            agent.ask_for("ses_test", "prompt", deadline, &cancel),
             Err(Failure::EmptyAnswer),
             "old {old_finish} history must be filtered"
         );
@@ -392,7 +464,7 @@ fn ask_maps_empty_answer_reused_history_model_failure_timeout_and_session_loss()
     let (url, server) = serve(routes);
     let agent = OpenCodeAgent::new().with_service(fixture(&url));
     assert_eq!(
-        agent.ask("ses_test", "prompt", deadline, &cancel),
+        agent.ask_for("ses_test", "prompt", deadline, &cancel),
         Ok("Fresh answer".to_owned())
     );
     server.join().unwrap();
@@ -421,7 +493,7 @@ fn ask_maps_empty_answer_reused_history_model_failure_timeout_and_session_loss()
     let (url, server) = serve(routes);
     let agent = OpenCodeAgent::new().with_service(fixture(&url));
     assert_eq!(
-        agent.ask("ses_test", "prompt", deadline, &cancel),
+        agent.ask_for("ses_test", "prompt", deadline, &cancel),
         Err(Failure::ModelFailed)
     );
     server.join().unwrap();
@@ -449,7 +521,7 @@ fn ask_maps_empty_answer_reused_history_model_failure_timeout_and_session_loss()
     let (url, server) = serve(routes);
     let agent = OpenCodeAgent::new().with_service(fixture(&url));
     assert_eq!(
-        agent.ask("ses_test", "prompt", deadline, &cancel),
+        agent.ask_for("ses_test", "prompt", deadline, &cancel),
         Err(Failure::EmptyAnswer)
     );
     server.join().unwrap();
@@ -464,7 +536,7 @@ fn ask_maps_empty_answer_reused_history_model_failure_timeout_and_session_loss()
     let (url, server) = serve(routes);
     let agent = OpenCodeAgent::new().with_service(fixture(&url));
     assert_eq!(
-        agent.ask("ses_test", "prompt", deadline, &cancel),
+        agent.ask_for("ses_test", "prompt", deadline, &cancel),
         Err(Failure::SessionLost)
     );
     server.join().unwrap();
@@ -473,7 +545,7 @@ fn ask_maps_empty_answer_reused_history_model_failure_timeout_and_session_loss()
     let (url, server) = serve(vec![]);
     let agent = OpenCodeAgent::new().with_service(fixture(&url));
     assert_eq!(
-        agent.ask(
+        agent.ask_for(
             "ses_test",
             "prompt",
             Deadline::after(Duration::ZERO),
@@ -482,6 +554,25 @@ fn ask_maps_empty_answer_reused_history_model_failure_timeout_and_session_loss()
         Err(Failure::TimedOut)
     );
     server.join().unwrap();
+}
+
+#[test]
+fn ask_maps_a_transport_deadline_to_timed_out() {
+    let _lab = LabGuard::enable();
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}/", listener.local_addr().unwrap());
+    let agent = OpenCodeAgent::new().with_service(fixture(&url));
+    assert_eq!(
+        agent.ask_for(
+            "ses_test",
+            "prompt",
+            Deadline::after(Duration::from_millis(150)),
+            &AtomicBool::new(false),
+        ),
+        Err(Failure::TimedOut),
+        "a loopback read that outlives the deadline is classified as a timeout"
+    );
+    drop(listener);
 }
 
 #[test]
@@ -499,7 +590,7 @@ fn interrupt_posts_with_resume_false() {
         r#"{"interrupted":false}"#.into(),
     )]);
     let agent = OpenCodeAgent::new().with_service(fixture(&url));
-    agent.interrupt("ses_test");
+    agent.interrupt(&session("ses_test"));
     let received = server.join().unwrap();
     assert_eq!(received.len(), 1);
     assert!(
@@ -517,7 +608,7 @@ fn interrupt_posts_when_the_lab_is_off() {
         r#"{"interrupted":false}"#.into(),
     )]);
     let agent = OpenCodeAgent::new().with_service(fixture(&url));
-    agent.interrupt("ses_test");
+    agent.interrupt(&session("ses_test"));
     let received = server.join().unwrap();
     assert_eq!(received.len(), 1);
     assert!(
@@ -551,7 +642,7 @@ fn interrupt_posts_while_quitting_in_a_clean_child_process() {
         r#"{"interrupted":false}"#.into(),
     )]);
     let agent = OpenCodeAgent::new().with_service(fixture(&url));
-    agent.interrupt("ses_test");
+    agent.interrupt(&session("ses_test"));
     let received = server.join().unwrap();
     assert_eq!(received.len(), 1);
     assert!(
@@ -573,7 +664,7 @@ fn interrupt_is_best_effort_bounded_when_the_service_stalls() {
     });
     let agent = OpenCodeAgent::new().with_service(fixture(&url));
     let started = Instant::now();
-    agent.interrupt("ses_test");
+    agent.interrupt(&session("ses_test"));
     assert!(
         started.elapsed() < Duration::from_secs(4),
         "interrupt exceeded its short budget: {:?}",
@@ -609,7 +700,7 @@ fn outcomes_failed_interrupted_and_empty_final_answers_map_clearly() {
         let (url, server) = serve(routes);
         let agent = OpenCodeAgent::new().with_service(fixture(&url));
         assert_eq!(
-            agent.ask("ses_test", "prompt", deadline, &cancel),
+            agent.ask_for("ses_test", "prompt", deadline, &cancel),
             Err(expected),
             "wait outcome {outcome}"
         );
@@ -643,7 +734,7 @@ fn outcomes_failed_interrupted_and_empty_final_answers_map_clearly() {
     let (url, server) = serve(routes);
     let agent = OpenCodeAgent::new().with_service(fixture(&url));
     assert_eq!(
-        agent.ask("ses_test", "prompt", deadline, &cancel),
+        agent.ask_for("ses_test", "prompt", deadline, &cancel),
         Err(Failure::ModelFailed)
     );
     assert_eq!(server.join().unwrap().len(), 5);
@@ -677,7 +768,7 @@ fn outcomes_failed_interrupted_and_empty_final_answers_map_clearly() {
     let (url, server) = serve(routes);
     let agent = OpenCodeAgent::new().with_service(fixture(&url));
     assert_eq!(
-        agent.ask("ses_test", "prompt", deadline, &cancel),
+        agent.ask_for("ses_test", "prompt", deadline, &cancel),
         Err(Failure::EmptyAnswer)
     );
     assert_eq!(server.join().unwrap().len(), 6);
@@ -700,7 +791,7 @@ fn session_start_and_post_session_request_failures_are_distinct() {
     ]);
     let agent = OpenCodeAgent::new().with_service(fixture(&url));
     assert_eq!(
-        agent.create_session("Hex research · Broken", deadline, &cancel),
+        agent.create_for("Hex research · Broken", deadline, &cancel),
         Err(Failure::SessionFailed)
     );
     assert_eq!(server.join().unwrap().len(), 2);
@@ -715,7 +806,7 @@ fn session_start_and_post_session_request_failures_are_distinct() {
     let (url, server) = serve(routes);
     let agent = OpenCodeAgent::new().with_service(fixture(&url));
     assert_eq!(
-        agent.ask("ses_test", "prompt", deadline, &cancel),
+        agent.ask_for("ses_test", "prompt", deadline, &cancel),
         Err(Failure::RequestFailed)
     );
     assert_eq!(server.join().unwrap().len(), 3);
@@ -743,7 +834,7 @@ fn session_start_and_post_session_request_failures_are_distinct() {
     let (url, server) = serve(routes);
     let agent = OpenCodeAgent::new().with_service(fixture(&url));
     assert_eq!(
-        agent.ask("ses_test", "prompt", deadline, &cancel),
+        agent.ask_for("ses_test", "prompt", deadline, &cancel),
         Err(Failure::RequestFailed)
     );
     assert_eq!(server.join().unwrap().len(), 6);
