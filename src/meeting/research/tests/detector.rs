@@ -213,7 +213,7 @@ fn controller_takes_the_newest_trigger_from_one_batch() {
             matches!(
                 card,
                 Some(Card {
-                    status: CardStatus::Complete { answer },
+                    status: CardStatus::Complete { answer, .. },
                     ..
                 }) if answer == "Second answer."
             )

@@ -121,6 +121,7 @@ pub(super) fn card_button(
     key: &'static str,
     label: &str,
     emphasis: CardEmphasis,
+    enabled: bool,
     on_press: impl Fn(&mut Capsule, &mut Tx) + 'static,
 ) -> El {
     let variant = match emphasis {
@@ -129,10 +130,15 @@ pub(super) fn card_button(
     };
     Button::new(label)
         .variant(variant)
+        .disabled(!enabled)
         .build_small_push(p.k)
         .key(key)
         .radius(CAPSULE.inner(CAPSULE.button_inset))
-        .cursor(Cursor::Pointer)
+        .cursor(if enabled {
+            Cursor::Pointer
+        } else {
+            Cursor::Default
+        })
         .no_window_drag()
         .on_press(on_press)
 }

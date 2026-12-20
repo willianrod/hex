@@ -43,6 +43,13 @@ fn test_controller() -> crate::meeting::research::Controller {
     )
 }
 
+fn working() -> CardStatus {
+    CardStatus::Working {
+        progress: Default::default(),
+        answer: String::new(),
+    }
+}
+
 #[test]
 fn capsule_keys_are_macos_dev_capable_and_escape_is_inert_while_off() {
     let size = research_size();
@@ -51,7 +58,7 @@ fn capsule_keys_are_macos_dev_capable_and_escape_is_inert_while_off() {
     rt.update(|capsule, _| {
         capsule.research.set_card(Some(Card {
             question: Some("Stay open?".into()),
-            status: CardStatus::Working,
+            status: working(),
         }));
     });
     frame_n(&mut rt, 4);
@@ -102,7 +109,7 @@ fn escape_closes_the_card_from_the_call_ended_notice_too() {
             generation,
             card: Some(Card {
                 question: Some("Call ended?".into()),
-                status: CardStatus::Working,
+                status: working(),
             }),
         }));
         let anchor = crate::rune_ui::meeting_capsules::screen::Anchor {
@@ -168,7 +175,7 @@ fn research_card_is_visible_without_the_recording_indicator() {
         capsule.card_only = true;
         capsule.research.set_card(Some(Card {
             question: Some("Visible without indicator?".into()),
-            status: CardStatus::Working,
+            status: working(),
         }));
     });
     frame_n(&mut rt, 8);
@@ -185,7 +192,7 @@ fn escape_research_closes_card_after_lab_enabled_following_launch() {
     rt.update(|capsule, _| {
         capsule.research.set_card(Some(Card {
             question: Some("Host escape?".into()),
-            status: CardStatus::Working,
+            status: working(),
         }));
     });
     let _lab = LabGuard::enable();

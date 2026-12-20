@@ -198,6 +198,7 @@ pub(super) fn card(p: Paint, capsule: &Capsule) -> Option<El> {
             "radar-unmute",
             tr("Unmute"),
             CardEmphasis::Primary,
+            true,
             |c, tx| {
                 crate::meeting::radar::set_playback_muted(false);
                 c.send(ControllerCommand::SetPlaybackMuted(false));
@@ -211,6 +212,7 @@ pub(super) fn card(p: Paint, capsule: &Capsule) -> Option<El> {
             "radar-open",
             tr("Open"),
             CardEmphasis::Primary,
+            true,
             |c, tx| {
                 if let (Some(open), Some(State::Recording { recording, .. })) =
                     (&c.open_meeting, c.drawn())
@@ -227,6 +229,7 @@ pub(super) fn card(p: Paint, capsule: &Capsule) -> Option<El> {
         "radar-dismiss",
         tr("Dismiss"),
         CardEmphasis::Secondary,
+        true,
         |c, tx| {
             c.radar.dismiss();
             c.stir(tx);

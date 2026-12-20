@@ -5,8 +5,9 @@
 //! OpenCode 2.5.1 service: `POST /api/session` creates a titled session with
 //! `agent`, a `location` directory, and a per-session `permissions` ruleset
 //! applied over the agent's rules; `POST /api/session/{id}/prompt` queues a
-//! prompt; `POST /api/experimental/session/{id}/wait` waits for the run to
-//! finish; `GET /api/session/{id}/message` reads assistant text parts; and
+//! prompt; while the run is active `GET /api/session/{id}` reports its
+//! completion outcome and `GET /api/session/{id}/message` exposes growing
+//! assistant text and tool activity parts used for streaming; and
 //! `POST /api/session/{id}/interrupt?resume=false` stops a run.
 //!
 //! Read-only enforcement is a default-deny session ruleset: every action is
@@ -25,7 +26,7 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use super::{Agent, Failure, RequestContext, SessionId};
+use super::{Agent, AgentUpdate, Failure, Progress, RequestContext, SessionId};
 use crate::desktop::opencode_service::{self, Missing, Service};
 
 const DISCOVERY_BUDGET: Duration = Duration::from_secs(3);
@@ -223,6 +224,7 @@ wire_enum! {
 wire_enum! {
     ContentKind {
         Text => "text",
+        Tool => "tool",
     } unknown => Other
 }
 
@@ -252,6 +254,8 @@ struct ContentPart {
     kind: ContentKind,
     #[serde(default)]
     text: Option<String>,
+    #[serde(default)]
+    name: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -560,33 +564,6 @@ impl<'a> SessionApi<'a> {
         let messages = self.assistant_messages()?;
         Ok(Baseline::new(session_info, &messages))
     }
-
-    fn wait(&self, baseline: &Baseline) -> Result<(), Failure> {
-        let path = format!("/api/experimental/session/{}/wait", self.session);
-        let response = send_request(self.service, "POST", &path, None, self.call)?;
-        match response.status {
-            200 | 204 => {
-                let info = self.info()?;
-                return completed_outcome(&info);
-            }
-            404 if body_has_tag(&response.body, "SessionNotFound") => {
-                return Err(Failure::SessionLost);
-            }
-            404 | 503 => {}
-            _ => return Err(Failure::RequestFailed),
-        }
-        loop {
-            let info = self.info()?;
-            if baseline.session.is_new_completion(&info) {
-                return completed_outcome(&info);
-            }
-            let left = self.call.remaining()?;
-            std::thread::sleep(left.min(POLL_INTERVAL));
-            if self.call.stopped() {
-                return Err(Failure::Cancelled);
-            }
-        }
-    }
 }
 
 fn completed_outcome(info: &SessionInfo) -> Result<(), Failure> {
@@ -595,6 +572,88 @@ fn completed_outcome(info: &SessionInfo) -> Result<(), Failure> {
         Some(SessionOutcome::Interrupted) => Err(Failure::Cancelled),
         Some(SessionOutcome::Succeeded) | None => Ok(()),
         Some(SessionOutcome::Other) => Err(Failure::RequestFailed),
+    }
+}
+
+fn message_text(message: &AssistantMessage) -> String {
+    message
+        .content
+        .iter()
+        .filter(|part| part.kind == ContentKind::Text)
+        .filter_map(|part| part.text.as_deref())
+        .filter(|text| !text.trim().is_empty())
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// Maps an OpenCode tool name to a friendly progress activity. Unknown
+/// tools fall back to a generic activity so no raw tool name reaches the UI.
+fn progress_for_tool(name: &str) -> Progress {
+    match name.trim().to_ascii_lowercase().as_str() {
+        "read" | "read_file" | "list" | "ls" => Progress::ReadingWorkspace,
+        "glob" | "grep" | "search" | "find" | "search_files" => Progress::SearchingWorkspace,
+        "websearch" | "web_search" | "search_web" => Progress::SearchingWeb,
+        "webfetch" | "web_fetch" | "fetch" | "read_url" => Progress::ReadingWeb,
+        _ => Progress::Researching,
+    }
+}
+
+/// Accumulates the newest assistant reply and activity across polled message
+/// snapshots, emitting only changed updates. Text from intermediate
+/// `tool-calls` messages and all reasoning/tool payloads stay out of the card.
+#[derive(Default)]
+struct StreamSnapshot {
+    progress: Option<Progress>,
+    raw: String,
+}
+
+impl StreamSnapshot {
+    fn observe(
+        &mut self,
+        messages: &AssistantMessages,
+        baseline: &Baseline,
+        on_update: &mut dyn FnMut(AgentUpdate),
+    ) {
+        let mut new_messages: Vec<&AssistantMessage> = messages
+            .data
+            .iter()
+            .filter(|message| baseline.is_new(message))
+            .collect();
+        new_messages.sort_by_key(|message| message.time.created);
+        let mut progress = None;
+        for message in &new_messages {
+            for part in &message.content {
+                if part.kind == ContentKind::Tool
+                    && let Some(name) = part.name.as_deref()
+                    && !name.trim().is_empty()
+                {
+                    progress = Some(progress_for_tool(name));
+                }
+            }
+        }
+        let final_message = new_messages
+            .iter()
+            .rev()
+            .find(|message| message.finish != Some(MessageFinish::ToolCalls));
+        let raw = final_message.map(|message| message_text(message));
+        if let Some(raw) = raw.filter(|raw| !raw.trim().is_empty()) {
+            progress = Some(Progress::WritingAnswer);
+            if progress != self.progress {
+                self.progress = progress;
+                if let Some(progress) = progress {
+                    on_update(AgentUpdate::Progress(progress));
+                }
+            }
+            if raw != self.raw {
+                self.raw = raw.clone();
+                on_update(AgentUpdate::Answer(raw));
+            }
+        } else if let Some(progress) = progress
+            && self.progress != Some(progress)
+        {
+            self.progress = Some(progress);
+            on_update(AgentUpdate::Progress(progress));
+        }
     }
 }
 
@@ -616,14 +675,7 @@ fn extract_answer(messages: &AssistantMessages, baseline: &Baseline) -> Result<S
     let Some(message) = final_message else {
         return Err(Failure::EmptyAnswer);
     };
-    let text = message
-        .content
-        .iter()
-        .filter(|part| part.kind == ContentKind::Text)
-        .filter_map(|part| part.text.as_deref())
-        .filter(|text| !text.trim().is_empty())
-        .collect::<Vec<_>>()
-        .join("\n");
+    let text = message_text(message);
     if text.trim().is_empty() {
         Err(Failure::EmptyAnswer)
     } else {
@@ -636,6 +688,7 @@ fn ask_session(
     session: &SessionId,
     prompt: &str,
     request: RequestContext<'_>,
+    on_update: &mut dyn FnMut(AgentUpdate),
 ) -> Result<String, Failure> {
     request.remaining()?;
     let service = agent.service(request)?;
@@ -653,9 +706,20 @@ fn ask_session(
     if !(200..300).contains(&response.status) {
         return Err(Failure::RequestFailed);
     }
-    api.wait(&baseline)?;
-    let messages = api.assistant_messages()?;
-    extract_answer(&messages, &baseline)
+    let mut snapshot = StreamSnapshot::default();
+    loop {
+        let info = api.info()?;
+        if baseline.session.is_new_completion(&info) {
+            completed_outcome(&info)?;
+            let messages = api.assistant_messages()?;
+            snapshot.observe(&messages, &baseline, on_update);
+            return extract_answer(&messages, &baseline);
+        }
+        let messages = api.assistant_messages()?;
+        snapshot.observe(&messages, &baseline, on_update);
+        let left = request.remaining()?;
+        std::thread::sleep(left.min(POLL_INTERVAL));
+    }
 }
 
 impl OpenCodeAgent {
@@ -682,8 +746,9 @@ impl Agent for OpenCodeAgent {
         session: &SessionId,
         prompt: &str,
         request: RequestContext<'_>,
+        on_update: &mut dyn FnMut(AgentUpdate),
     ) -> Result<String, Failure> {
-        ask_session(self, session, prompt, request)
+        ask_session(self, session, prompt, request, on_update)
     }
 
     fn interrupt(&self, session: &SessionId) -> Result<(), Failure> {
@@ -709,3 +774,7 @@ impl Agent for OpenCodeAgent {
 #[cfg(test)]
 #[path = "opencode_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "opencode_stream_tests.rs"]
+mod stream_tests;

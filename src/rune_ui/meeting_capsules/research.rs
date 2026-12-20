@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 
 use rune::{OverlayHandle, Tx};
 
-use super::metrics::WindowLabs;
+use super::metrics::{COPIED_FEEDBACK, WindowLabs};
 use super::{Capsule, Pill, Recording, State as CapsuleState};
 use crate::meeting::research::{
     Card, CardUpdate, Controller, lab_enabled, load_metadata, opencode::OpenCodeAgent,
@@ -34,6 +34,7 @@ struct Shared {
     controller: Option<Controller>,
     meeting_id: Option<String>,
     generation: u64,
+    copied: Option<Instant>,
 }
 
 impl State {
@@ -51,6 +52,17 @@ impl State {
         lab_enabled() && self.card().is_some()
     }
 
+    /// Whether the card's Copy action just showed its feedback.
+    pub(super) fn copied(&self) -> bool {
+        self.lock()
+            .copied
+            .is_some_and(|at| at.elapsed() < COPIED_FEEDBACK)
+    }
+
+    fn mark_copied(&self) {
+        self.lock().copied = Some(Instant::now());
+    }
+
     /// Stops any research work and discards the card without a callback.
     pub(super) fn stop(&self) {
         let controller = {
@@ -58,6 +70,7 @@ impl State {
             shared.card = None;
             shared.meeting_id = None;
             shared.generation = 0;
+            shared.copied = None;
             shared.controller.take()
         };
         if let Some(controller) = controller {
@@ -70,6 +83,7 @@ impl State {
     pub(super) fn dismiss(&self) -> u64 {
         let mut shared = self.lock();
         shared.card = None;
+        shared.copied = None;
         let generation = if let Some(controller) = &shared.controller {
             controller.dismiss()
         } else {
@@ -89,6 +103,7 @@ impl State {
         shared.meeting_id = Some(meeting_id.to_owned());
         shared.generation = generation;
         shared.card = None;
+        shared.copied = None;
     }
 
     /// Removes the controller and card; returns whether a card was visible.
@@ -97,6 +112,7 @@ impl State {
         shared.controller = None;
         shared.meeting_id = None;
         shared.generation = 0;
+        shared.copied = None;
         shared.card.take().is_some()
     }
 
@@ -109,6 +125,14 @@ impl State {
             return false;
         }
         shared.generation = update.generation;
+        if update.card.as_ref().is_none_or(|card| {
+            !matches!(
+                card.status,
+                crate::meeting::research::CardStatus::Complete { .. }
+            )
+        }) {
+            shared.copied = None;
+        }
         shared.card = update.card.clone();
         true
     }
@@ -168,6 +192,17 @@ impl Capsule {
         self.research.dismiss();
         self.fit_research_window();
         self.stir(tx);
+    }
+
+    /// Copies the completed question, answer, and sources as readable text,
+    /// showing brief feedback on the card.
+    pub(super) fn copy_research(&mut self, tx: &mut Tx) {
+        let Some(text) = self.research.card().and_then(|card| card.copy_text()) else {
+            return;
+        };
+        tx.copy(text);
+        self.research.mark_copied();
+        tx.wake_after(COPIED_FEEDBACK);
     }
 
     /// Escape closes the card on a live recording or call-ended notice.
@@ -441,6 +476,10 @@ fn card_callback(
 #[cfg(test)]
 #[path = "research/escape_tests.rs"]
 mod escape_tests;
+
+#[cfg(test)]
+#[path = "research/card_tests.rs"]
+mod card_tests;
 
 #[cfg(test)]
 #[path = "research/tests.rs"]

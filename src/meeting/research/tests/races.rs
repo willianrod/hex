@@ -48,7 +48,7 @@ fn superseded_trigger_never_interrupts_a_newer_prompt() {
             matches!(
                 card,
                 Some(Card {
-                    status: CardStatus::Complete { answer },
+                    status: CardStatus::Complete { answer, .. },
                     ..
                 }) if answer == "Third answer."
             )
@@ -109,7 +109,7 @@ fn stale_session_not_found_interrupt_never_clears_a_newer_session() {
             matches!(
                 card,
                 Some(Card {
-                    status: CardStatus::Complete { answer },
+                    status: CardStatus::Complete { answer, .. },
                     ..
                 }) if answer == "New answer."
             )
@@ -134,7 +134,7 @@ fn stale_session_not_found_interrupt_never_clears_a_newer_session() {
             matches!(
                 card,
                 Some(Card {
-                    status: CardStatus::Complete { answer },
+                    status: CardStatus::Complete { answer, .. },
                     ..
                 }) if answer == "Newest answer."
             )
@@ -175,7 +175,7 @@ fn trigger_superseded_while_creating_the_session_never_prompts() {
             matches!(
                 card,
                 Some(Card {
-                    status: CardStatus::Complete { answer },
+                    status: CardStatus::Complete { answer, .. },
                     ..
                 }) if answer == "Third answer."
             )
@@ -225,7 +225,7 @@ fn dismiss_then_immediate_retrigger_orders_the_delayed_interrupt_before_the_prom
             matches!(
                 card,
                 Some(Card {
-                    status: CardStatus::Complete { answer },
+                    status: CardStatus::Complete { answer, .. },
                     ..
                 }) if answer == "Second answer."
             )

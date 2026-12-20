@@ -8,5 +8,7 @@ mod detector;
 mod lifecycle;
 #[path = "tests/races.rs"]
 mod races;
+#[path = "tests/streaming.rs"]
+mod streaming;
 #[path = "tests/support.rs"]
 mod support;

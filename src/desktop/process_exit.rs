@@ -456,6 +456,7 @@ mod tests {
             _session: &SessionId,
             _prompt: &str,
             request: RequestContext<'_>,
+            _on_update: &mut dyn FnMut(crate::meeting::research::AgentUpdate),
         ) -> Result<String, Failure> {
             self.prompted.store(true, Ordering::Release);
             let started = std::time::Instant::now();

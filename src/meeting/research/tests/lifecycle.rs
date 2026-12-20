@@ -52,7 +52,7 @@ fn timeout_interrupts_the_remote_session_and_a_later_trigger_recreates_it() {
             matches!(
                 card,
                 Some(Card {
-                    status: CardStatus::Complete { answer },
+                    status: CardStatus::Complete { answer, .. },
                     ..
                 }) if answer == "Second answer."
             )
@@ -123,7 +123,7 @@ fn reconcile_lab_off_is_immediate_resets_detector_and_never_replays_off_speech()
             matches!(
                 card,
                 Some(Card {
-                    status: CardStatus::Complete { answer },
+                    status: CardStatus::Complete { answer, .. },
                     ..
                 }) if answer == "Fresh answer."
             )
@@ -190,7 +190,7 @@ fn dismiss_and_new_trigger_invalidate_older_card_updates() {
     assert_eq!(latest.generation, new_generation);
     assert!(matches!(
         latest.card.as_ref().map(|card| &card.status),
-        Some(CardStatus::Working)
+        Some(CardStatus::Working { .. })
     ));
     assert!(matches!(
         controller
@@ -199,7 +199,7 @@ fn dismiss_and_new_trigger_invalidate_older_card_updates() {
             .card
             .as_ref()
             .map(|card| &card.status),
-        Some(CardStatus::Working)
+        Some(CardStatus::Working { .. })
     ));
     // New trigger's own completion still lands on the right generation.
     controller.inner.finish(
@@ -215,7 +215,7 @@ fn dismiss_and_new_trigger_invalidate_older_card_updates() {
             matches!(
                 card,
                 Some(Card {
-                    status: CardStatus::Complete { answer },
+                    status: CardStatus::Complete { answer, .. },
                     ..
                 }) if answer == "Fresh answer."
             )

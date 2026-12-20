@@ -38,7 +38,8 @@ fn controller_creates_one_session_reuses_it_and_shows_answers() {
         Some(Card {
             question: Some("at the billing decision".into()),
             status: CardStatus::Complete {
-                answer: "First answer.".into()
+                answer: "First answer.".into(),
+                sources: Vec::new(),
             },
         })
     );
@@ -71,7 +72,7 @@ fn controller_creates_one_session_reuses_it_and_shows_answers() {
             matches!(
                 card,
                 Some(Card {
-                    status: CardStatus::Complete { answer },
+                    status: CardStatus::Complete { answer, .. },
                     ..
                 }) if answer == "Second answer."
             )
@@ -120,7 +121,7 @@ fn a_new_trigger_cancels_the_old_request_and_replaces_the_card() {
             matches!(
                 card,
                 Some(Card {
-                    status: CardStatus::Complete { answer },
+                    status: CardStatus::Complete { answer, .. },
                     ..
                 }) if answer == "Second answer."
             )
@@ -133,14 +134,14 @@ fn a_new_trigger_cancels_the_old_request_and_replaces_the_card() {
         card,
         Some(Card {
             question: Some(question),
-            status: CardStatus::Working
+            status: CardStatus::Working { .. }
         }) if question == "at first"
     )));
     assert!(seen.iter().any(|card| matches!(
         card,
         Some(Card {
             question: Some(question),
-            status: CardStatus::Working
+            status: CardStatus::Working { .. }
         }) if question == "at second"
     )));
 }
@@ -223,7 +224,7 @@ fn failures_flow_to_the_card_and_session_loss_recreates_the_session() {
             matches!(
                 card,
                 Some(Card {
-                    status: CardStatus::Complete { answer },
+                    status: CardStatus::Complete { answer, .. },
                     ..
                 }) if answer == "Fresh answer."
             )
@@ -341,7 +342,7 @@ fn create_failure_and_meeting_change_and_stop_clear_the_card() {
             matches!(
                 card,
                 Some(Card {
-                    status: CardStatus::Complete { answer },
+                    status: CardStatus::Complete { answer, .. },
                     ..
                 }) if answer == "Ready answer."
             )
@@ -530,7 +531,7 @@ fn interrupt_session_not_found_forgets_the_session_for_a_later_trigger() {
             matches!(
                 card,
                 Some(Card {
-                    status: CardStatus::Complete { answer },
+                    status: CardStatus::Complete { answer, .. },
                     ..
                 }) if answer == "Fresh answer."
             )
@@ -578,7 +579,7 @@ fn closing_cancels_the_request_and_keeps_the_meeting_session_for_a_later_trigger
             matches!(
                 card,
                 Some(Card {
-                    status: CardStatus::Complete { answer },
+                    status: CardStatus::Complete { answer, .. },
                     ..
                 }) if answer == "Later answer."
             )

@@ -1,4 +1,5 @@
 use super::super::context::{self, CONTEXT_WINDOW_MS, FOCUS_WINDOW_MS, MAX_CONTEXT_CHARS};
+use super::super::reply::{self, ParsedReply};
 use super::super::*;
 use super::support::*;
 
@@ -77,6 +78,9 @@ fn prompt_carries_metadata_bounded_transcript_focus_and_language() {
         "Never send messages",
         "MCP tools and resources are excluded: do not use MCP tools or resources.",
         "Question: <the question you are answering>",
+        "Sources:",
+        "- <Service>: <Title> — <link>",
+        "omit the list when you used no sources",
         "earlier context line",
         "[FOCUS]",
         "the newest focus line",
@@ -90,7 +94,6 @@ fn prompt_carries_metadata_bounded_transcript_focus_and_language() {
         "hex meetings search",
         "hex mcp",
         "connected tools",
-        "Sources:",
         "very old discussion",
     ] {
         assert!(
@@ -120,14 +123,15 @@ fn prompt_carries_metadata_bounded_transcript_focus_and_language() {
     assert!(context.contains("latest important line"));
     assert!(context.lines().last().unwrap().contains("[FOCUS]"));
 
-    let (question, answer) = context::parse_reply(
+    let parsed = reply::parse_reply(
         "Question: What did we decide about pricing?\nWe chose the annual plan.",
     );
     assert_eq!(
-        question.as_deref(),
+        parsed.question.as_deref(),
         Some("What did we decide about pricing?")
     );
-    assert_eq!(answer, "We chose the annual plan.");
+    assert_eq!(parsed.answer, "We chose the annual plan.");
+    assert!(parsed.sources.is_empty());
     for raw in [
         "**Question:** What did we decide about pricing?\nWe chose the annual plan.",
         "**Question:** **What did we decide about pricing?**\nWe chose the annual plan.",
@@ -136,17 +140,117 @@ fn prompt_carries_metadata_bounded_transcript_focus_and_language() {
         "> Question: What did we decide about pricing?\nWe chose the annual plan.",
     ] {
         assert_eq!(
-            context::parse_reply(raw),
-            (
-                Some("What did we decide about pricing?".to_owned()),
-                "We chose the annual plan.".to_owned()
-            ),
+            reply::parse_reply(raw),
+            ParsedReply {
+                question: Some("What did we decide about pricing?".to_owned()),
+                answer: "We chose the annual plan.".to_owned(),
+                sources: Vec::new(),
+            },
             "{raw}"
         );
     }
     assert_eq!(
-        context::parse_reply("No header here."),
-        (None, "No header here.".to_owned())
+        reply::parse_reply("No header here."),
+        ParsedReply {
+            question: None,
+            answer: "No header here.".to_owned(),
+            sources: Vec::new(),
+        }
     );
     assert_eq!(FOCUS_WINDOW_MS, 60_000);
+}
+
+#[test]
+fn trailing_sources_parse_into_structured_entries_and_bad_text_stays_readable() {
+    let parsed = reply::parse_reply(
+        "Question: Where is the launch doc?\n\
+         In Confluence.\n\n\
+         Sources:\n\
+         - Confluence: Launch plan — https://example.com/launch\n\
+         - GitHub: Issue #12 — https://github.com/example/repo/issues/12\n\
+         - Workspace: docs/launch.md\n\
+         - [Design notes](https://example.com/notes)\n\
+         - https://example.com/bare\n",
+    );
+    assert_eq!(parsed.question.as_deref(), Some("Where is the launch doc?"));
+    assert_eq!(parsed.answer, "In Confluence.");
+    assert_eq!(
+        parsed.sources,
+        vec![
+            ResearchSource {
+                service: "Confluence".into(),
+                title: "Launch plan".into(),
+                link: Some("https://example.com/launch".into()),
+            },
+            ResearchSource {
+                service: "GitHub".into(),
+                title: "Issue #12".into(),
+                link: Some("https://github.com/example/repo/issues/12".into()),
+            },
+            ResearchSource {
+                service: "Workspace".into(),
+                title: "docs/launch.md".into(),
+                link: None,
+            },
+            ResearchSource {
+                service: "example.com".into(),
+                title: "Design notes".into(),
+                link: Some("https://example.com/notes".into()),
+            },
+            ResearchSource {
+                service: "example.com".into(),
+                title: "example.com".into(),
+                link: Some("https://example.com/bare".into()),
+            },
+        ]
+    );
+    for raw in [
+        "## Sources\n- **Confluence**: Launch plan — <https://example.com/launch>\n- [Docs](https://example.com/docs)",
+        "**Sources:**\n* Confluence: Launch plan — https://example.com/launch\n1. Wiki: Roadmap",
+    ] {
+        let parsed = reply::parse_reply(raw);
+        assert_eq!(parsed.sources.len(), 2, "{raw}");
+        assert_eq!(parsed.sources[0].service, "Confluence", "{raw}");
+        assert_eq!(parsed.sources[0].title, "Launch plan", "{raw}");
+        assert_eq!(
+            parsed.sources[0].link.as_deref(),
+            Some("https://example.com/launch"),
+            "{raw}"
+        );
+    }
+
+    // Empty sources omit the section and heading.
+    assert_eq!(
+        reply::parse_reply("The answer.\n\nSources:\n\n"),
+        ParsedReply {
+            question: None,
+            answer: "The answer.".to_owned(),
+            sources: Vec::new(),
+        }
+    );
+    // A malformed source line keeps the whole trailing section readable.
+    let raw = "The answer.\n\nSources:\n- not a source line\n- Confluence: Launch plan";
+    assert_eq!(
+        reply::parse_reply(raw),
+        ParsedReply {
+            question: None,
+            answer: raw.to_owned(),
+            sources: Vec::new(),
+        }
+    );
+    // A non-http link stays text instead of becoming clickable.
+    let raw = "The answer.\n\nSources:\n- Local: secret — file:///tmp/secret";
+    let parsed = reply::parse_reply(raw);
+    assert_eq!(parsed.sources.len(), 1);
+    assert_eq!(parsed.sources[0].title, "secret — file:///tmp/secret");
+    assert_eq!(parsed.sources[0].link, None);
+    // "Sources:" in the middle of an answer is not a trailing list.
+    assert_eq!(
+        reply::parse_reply("Sources: mentioned earlier.\nThen the answer."),
+        ParsedReply {
+            question: None,
+            answer: "Sources: mentioned earlier.\nThen the answer.".to_owned(),
+            sources: Vec::new(),
+        }
+    );
 }

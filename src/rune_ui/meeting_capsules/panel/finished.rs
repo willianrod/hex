@@ -129,7 +129,7 @@ pub(in crate::rune_ui::meeting_capsules) fn ready(
         .child(link)
         .children(close);
     let live = &capsule.live;
-    let copied = |kind| live.copied(kind).then(|| copied_hint(p));
+    let copied = |kind| live.copied(kind).then(|| copied_hint(p, "hint"));
     let rows = col()
         .key("rows")
         .px(PANEL_PAD)
