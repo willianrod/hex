@@ -9,7 +9,6 @@
 //! suspended meanwhile so the current binding can be recorded again.
 
 use std::cell::RefCell;
-use std::path::PathBuf;
 use std::ptr::NonNull;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -22,6 +21,9 @@ use color_eyre::eyre::eyre;
 use objc2::rc::Retained;
 use objc2::runtime::AnyObject;
 use objc2_app_kit::{NSEvent, NSEventMask, NSEventType};
+
+#[path = "macos_host/folders.rs"]
+mod folders;
 
 use super::hotkey_keys::hotkey_key;
 use super::meetings::Meeting;
@@ -517,12 +519,15 @@ struct MacHost {
     login: Option<LoginItemWorker>,
     login_checking: bool,
     folder_error: Option<String>,
+    research_folder_error: Option<String>,
     refresh_at: Instant,
     notes: Option<NotesAvailability>,
     meetings: MeetingFeed,
     practice: Option<PracticeFeed>,
     /// The meetings folder panel, while it is open.
     folder_choice: Option<crate::desktop::file_dialog::Pending>,
+    /// The research workspace folder panel, while it is open.
+    research_folder_choice: Option<crate::desktop::file_dialog::Pending>,
     calendar: CalendarFeed,
     /// Tracks System Settings return timing for Accessibility, System Audio,
     /// and Screen Recording.
@@ -548,11 +553,13 @@ impl MacHost {
             login,
             login_checking: false,
             folder_error: None,
+            research_folder_error: None,
             refresh_at: Instant::now(),
             notes: None,
             meetings: MeetingFeed::default(),
             practice: None,
             folder_choice: None,
+            research_folder_choice: None,
             calendar: CalendarFeed::default(),
             stale: Default::default(),
             returning: ReturnFromSettings::default(),
@@ -682,7 +689,13 @@ impl MacHost {
             }
             MeetingRequest::ChooseFolder => {
                 if self.folder_choice.is_none() {
-                    self.folder_choice = Some(choose_folder());
+                    self.folder_choice = Some(folders::choose_folder());
+                }
+                Ok(())
+            }
+            MeetingRequest::ChooseResearchWorkspace => {
+                if self.research_folder_choice.is_none() {
+                    self.research_folder_choice = Some(folders::choose_research_folder());
                 }
                 Ok(())
             }
@@ -839,9 +852,20 @@ impl NativeHost for MacHost {
         if let Some(choice) = self.folder_choice.as_ref().and_then(|p| p.poll()) {
             self.folder_choice = None;
             match choice {
-                Ok(Some(folder)) => self.folder_error = save_meetings_folder(folder).err(),
+                Ok(Some(folder)) => self.folder_error = folders::save_meetings_folder(folder).err(),
                 Ok(None) => {}
                 Err(error) => self.folder_error = Some(error),
+            }
+            changed = true;
+        }
+        if let Some(choice) = self.research_folder_choice.as_ref().and_then(|p| p.poll()) {
+            self.research_folder_choice = None;
+            match choice {
+                Ok(Some(folder)) => {
+                    self.research_folder_error = folders::save_research_workspace(folder).err()
+                }
+                Ok(None) => {}
+                Err(error) => self.research_folder_error = Some(error),
             }
             changed = true;
         }
@@ -979,6 +1003,10 @@ impl NativeHost for MacHost {
             *self.notes.get_or_insert_with(notes_availability),
         );
         changed |= update(&mut state.meeting_folder_error, self.folder_error.clone());
+        changed |= update(
+            &mut state.research_workspace_error,
+            self.research_folder_error.clone(),
+        );
         changed
     }
 
@@ -1282,20 +1310,6 @@ fn save_calendar_connected() -> Result<(), String> {
     Ok(())
 }
 
-/// Opens the folder panel beside the window, starting at the current
-/// meetings folder.
-fn choose_folder() -> crate::desktop::file_dialog::Pending {
-    use crate::desktop::file_dialog::{Dialog, Target};
-    crate::desktop::file_dialog::open(
-        Dialog {
-            title: tr("Transcript folder").into(),
-            target: Target::Folder,
-            directory: Some(crate::app_settings::meeting_output_folder()),
-        },
-        || crate::macos_rune::on_main_thread(|| {}),
-    )
-}
-
 /// The Scrawl pane's OS work: Scrawl's own app and the captures folder.
 /// Its Screen Recording Allow opens the permission guide.
 #[cfg(hex_capture)]
@@ -1395,22 +1409,6 @@ pub(in crate::rune_ui) fn save_settings(
         crate::app_settings::AppSettings::load().map_err(|error| format!("{error:#}"))?;
     let base = settings.clone();
     change(&mut settings);
-    base.update(&settings)
-        .map_err(|error| format!("{error:#}"))?;
-    if let Some(runtime) = crate::macos_rune::runtime() {
-        runtime
-            .send(Request::ReloadSettings)
-            .map_err(|error| format!("{error:#}"))?;
-    }
-    Ok(())
-}
-
-/// Saves the chosen meetings folder; the runtime publishes it to the window.
-fn save_meetings_folder(folder: PathBuf) -> Result<(), String> {
-    let mut settings =
-        crate::app_settings::AppSettings::load().map_err(|error| format!("{error:#}"))?;
-    let base = settings.clone();
-    settings.meetings.output_folder = Some(folder);
     base.update(&settings)
         .map_err(|error| format!("{error:#}"))?;
     if let Some(runtime) = crate::macos_rune::runtime() {

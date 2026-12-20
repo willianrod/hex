@@ -106,6 +106,7 @@ fn sources_render_compactly_and_links_open_only_on_click_through_the_browser_pat
             question: Some("Where is the plan?".into()),
             status: CardStatus::Complete {
                 answer: "In Confluence.".into(),
+                model: None,
                 sources: vec![
                     ResearchSource {
                         service: "Confluence".into(),
@@ -159,6 +160,7 @@ fn sources_render_compactly_and_links_open_only_on_click_through_the_browser_pat
             question: Some("Empty?".into()),
             status: CardStatus::Complete {
                 answer: "No sources were needed.".into(),
+                model: None,
                 sources: Vec::new(),
             },
         }));
@@ -172,6 +174,7 @@ fn sources_render_compactly_and_links_open_only_on_click_through_the_browser_pat
             question: Some("Unparsed?".into()),
             status: CardStatus::Complete {
                 answer: "The answer.\n\nSources:\n- not a source line".into(),
+                model: None,
                 sources: Vec::new(),
             },
         }));
@@ -193,6 +196,7 @@ fn copy_is_enabled_after_completion_copies_the_readable_payload_and_shows_feedba
             question: Some("What did we decide?".into()),
             status: CardStatus::Complete {
                 answer: "We chose the annual plan.".into(),
+                model: None,
                 sources: vec![
                     ResearchSource {
                         service: "Confluence".into(),
@@ -245,6 +249,7 @@ fn copied_feedback_expires_after_copied_feedback() {
             question: Some("What did we decide?".into()),
             status: CardStatus::Complete {
                 answer: "We chose the annual plan.".into(),
+                model: None,
                 sources: Vec::new(),
             },
         }));
@@ -280,6 +285,7 @@ fn long_answers_and_sources_scroll_in_one_bounded_body_and_follow_newest_unless_
                 question: Some("What is the full plan?".into()),
                 status: CardStatus::Complete {
                     answer: answer.clone(),
+                    model: None,
                     sources: (0..6)
                         .map(|index| ResearchSource {
                             service: "Confluence".into(),

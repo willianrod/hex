@@ -3,7 +3,7 @@
 //! payload. The controller owns transitions; the card overlay renders them.
 
 use super::reply::{SOURCE_BULLET, SOURCE_LINK_SEPARATOR, format_copy, parse_reply};
-use super::request::Failure;
+use super::request::{Answer, Failure, ModelRef};
 
 /// A friendly research activity, mapped to localized progress copy by the
 /// card without exposing tool names, inputs, or logs.
@@ -58,6 +58,9 @@ pub enum CardStatus {
     },
     Complete {
         answer: String,
+        /// The answering model reference OpenCode reported, retained so a
+        /// later Save can record it with the answer.
+        model: Option<ModelRef>,
         sources: Vec<ResearchSource>,
     },
     Failed(Failure),
@@ -152,9 +155,9 @@ impl Card {
     pub(super) fn apply_reply(
         &mut self,
         explicit_question: Option<&str>,
-        raw: &str,
+        reply: Answer,
     ) -> Result<(), Failure> {
-        let parsed = parse_reply(raw);
+        let parsed = parse_reply(&reply.text);
         self.question =
             resolve_question(explicit_question, parsed.question, self.question.as_deref());
         if parsed.answer.trim().is_empty() {
@@ -162,6 +165,7 @@ impl Card {
         }
         self.status = CardStatus::Complete {
             answer: parsed.answer,
+            model: reply.model,
             sources: parsed.sources,
         };
         Ok(())
@@ -171,7 +175,10 @@ impl Card {
     /// interpreted question, final answer, and any sources. Copy is
     /// unavailable while work is running or after a failure.
     pub fn copy_text(&self) -> Option<String> {
-        let CardStatus::Complete { answer, sources } = &self.status else {
+        let CardStatus::Complete {
+            answer, sources, ..
+        } = &self.status
+        else {
             return None;
         };
         let answer = answer.trim();

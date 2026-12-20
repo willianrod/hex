@@ -3372,6 +3372,7 @@ mod tests {
                     answer: "We chose the annual plan.\n\nThe billing team will confirm the renewal date."
                         .into(),
                     sources: Vec::new(),
+                    model: None,
                 },
             ),
             (
@@ -3395,6 +3396,7 @@ mod tests {
                 crate::meeting::research::CardStatus::Complete {
                     answer: long_answer,
                     sources: Vec::new(),
+                    model: None,
                 },
             ),
             (
@@ -3418,6 +3420,7 @@ mod tests {
                 Some("Where is the launch plan?"),
                 crate::meeting::research::CardStatus::Complete {
                     answer: "The launch plan lives in Confluence and the rollout checklist is in the workspace.".into(),
+                    model: None,
                     sources: vec![
                         crate::meeting::research::ResearchSource {
                             service: "Confluence".into(),

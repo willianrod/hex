@@ -733,6 +733,20 @@ mod tests {
         }
         assert!(unavailable_under("sound_effects", policy).is_none());
         assert!(unavailable_under("labs.live_text", policy).is_none());
+        let opencode = Policy::default().with(Lock::OpenCodeProcessing);
+        for name in [
+            "labs.meeting_research",
+            "meetings.research_workspace",
+            "meetings.research_model",
+        ] {
+            let error = unavailable_under(name, opencode).expect(name);
+            assert_eq!(error.code, "managed", "{name}");
+            assert!(
+                error.message.contains("OpenCode processing is managed"),
+                "{name}: {}",
+                error.message
+            );
+        }
         let labs = Policy::default().with(Lock::Labs);
         assert_eq!(
             unavailable_under("labs.live_text", labs).map(|error| error.code),
@@ -1098,6 +1112,8 @@ mod tests {
                 audio_retention: Some(crate::app_settings::MeetingRetention::Day),
                 opencode_model: Some("anthropic/claude-haiku".into()),
                 recording_indicator_display: Some(r"\\.\DISPLAY2".into()),
+                research_workspace: Some("/tmp/research".into()),
+                research_model: Some("openai/gpt-5.4-mini".into()),
                 ..Default::default()
             },
             ..Default::default()
@@ -1981,6 +1997,77 @@ mod tests {
     }
 
     #[test]
+    fn research_workspace_and_model_are_optional_meeting_settings() {
+        let settings = AppSettings::default();
+        let change = apply(
+            &settings,
+            "meetings.research_workspace",
+            "~/Projects/research",
+            &rules(),
+        )
+        .unwrap();
+        let workspace = change.settings.meetings.research_workspace.clone().unwrap();
+        assert!(workspace.is_absolute());
+        assert!(workspace.ends_with("Projects/research"));
+        assert_eq!(
+            get(&change.settings, "meetings.research_workspace").unwrap()[0].value,
+            Value::String(workspace.to_string_lossy().into_owned())
+        );
+        let cleared = apply(
+            &change.settings,
+            "meetings.research_workspace",
+            "none",
+            &rules(),
+        )
+        .unwrap();
+        assert_eq!(cleared.settings.meetings.research_workspace, None);
+        assert!(
+            get(&cleared.settings, "meetings.research_workspace").unwrap()[0]
+                .value
+                .is_null()
+        );
+
+        let change = apply(
+            &settings,
+            "meetings.research_model",
+            "anthropic/claude-sonnet-4-5",
+            &rules(),
+        )
+        .unwrap();
+        assert_eq!(
+            change.settings.meetings.research_model.as_deref(),
+            Some("anthropic/claude-sonnet-4-5")
+        );
+        assert_eq!(change.settings.meetings.opencode_model, None);
+        // Malformed text stays saved for the picker to correct and falls back
+        // to OpenCode's default model at session creation.
+        let invalid = apply(
+            &change.settings,
+            "meetings.research_model",
+            "not-a-model",
+            &rules(),
+        )
+        .unwrap();
+        assert_eq!(
+            invalid.settings.meetings.research_model.as_deref(),
+            Some("not-a-model")
+        );
+        let cleared = apply(
+            &invalid.settings,
+            "meetings.research_model",
+            "none",
+            &rules(),
+        )
+        .unwrap();
+        assert_eq!(cleared.settings.meetings.research_model, None);
+        assert!(
+            get(&cleared.settings, "meetings.research_model").unwrap()[0]
+                .value
+                .is_null()
+        );
+    }
+
+    #[test]
     fn recognition_hints_alias_the_vocabulary() {
         let settings = AppSettings {
             vocabulary: vec![crate::dictation::vocabulary::VocabularyEntry {
@@ -2021,6 +2108,7 @@ mod tests {
             ("shortcut_mode", "tap"),
             ("meetings.calendar.lead_minutes", "3"),
             ("meetings.output_folder", "relative/path"),
+            ("meetings.research_workspace", "relative/path"),
             ("labs.caps_lock_light", "fast"),
             ("labs.appearance_theme", "sepia"),
             ("dictation_processing.modes", "[{"),

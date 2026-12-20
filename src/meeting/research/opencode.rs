@@ -20,13 +20,14 @@
 //! retained.
 
 use std::collections::HashSet;
+use std::path::Path;
 use std::sync::atomic::AtomicBool;
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use super::{Agent, AgentUpdate, Failure, Progress, RequestContext, SessionId};
+use super::{Agent, AgentUpdate, Answer, Failure, ModelRef, Progress, RequestContext, SessionId};
 use crate::desktop::opencode_service::{self, Missing, Service};
 
 const DISCOVERY_BUDGET: Duration = Duration::from_secs(3);
@@ -103,6 +104,14 @@ const READ_ONLY_PERMISSIONS: &[PermissionRule] = &[
 pub struct OpenCodeAgent {
     #[cfg(test)]
     service: Option<Service>,
+    #[cfg(test)]
+    research: Option<ResearchConfig>,
+}
+
+#[derive(Clone, Debug, Default)]
+struct ResearchConfig {
+    workspace: Option<std::path::PathBuf>,
+    model: Option<String>,
 }
 
 impl OpenCodeAgent {
@@ -115,6 +124,30 @@ impl OpenCodeAgent {
         self.service = Some(service);
         self
     }
+
+    #[cfg(test)]
+    fn with_research_settings(
+        mut self,
+        workspace: Option<std::path::PathBuf>,
+        model: Option<&str>,
+    ) -> Self {
+        self.research = Some(ResearchConfig {
+            workspace,
+            model: model.map(str::to_owned),
+        });
+        self
+    }
+
+    fn research_config(&self) -> ResearchConfig {
+        #[cfg(test)]
+        if let Some(research) = &self.research {
+            return research.clone();
+        }
+        ResearchConfig {
+            workspace: crate::app_settings::meeting_research_workspace(),
+            model: crate::app_settings::meeting_research_model(),
+        }
+    }
 }
 
 #[derive(Serialize)]
@@ -122,10 +155,28 @@ struct Location<'a> {
     directory: &'a str,
 }
 
+#[derive(Clone, Debug, Deserialize, Serialize)]
+struct WireModelRef {
+    id: String,
+    #[serde(rename = "providerID")]
+    provider_id: String,
+}
+
+impl WireModelRef {
+    fn model_ref(&self) -> ModelRef {
+        ModelRef {
+            provider: self.provider_id.clone(),
+            id: self.id.clone(),
+        }
+    }
+}
+
 #[derive(Serialize)]
 struct CreateBody<'a> {
     title: &'a str,
     agent: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    model: Option<&'a WireModelRef>,
     location: Location<'a>,
     permissions: &'static [PermissionRule],
 }
@@ -167,6 +218,13 @@ struct WireTime {
 struct WireLocation {
     #[serde(default)]
     directory: Option<String>,
+}
+
+fn configured_workspace(path: &Path) -> Result<String, Failure> {
+    if !path.is_absolute() || !path.is_dir() || std::fs::read_dir(path).is_err() {
+        return Err(Failure::WorkspaceUnavailable);
+    }
+    Ok(path.to_string_lossy().into_owned())
 }
 
 impl WireSession {
@@ -234,6 +292,8 @@ struct AssistantMessage {
     id: String,
     #[serde(default)]
     time: MessageTime,
+    #[serde(default)]
+    model: Option<WireModelRef>,
     #[serde(default)]
     content: Vec<ContentPart>,
     #[serde(default)]
@@ -393,18 +453,42 @@ fn find_service(call: RequestContext<'_>) -> Result<Service, Failure> {
     }
 }
 
-fn body_has_tag(body: &[u8], tag: &str) -> bool {
-    serde_json::from_slice::<Value>(body)
-        .ok()
-        .and_then(|value| value.get("_tag").and_then(Value::as_str).map(str::to_owned))
+fn error_body(body: &[u8]) -> Option<Value> {
+    serde_json::from_slice::<Value>(body).ok()
+}
+
+fn value_has_tag(value: &Value, tag: &str) -> bool {
+    value
+        .get("_tag")
+        .and_then(Value::as_str)
         .is_some_and(|value| value.contains(tag))
+}
+
+fn body_has_tag(body: &[u8], tag: &str) -> bool {
+    error_body(body).is_some_and(|value| value_has_tag(&value, tag))
+}
+
+fn body_is_model_error(body: &[u8]) -> bool {
+    let Some(value) = error_body(body) else {
+        return false;
+    };
+    value_has_tag(&value, "Model")
+        || value
+            .get("message")
+            .and_then(Value::as_str)
+            .is_some_and(|message| {
+                message.starts_with("Model unavailable") || message.starts_with("Model not found")
+            })
 }
 
 fn encode_body<T: Serialize>(value: &T) -> Result<Vec<u8>, Failure> {
     serde_json::to_vec(value).map_err(|_| Failure::RequestFailed)
 }
 
-fn resolve_workspace(service: &Service, call: RequestContext<'_>) -> Result<String, Failure> {
+fn resolve_latest_workspace(
+    service: &Service,
+    call: RequestContext<'_>,
+) -> Result<String, Failure> {
     let response = send_request(
         service,
         "GET",
@@ -444,12 +528,30 @@ fn create_session(
     call: RequestContext<'_>,
 ) -> Result<SessionId, Failure> {
     call.remaining()?;
+    let config = agent.research_config();
+    let configured = config
+        .workspace
+        .as_deref()
+        .map(configured_workspace)
+        .transpose()?;
+    let model = config
+        .model
+        .as_deref()
+        .and_then(ModelRef::parse)
+        .map(|model| WireModelRef {
+            id: model.id,
+            provider_id: model.provider,
+        });
     let service = agent.service(call)?;
     let create = call.capped(SESSION_CREATE_BUDGET);
-    let workspace = resolve_workspace(&service, create)?;
+    let workspace = match configured {
+        Some(workspace) => workspace,
+        None => resolve_latest_workspace(&service, create)?,
+    };
     let body = CreateBody {
         title,
         agent: READ_ONLY_AGENT,
+        model: model.as_ref(),
         location: Location {
             directory: &workspace,
         },
@@ -460,6 +562,9 @@ fn create_session(
         .map_err(|failure| remap_failure(failure, Failure::SessionFailed))?;
     if response.status == 404 && body_has_tag(&response.body, "LocationNotFound") {
         return Err(Failure::WorkspaceUnavailable);
+    }
+    if body_is_model_error(&response.body) {
+        return Err(Failure::ModelFailed);
     }
     if !(200..300).contains(&response.status) {
         return Err(Failure::SessionFailed);
@@ -675,7 +780,7 @@ impl StreamSnapshot {
     }
 }
 
-fn extract_answer(messages: &AssistantMessages, baseline: &Baseline) -> Result<String, Failure> {
+fn extract_answer(messages: &AssistantMessages, baseline: &Baseline) -> Result<Answer, Failure> {
     let new = new_messages(messages, baseline);
     if new.iter().any(|message| is_errored(message)) {
         return Err(Failure::ModelFailed);
@@ -687,7 +792,10 @@ fn extract_answer(messages: &AssistantMessages, baseline: &Baseline) -> Result<S
     if text.trim().is_empty() {
         Err(Failure::EmptyAnswer)
     } else {
-        Ok(text)
+        Ok(Answer {
+            text,
+            model: message.model.as_ref().map(WireModelRef::model_ref),
+        })
     }
 }
 
@@ -697,7 +805,7 @@ fn ask_session(
     prompt: &str,
     request: RequestContext<'_>,
     on_update: &mut dyn FnMut(AgentUpdate),
-) -> Result<String, Failure> {
+) -> Result<Answer, Failure> {
     request.remaining()?;
     let service = agent.service(request)?;
     let gate = request.prompt_gate();
@@ -708,11 +816,15 @@ fn ask_session(
     let path = api.path("/prompt");
     let response = send_request(&service, "POST", &path, Some(&body), request)?;
     drop(gate);
-    if response.status == 404 {
-        return Err(Failure::SessionLost);
-    }
     if !(200..300).contains(&response.status) {
-        return Err(Failure::RequestFailed);
+        if body_is_model_error(&response.body) {
+            return Err(Failure::ModelFailed);
+        }
+        return Err(if response.status == 404 {
+            Failure::SessionLost
+        } else {
+            Failure::RequestFailed
+        });
     }
     let mut snapshot = StreamSnapshot::default();
     loop {
@@ -755,7 +867,7 @@ impl Agent for OpenCodeAgent {
         prompt: &str,
         request: RequestContext<'_>,
         on_update: &mut dyn FnMut(AgentUpdate),
-    ) -> Result<String, Failure> {
+    ) -> Result<Answer, Failure> {
         ask_session(self, session, prompt, request, on_update)
     }
 

@@ -1305,33 +1305,6 @@ fn on_key(ui: &mut Ui, event: &rune::KeyEvent, tx: &mut Tx) -> bool {
     }
 }
 
-/// Linux and Windows: the listing and a chosen transcript folder, from the
-/// meetings the window keeps itself.
-#[cfg(not(target_os = "macos"))]
-fn local_meetings(ui: &mut Ui) -> bool {
-    let mut changed = false;
-    if ui.pane == Pane::Meetings
-        && meetings::available(ui)
-        && let Some(listed) = ui.meetings.local.meetings()
-    {
-        ui.meetings.adopt(listed);
-        changed = true;
-    }
-    match ui.meetings.local.chosen_folder() {
-        Some(Ok(folder)) => {
-            ui.platform.meeting_folder_error = None;
-            ui.update(|settings| settings.meetings.output_folder = Some(folder));
-            changed = true;
-        }
-        Some(Err(error)) => {
-            ui.platform.meeting_folder_error = Some(error);
-            changed = true;
-        }
-        None => {}
-    }
-    changed
-}
-
 fn setup(ui: &mut Ui, waker: Waker) {
     ui.modes.waker = Some(waker.clone());
     ui.modes.icon_cache = Some(rune::ImageCache::new(waker.clone()));
@@ -1373,10 +1346,13 @@ fn poll(ui: &mut Ui, clock: f64, tx: &mut Tx) -> bool {
     let mut changed = ui.save_drafts(now);
     changed |= paste_access::poll(ui);
     // The OpenCode catalog is read only while a pane that uses it shows:
-    // Modes, or Meetings › Settings while OpenCode writes the summaries.
+    // Modes, or Meetings › Settings while OpenCode writes the summaries or
+    // answers research.
     changed |= ui.models.poll(
         ui.live()
-            && (ui.pane == Pane::Modes || platform_settings::summary_model_shown(ui))
+            && (ui.pane == Pane::Modes
+                || platform_settings::summary_model_shown(ui)
+                || platform_settings::research_model_shown(ui))
             && on_screen,
     );
     changed |= history::poll(ui);
@@ -1454,7 +1430,7 @@ fn poll(ui: &mut Ui, clock: f64, tx: &mut Tx) -> bool {
     }
     #[cfg(not(target_os = "macos"))]
     if matches!(ui.host, platform::PlatformHost::Local(_)) {
-        changed |= local_meetings(ui);
+        changed |= meetings_host::local_meetings(ui);
     }
     changed |= ui
         .activity

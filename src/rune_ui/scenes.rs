@@ -889,6 +889,17 @@ pub(super) const SCENES: &[Scene] = &[
     ("meetings-summary-model-not-running", |ui| {
         summary_model_scene(ui, models::Models::fixture_not_running())
     }),
+    // Labs › Meeting research's Meetings › Settings section: a pinned
+    // workspace with Clear, and a chosen research model. The same scene with
+    // the lab off is every other Meetings settings scene.
+    ("meetings-research-settings", |ui| {
+        *ui = mac_fixture();
+        ui.settings.labs.meeting_research = true;
+        ui.settings.meetings.research_workspace = Some("~/Documents/Research".into());
+        ui.settings.meetings.research_model = Some("anthropic/claude-sonnet-4-5".into());
+        ui.meetings.view = meetings::View::Settings;
+        ui.pane = Pane::Meetings;
+    }),
     // System Audio not yet allowed: tap Allow to wait, again to grant.
     ("meetings-allow", |ui| {
         *ui = mac_fixture();

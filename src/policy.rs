@@ -24,8 +24,8 @@ pub enum Lock {
     /// readable (`hex meetings`, `hex mcp`).
     Meetings,
     Annotate,
-    /// No OpenCode generation: mode rewrites, meeting notes, and Annotate's
-    /// sends to OpenCode sessions.
+    /// No OpenCode generation: mode rewrites, meeting notes, meeting
+    /// research, and Annotate's sends to OpenCode sessions.
     OpenCodeProcessing,
     /// No transformations at all, built in or from `hex.config.ts`.
     Transforms,
@@ -145,6 +145,12 @@ impl Policy {
             && self.locks(lock)
         {
             return Some(lock);
+        }
+        // Meeting research sends prompts to OpenCode, so the OpenCode
+        // processing lock governs it alongside its Meetings-group lock.
+        if feature == crate::labs::Feature::MeetingResearch && self.locks(Lock::OpenCodeProcessing)
+        {
+            return Some(Lock::OpenCodeProcessing);
         }
         self.locks(Lock::Labs).then_some(Lock::Labs)
     }
@@ -485,6 +491,59 @@ mod tests {
         let mut written = loaded.clone();
         annotate.keep_saved(&mut written, &saved);
         assert!(written.labs.annotate_agent_tools);
+    }
+
+    #[test]
+    fn meeting_research_is_also_locked_by_opencode_processing() {
+        use crate::labs::Feature;
+        let feature = Feature::MeetingResearch;
+        let opencode = Policy::default().with(Lock::OpenCodeProcessing);
+        assert_eq!(
+            opencode.labs_lock(feature),
+            Some(Lock::OpenCodeProcessing),
+            "the card shows it managed"
+        );
+        assert_eq!(
+            opencode.setting_lock("labs.meeting_research"),
+            Some(Lock::OpenCodeProcessing)
+        );
+        assert_eq!(
+            opencode.setting_lock("meetings.research_workspace"),
+            Some(Lock::OpenCodeProcessing)
+        );
+        assert_eq!(
+            opencode.setting_lock("meetings.research_model"),
+            Some(Lock::OpenCodeProcessing)
+        );
+        let meetings = Policy::default().with(Lock::Meetings);
+        assert_eq!(
+            meetings.labs_lock(feature),
+            Some(Lock::Meetings),
+            "DisableMeetings still governs the Meetings-group lab"
+        );
+        assert_eq!(
+            meetings.setting_lock("meetings.research_workspace"),
+            Some(Lock::Meetings)
+        );
+
+        let mut saved = AppSettings::default();
+        saved.labs.meeting_research = true;
+        saved.meetings.research_workspace = Some("/tmp/research".into());
+        saved.meetings.research_model = Some("openai/gpt-5".into());
+        let mut loaded = saved.clone();
+        opencode.enforce(&mut loaded);
+        assert!(!loaded.labs.meeting_research, "the locked lab reads off");
+        assert_eq!(
+            loaded.meetings.research_workspace, saved.meetings.research_workspace,
+            "the lock never rewrites saved research settings"
+        );
+        assert_eq!(
+            loaded.meetings.research_model,
+            saved.meetings.research_model
+        );
+        let mut written = loaded.clone();
+        opencode.keep_saved(&mut written, &saved);
+        assert!(written.labs.meeting_research);
     }
 
     #[test]

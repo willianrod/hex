@@ -35,7 +35,7 @@ pub(crate) use lifecycle::LabGuard;
 pub(crate) use lifecycle::cancel_all;
 pub(crate) use lifecycle::{cancel_all_async, cancel_all_until, lab_enabled, reconcile_lab};
 pub use metadata::{MeetingMetadata, load_metadata};
-pub use request::{Deadline, Failure, RequestContext, SessionId};
+pub use request::{Answer, Deadline, Failure, ModelRef, RequestContext, SessionId};
 
 /// Minimum wait before a repeated microphone recognition of the phrase can
 /// start another research request.
@@ -83,7 +83,7 @@ pub trait Agent: Send + Sync {
         prompt: &str,
         request: RequestContext<'_>,
         on_update: &mut dyn FnMut(AgentUpdate),
-    ) -> Result<String, Failure>;
+    ) -> Result<Answer, Failure>;
 
     /// Best-effort remote interrupt. Returns `Err(Failure::SessionLost)` when
     /// the service reports the session no longer exists, so the controller can
@@ -333,7 +333,7 @@ impl ControllerInner {
         self: &Arc<Self>,
         identity: &RequestIdentity,
         session: Option<&SessionId>,
-        result: Result<&str, Failure>,
+        result: Result<&Answer, Failure>,
     ) {
         let (notify, interrupt) = {
             let mut state = self.lock();
@@ -348,8 +348,8 @@ impl ControllerInner {
                 .unwrap_or_else(|| Card::working(explicit.clone()));
             let mut interrupt = None;
             match result {
-                Ok(raw) => {
-                    if let Err(failure) = card.apply_reply(explicit.as_deref(), raw) {
+                Ok(reply) => {
+                    if let Err(failure) = card.apply_reply(explicit.as_deref(), reply.clone()) {
                         card.fail(failure);
                     }
                 }

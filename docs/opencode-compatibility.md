@@ -94,9 +94,17 @@ OpenCode's V2 session API through the same verified loopback registration and
 authenticated HTTP transport above, never starting or probing anything:
 
 - `POST /api/session` with `title: "Hex research · <meeting title>"`,
-  `agent: "plan"`, a `location.directory` resolved to the most recently
-  active OpenCode workspace by latest `max(viewed, updated)`, and a per-session
-  `permissions` ruleset applied over the agent's rules. The ruleset denies
+  `agent: "plan"`, a `location.directory`, an optional `model` `Model.Ref`
+  (`{providerID, id}`), and a per-session `permissions` ruleset applied over
+  the agent's rules. `location.directory` is the saved `Research workspace`
+  override when set — Hex checks it is an absolute, existing, readable folder
+  before any request and fails with `WorkspaceUnavailable` otherwise — and
+  otherwise the most recently active OpenCode workspace by latest
+  `max(viewed, updated)`. A configured `meetings.research_model`
+  (`provider/model`) is sent as `model` on session creation; blank or
+  malformed values are omitted so OpenCode's default model answers, and a
+  model/unsupported-model error or failed outcome surfaces as the card's model
+  failure. The ruleset denies
   every action first and allows only read-only local workspace tools (`read`,
   `glob`, `grep`) and read-only web tools (`webfetch`, `websearch`), so edits,
   shell, subagents, skills, and all MCP tools and resources stay unavailable
@@ -119,7 +127,9 @@ authenticated HTTP transport above, never starting or probing anything:
   A cancelled or timed-out read-back keeps its own failure state. A later
   trigger creates a fresh session.
 - `POST /api/session/{id}/prompt` accepts `{"text": ...}` and returns once the
-  prompt is queued. While the run is active Hex polls `GET
+  prompt is queued. A model/unsupported-model error body (`_tag` containing
+  `Model`, or a `Model not found` / `Model unavailable` message) surfaces as
+  the card's model failure. While the run is active Hex polls `GET
   /api/session/{id}` and `GET
   /api/session/{id}/message?order=desc&limit=8&type=assistant` every 250 ms
   within the overall request deadline, so progress and answer text stream to
@@ -130,9 +140,9 @@ authenticated HTTP transport above, never starting or probing anything:
   update time, and assistant message ids, so a reused session's stale outcome
   and earlier messages are ignored.
 - Assistant message reads yield newest-first messages (each with `id`,
-  `time.created`, `content`, `finish`, and optional `error`) whose `content`
-  parts are `text`, `reasoning`, or `tool`. Only messages newer than the
-  pre-prompt baseline count. The newest new message whose `finish` is not
+  `time.created`, `content`, `finish`, optional `error`, and `model`) whose
+  `content` parts are `text`, `reasoning`, or `tool`. Only messages newer than
+  the pre-prompt baseline count. The newest new message whose `finish` is not
   `tool-calls` and that carries no error supplies the answer: its `text`
   parts grow while the model streams, and intermediate `tool-calls` messages,
   errored messages, reasoning parts, and all tool inputs/outputs are ignored.
@@ -141,7 +151,9 @@ authenticated HTTP transport above, never starting or probing anything:
   `completed`/`error`); Hex maps only the tool name to friendly activity lines
   and never sends tool names, inputs, payloads, or logs to the card. A message
   with `error` or `finish: "error"` maps to a model failure, and an empty final
-  answer maps to no answer.
+  answer maps to no answer. The final assistant message's `model`
+  `Model.Ref` is reported as the answering model reference, ready for a later
+  Save.
 - The reply prompt asks for a `Question: <question>` first line and, when
   sources were used, a trailing `Sources:` list of `- <Service>: <Title> —
   <link>` lines. Hex parses that list into structured research sources
@@ -160,15 +172,19 @@ authenticated HTTP transport above, never starting or probing anything:
   as the final answer.
 
 Verified against the published OpenAPI reference and a running OpenCode
-2.5.1 service (session creation with `agent`, `location`, and `permissions`
-retained and returned by `GET /api/session/{id}`; a live assistant message
-read exposed growing content with `tool` parts in `state.status: "streaming"`
-while the run was active; a completed `GET /api/session/{id}` returned
-`outcome: "succeeded"` with `time.updated`; interrupt requests answered as
-documented). The permission-evaluation endpoint confirmed the ordered read
-rules on that service: `.env`, `foo.env`, `.env.local`, `.env.production`, and
-`foo.env.test` resolve to `deny`, while `.env.example` and `README.md` resolve
-to `allow`.
+2.5.1 service: session creation with `agent`, `location`, `permissions`, and
+`model` (`Model.Ref`, `{providerID, id}`) was retained and returned by
+`GET /api/session/{id}` (OpenCode also returned its resolved optional
+`variant` on the `model` object); the temporary verification session was
+deleted afterward. A live assistant message read exposed growing content with
+`tool` parts in `state.status: "streaming"` while the run was active; a
+completed `GET /api/session/{id}` returned `outcome: "succeeded"` with
+`time.updated`; assistant message reads returned `model` as a `Model.Ref`
+(`{providerID, id}` plus optional `variant`), required by the OpenAPI schema;
+and interrupt requests answered as documented. The permission-evaluation
+endpoint confirmed the ordered read rules on that service: `.env`, `foo.env`,
+`.env.local`, `.env.production`, and `foo.env.test` resolve to `deny`, while
+`.env.example` and `README.md` resolve to `allow`.
 
 ## Updating The Baseline
 

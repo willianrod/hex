@@ -112,6 +112,15 @@ pub struct MeetingSettings {
     /// OpenCode's own default model writes them.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub opencode_model: Option<String>,
+    /// Folder pinned as the research workspace; left out of the file while
+    /// unset, when research follows the most recently active OpenCode
+    /// workspace.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub research_workspace: Option<PathBuf>,
+    /// The OpenCode `provider/model` research sessions use; left out of the
+    /// file while unset, when OpenCode's own default model answers.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub research_model: Option<String>,
 }
 
 /// How finished meetings are written to the meetings folder.
@@ -430,6 +439,8 @@ impl Default for MeetingSettings {
             stop_when_call_ends: false,
             export: MeetingExportSettings::default(),
             opencode_model: None,
+            research_workspace: None,
+            research_model: None,
         }
     }
 }
@@ -712,6 +723,47 @@ pub fn meeting_output_folder() -> PathBuf {
         .unwrap_or_else(|error| error.into_inner())
         .clone()
         .unwrap_or_else(default_meeting_output_folder)
+}
+
+static MEETING_RESEARCH_WORKSPACE: OnceLock<RwLock<Option<PathBuf>>> = OnceLock::new();
+static MEETING_RESEARCH_MODEL: OnceLock<RwLock<Option<String>>> = OnceLock::new();
+
+pub(super) fn set_meeting_research_runtime(meetings: &MeetingSettings) {
+    *MEETING_RESEARCH_WORKSPACE
+        .get_or_init(Default::default)
+        .write()
+        .unwrap_or_else(|error| error.into_inner()) = meetings
+        .research_workspace
+        .clone()
+        .filter(|folder| !folder.as_os_str().is_empty());
+    *MEETING_RESEARCH_MODEL
+        .get_or_init(Default::default)
+        .write()
+        .unwrap_or_else(|error| error.into_inner()) = meetings
+        .research_model
+        .clone()
+        .filter(|model| !model.trim().is_empty());
+}
+
+/// The saved `meetings.research_workspace`, when one is pinned. `None` follows
+/// the most recently active OpenCode workspace.
+pub fn meeting_research_workspace() -> Option<PathBuf> {
+    MEETING_RESEARCH_WORKSPACE
+        .get_or_init(Default::default)
+        .read()
+        .unwrap_or_else(|error| error.into_inner())
+        .clone()
+}
+
+/// The saved `meetings.research_model`, when one is set. Invalid or blank
+/// values are kept for the picker to correct and fall back to OpenCode's
+/// default at session creation.
+pub fn meeting_research_model() -> Option<String> {
+    MEETING_RESEARCH_MODEL
+        .get_or_init(Default::default)
+        .read()
+        .unwrap_or_else(|error| error.into_inner())
+        .clone()
 }
 
 #[cfg(test)]

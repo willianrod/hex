@@ -9,6 +9,12 @@ pub(super) const TRANSLATIONS: &[(&str, [&str; 6])] = &[
     ("Research", ["Badanie", "研究", "リサーチ", "Recherche", "Investigación", "Дослідження"]),
     ("Sources", ["Źródła", "来源", "出典", "Quellen", "Fuentes", "Джерела"]),
     ("Open {} in browser", ["Otwórz {} w przeglądarce", "在浏览器中打开{}", "{} をブラウザで開く", "{} im Browser öffnen", "Abrir {} en el navegador", "Відкрити {} у браузері"]),
+    ("Research workspace", ["Obszar roboczy badania", "研究工作区", "リサーチ作業領域", "Recherche-Arbeitsbereich", "Espacio de trabajo de investigación", "Робоча область дослідження"]),
+    ("Research model", ["Model badania", "研究模型", "リサーチモデル", "Recherchemodell", "Modelo de investigación", "Модель дослідження"]),
+    ("Follows your most recently active OpenCode workspace when unset", ["Gdy nie ustawiono, podąża za ostatnio aktywnym obszarem roboczym OpenCode", "未设置时跟随最近活跃的 OpenCode 工作区", "未設定のときは最近使った OpenCode の作業領域に従います", "Folgt ohne Auswahl dem zuletzt aktiven OpenCode-Arbeitsbereich", "Si no se elige, sigue el espacio de trabajo de OpenCode activo más recientemente", "Якщо не вибрано, слідує за останньою активною робочою областю OpenCode"]),
+    ("Choose folder…", ["Wybierz folder…", "选择文件夹…", "フォルダを選択…", "Ordner wählen…", "Elegir carpeta…", "Вибрати папку…"]),
+    ("Research models show once Hex connects to OpenCode.", ["Modele badania pojawią się, gdy Hex połączy się z OpenCode.", "Hex 连接到 OpenCode 后将显示研究模型。", "Hex が OpenCode に接続するとリサーチモデルが表示されます。", "Recherchemodelle zeigen sich, sobald Hex sich mit OpenCode verbindet.", "Los modelos de investigación aparecen cuando Hex se conecta a OpenCode.", "Моделі дослідження з'являться, коли Hex підключиться до OpenCode."]),
+    ("Start OpenCode to choose a research model. Hex keeps the saved one.", ["Uruchom OpenCode, aby wybrać model badania. Hex zachowa zapisany.", "启动 OpenCode 以选择研究模型。Hex 会保留已保存的模型。", "OpenCode を起動してリサーチモデルを選択してください。保存済みのモデルは保持されます。", "Starte OpenCode, um ein Recherchemodell zu wählen. Hex behält das gespeicherte.", "Inicia OpenCode para elegir un modelo de investigación. Hex conserva el guardado.", "Запустіть OpenCode, щоб вибрати модель дослідження. Hex збереже вибрану."]),
     ("Checking the meeting and workspace…", ["Sprawdzanie spotkania i obszaru roboczego…", "正在检查会议和工作区…", "会議とワークスペースを確認中…", "Meeting und Arbeitsbereich werden geprüft…", "Revisando la reunión y el espacio de trabajo…", "Перевіряю зустріч і робочий простір…"]),
     ("Reading the workspace…", ["Czytanie obszaru roboczego…", "正在读取工作区…", "ワークスペースを読んでいます…", "Arbeitsbereich wird gelesen…", "Leyendo el espacio de trabajo…", "Читаю робочий простір…"]),
     ("Searching the workspace…", ["Przeszukiwanie obszaru roboczego…", "正在搜索工作区…", "ワークスペースを検索しています…", "Arbeitsbereich wird durchsucht…", "Buscando en el espacio de trabajo…", "Шукаю в робочому просторі…"]),
@@ -38,6 +44,21 @@ pub(super) const FRENCH: &[(&str, &str)] = &[
     ("Research", "Recherche"),
     ("Sources", "Sources"),
     ("Open {} in browser", "Ouvrir {} dans le navigateur"),
+    ("Research workspace", "Espace de travail de recherche"),
+    ("Research model", "Modèle de recherche"),
+    (
+        "Follows your most recently active OpenCode workspace when unset",
+        "Suit votre espace de travail OpenCode le plus récemment actif si aucun n’est choisi",
+    ),
+    ("Choose folder…", "Choisir un dossier…"),
+    (
+        "Research models show once Hex connects to OpenCode.",
+        "Les modèles de recherche apparaissent une fois Hex connecté à OpenCode.",
+    ),
+    (
+        "Start OpenCode to choose a research model. Hex keeps the saved one.",
+        "Lance OpenCode pour choisir un modèle de recherche. Hex conserve celui enregistré.",
+    ),
     (
         "Checking the meeting and workspace…",
         "Vérification de la réunion et de l’espace de travail…",
@@ -106,6 +127,21 @@ pub(super) const PORTUGUESE: &[(&str, &str)] = &[
     ("Research", "Pesquisa"),
     ("Sources", "Fontes"),
     ("Open {} in browser", "Abrir {} no navegador"),
+    ("Research workspace", "Área de trabalho de pesquisa"),
+    ("Research model", "Modelo de pesquisa"),
+    (
+        "Follows your most recently active OpenCode workspace when unset",
+        "Quando não definida, segue a área de trabalho do OpenCode ativa mais recentemente",
+    ),
+    ("Choose folder…", "Escolher pasta…"),
+    (
+        "Research models show once Hex connects to OpenCode.",
+        "Os modelos de pesquisa aparecem quando o Hex se conecta ao OpenCode.",
+    ),
+    (
+        "Start OpenCode to choose a research model. Hex keeps the saved one.",
+        "Inicie o OpenCode para escolher um modelo de pesquisa. O Hex mantém o modelo salvo.",
+    ),
     (
         "Checking the meeting and workspace…",
         "Verificando a reunião e a área de trabalho…",
@@ -174,6 +210,21 @@ pub(super) const RUSSIAN: &[(&str, &str)] = &[
     ("Research", "Исследование"),
     ("Sources", "Источники"),
     ("Open {} in browser", "Открыть {} в браузере"),
+    ("Research workspace", "Рабочая область исследования"),
+    ("Research model", "Модель исследования"),
+    (
+        "Follows your most recently active OpenCode workspace when unset",
+        "Если не выбрана, следует за последней активной рабочей областью OpenCode",
+    ),
+    ("Choose folder…", "Выбрать папку…"),
+    (
+        "Research models show once Hex connects to OpenCode.",
+        "Модели исследования появятся после подключения Hex к OpenCode.",
+    ),
+    (
+        "Start OpenCode to choose a research model. Hex keeps the saved one.",
+        "Запустите OpenCode, чтобы выбрать модель исследования. Hex сохранит выбранную.",
+    ),
     (
         "Checking the meeting and workspace…",
         "Проверяю встречу и рабочую область…",
@@ -239,6 +290,21 @@ pub(super) const HUNGARIAN: &[(&str, &str)] = &[
     ("Research", "Kutatás"),
     ("Sources", "Források"),
     ("Open {} in browser", "{} megnyitása a böngészőben"),
+    ("Research workspace", "Kutatási munkaterület"),
+    ("Research model", "Kutatási modell"),
+    (
+        "Follows your most recently active OpenCode workspace when unset",
+        "Beállítás nélkül a legutóbb használt OpenCode-munkaterületet követi",
+    ),
+    ("Choose folder…", "Mappa választása…"),
+    (
+        "Research models show once Hex connects to OpenCode.",
+        "A kutatási modellek megjelennek, ha a Hex csatlakozik az OpenCode-hoz.",
+    ),
+    (
+        "Start OpenCode to choose a research model. Hex keeps the saved one.",
+        "Indítsd el az OpenCode-ot a kutatási modell kiválasztásához. A Hex megőrzi a mentettet.",
+    ),
     (
         "Checking the meeting and workspace…",
         "A megbeszélés és a munkaterület ellenőrzése…",
@@ -304,6 +370,21 @@ pub(super) const TURKISH: &[(&str, &str)] = &[
     ("Research", "Araştırma"),
     ("Sources", "Kaynaklar"),
     ("Open {} in browser", "{} tarayıcıda aç"),
+    ("Research workspace", "Araştırma çalışma alanı"),
+    ("Research model", "Araştırma modeli"),
+    (
+        "Follows your most recently active OpenCode workspace when unset",
+        "Ayarlanmadığında en son etkin OpenCode çalışma alanını izler",
+    ),
+    ("Choose folder…", "Klasör seç…"),
+    (
+        "Research models show once Hex connects to OpenCode.",
+        "Araştırma modelleri Hex OpenCode'a bağlandığında görünür.",
+    ),
+    (
+        "Start OpenCode to choose a research model. Hex keeps the saved one.",
+        "Araştırma modeli seçmek için OpenCode'u başlatın. Hex kaydedileni korur.",
+    ),
     (
         "Checking the meeting and workspace…",
         "Toplantı ve çalışma alanı denetleniyor…",

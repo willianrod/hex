@@ -43,6 +43,7 @@ fn streamed_progress_and_answer_snapshots_settle_into_complete_sources() {
         completed.status,
         CardStatus::Complete {
             answer: "We chose the annual plan.".into(),
+            model: None,
             sources: vec![
                 ResearchSource {
                     service: "Confluence".into(),
@@ -109,6 +110,7 @@ fn copy_payload_requires_completion_and_omits_absent_parts() {
         question: Some("What is next?".into()),
         status: CardStatus::Complete {
             answer: "Ship it.".into(),
+            model: None,
             sources: vec![ResearchSource {
                 service: "GitHub".into(),
                 title: "Issue #1".into(),
@@ -126,6 +128,7 @@ fn copy_payload_requires_completion_and_omits_absent_parts() {
         question: None,
         status: CardStatus::Complete {
             answer: "Just the answer.".into(),
+            model: None,
             sources: Vec::new(),
         },
     };

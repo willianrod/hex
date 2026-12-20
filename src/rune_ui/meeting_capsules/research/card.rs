@@ -9,7 +9,7 @@ use rune_theme_opencode::icons;
 
 use super::super::super::controls::Paint;
 use super::super::Capsule;
-use super::super::metrics::RESEARCH_ANSWER_MAX_HEIGHT;
+use super::super::metrics::{RESEARCH_ANSWER_MAX_HEIGHT, ROW_HEIGHT};
 use super::super::panel::copied_hint;
 use super::super::stack::{self, CardButtonState, CardEmphasis, HeaderWrap};
 use crate::desktop::i18n::{tr, tr_fill};
@@ -119,9 +119,9 @@ fn source_row(p: Paint, index: usize, source: &ResearchSource) -> El {
     let mut row = row()
         .key(format!("research-source-{index}"))
         .w_full()
+        .min_h(ROW_HEIGHT)
         .gap(4.0)
         .px(4.0)
-        .py(2.0)
         .radius(p.k.radius.sm)
         .center_y();
     let linked = source.link.is_some();
@@ -230,7 +230,9 @@ pub(in crate::rune_ui::meeting_capsules) fn card(p: Paint, capsule: &Capsule) ->
             }
             (p.accent(), scrolling)
         }
-        CardStatus::Complete { answer, sources } => {
+        CardStatus::Complete {
+            answer, sources, ..
+        } => {
             content = content.child(body_text(
                 p,
                 "research-answer",

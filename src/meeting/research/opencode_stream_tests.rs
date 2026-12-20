@@ -13,13 +13,13 @@ use crate::meeting::research::{
     ResearchSource,
 };
 
-fn parsed_card(raw: &str) -> Card {
+fn parsed_card(reply: &crate::meeting::research::Answer) -> Card {
     let mut card = Card::working(None);
-    card.apply_reply(None, raw).expect("answer");
+    card.apply_reply(None, reply.clone()).expect("answer");
     card
 }
 
-fn ask_loopback(reply: &str) -> String {
+fn ask_loopback(reply: &str) -> crate::meeting::research::Answer {
     let final_messages = format!(
         r#"{{"data":[{}],"cursor":{{"previous":null,"next":null}}}}"#,
         message("msg_answer", 20, "stop", reply)
@@ -217,7 +217,7 @@ fn ask_streams_progress_and_answer_snapshots_until_complete() {
         )
         .unwrap();
     assert_eq!(
-        reply,
+        reply.text,
         "Question: What next?\nFirst part and second part.\n\nSources:\n- GitHub: Issue #1 — https://example.com/1"
     );
     assert_eq!(
@@ -259,6 +259,7 @@ fn loopback_reply_sources_parse_edges_and_keep_unparsed_text_readable() {
         card.status,
         CardStatus::Complete {
             answer: "In Confluence.".into(),
+            model: None,
             sources: vec![
                 ResearchSource {
                     service: "Confluence".into(),
@@ -292,6 +293,7 @@ fn loopback_reply_sources_parse_edges_and_keep_unparsed_text_readable() {
         card.status,
         CardStatus::Complete {
             answer: "Answer.".into(),
+            model: None,
             sources: vec![
                 ResearchSource {
                     service: "Confluence".into(),
@@ -313,6 +315,7 @@ fn loopback_reply_sources_parse_edges_and_keep_unparsed_text_readable() {
         card.status,
         CardStatus::Complete {
             answer: raw.into(),
+            model: None,
             sources: Vec::new(),
         }
     );
@@ -323,6 +326,7 @@ fn loopback_reply_sources_parse_edges_and_keep_unparsed_text_readable() {
         card.status,
         CardStatus::Complete {
             answer: "The answer.".into(),
+            model: None,
             sources: vec![ResearchSource {
                 service: "Local".into(),
                 title: "secret — file:///tmp/secret".into(),
@@ -337,6 +341,7 @@ fn loopback_reply_sources_parse_edges_and_keep_unparsed_text_readable() {
         card.status,
         CardStatus::Complete {
             answer: "The answer.".into(),
+            model: None,
             sources: Vec::new(),
         }
     );

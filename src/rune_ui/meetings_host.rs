@@ -3,7 +3,6 @@
 //! own process (macOS's go through `macos_host`), and what the meeting
 //! capsules and controller tell the window.
 
-#[cfg(not(target_os = "macos"))]
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
@@ -24,6 +23,8 @@ pub(super) struct LocalMeetings {
     feed: MeetingFeed,
     /// The transcript folder panel, while it is open.
     folder_choice: Option<crate::desktop::file_dialog::Pending>,
+    /// The research workspace folder panel, while it is open.
+    research_folder_choice: Option<crate::desktop::file_dialog::Pending>,
 }
 
 #[cfg(not(target_os = "macos"))]
@@ -81,16 +82,22 @@ impl LocalMeetings {
                 Ok(())
             }
             MeetingRequest::ChooseFolder => {
-                use crate::desktop::file_dialog::{Dialog, Target};
                 if self.folder_choice.is_none() {
-                    self.folder_choice = Some(crate::desktop::file_dialog::open(
-                        Dialog {
-                            title: tr("Transcript folder").into(),
-                            target: Target::Folder,
-                            directory: Some(crate::app_settings::meeting_output_folder()),
-                        },
+                    self.folder_choice = Some(folder_panel(
+                        tr("Transcript folder"),
+                        Some(crate::app_settings::meeting_output_folder()),
                         wake,
                     ));
+                }
+                Ok(())
+            }
+            MeetingRequest::ChooseResearchWorkspace => {
+                if self.research_folder_choice.is_none() {
+                    let directory = crate::app_settings::meeting_research_workspace()
+                        .filter(|folder| folder.is_dir())
+                        .or_else(crate::app_paths::home_dir);
+                    self.research_folder_choice =
+                        Some(folder_panel(tr("Research workspace"), directory, wake));
                 }
                 Ok(())
             }
@@ -104,9 +111,74 @@ impl LocalMeetings {
         choice.transpose()
     }
 
+    /// The research workspace folder the panel answered with since the last
+    /// call.
+    pub(super) fn chosen_research_folder(&mut self) -> Option<Result<PathBuf, String>> {
+        let choice = self.research_folder_choice.as_ref()?.poll()?;
+        self.research_folder_choice = None;
+        choice.transpose()
+    }
+
     pub(super) fn meetings(&mut self) -> Option<Result<Vec<Meeting>, String>> {
         self.feed.poll()
     }
+}
+
+/// Opens a folder panel with a title and starting folder, waking the window
+/// once it answers.
+pub(super) fn folder_panel(
+    title: &str,
+    directory: Option<PathBuf>,
+    wake: impl Fn() + Send + 'static,
+) -> crate::desktop::file_dialog::Pending {
+    use crate::desktop::file_dialog::{Dialog, Target};
+    crate::desktop::file_dialog::open(
+        Dialog {
+            title: title.into(),
+            target: Target::Folder,
+            directory,
+        },
+        wake,
+    )
+}
+
+/// Linux and Windows: the listing and chosen meeting folders, from the
+/// meetings the window keeps itself.
+#[cfg(not(target_os = "macos"))]
+pub(super) fn local_meetings(ui: &mut Ui) -> bool {
+    let mut changed = false;
+    if ui.pane == super::Pane::Meetings
+        && super::meetings::available(ui)
+        && let Some(listed) = ui.meetings.local.meetings()
+    {
+        ui.meetings.adopt(listed);
+        changed = true;
+    }
+    match ui.meetings.local.chosen_folder() {
+        Some(Ok(folder)) => {
+            ui.platform.meeting_folder_error = None;
+            ui.update(|settings| settings.meetings.output_folder = Some(folder));
+            changed = true;
+        }
+        Some(Err(error)) => {
+            ui.platform.meeting_folder_error = Some(error);
+            changed = true;
+        }
+        None => {}
+    }
+    match ui.meetings.local.chosen_research_folder() {
+        Some(Ok(folder)) => {
+            ui.platform.research_workspace_error = None;
+            ui.update(|settings| settings.meetings.research_workspace = Some(folder));
+            changed = true;
+        }
+        Some(Err(error)) => {
+            ui.platform.research_workspace_error = Some(error);
+            changed = true;
+        }
+        None => {}
+    }
+    changed
 }
 
 /// The Meetings pane's listing from the read-only store query, rescanned at
