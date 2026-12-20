@@ -11,7 +11,7 @@
 //! on close, meeting stop, lab off, and quit. Nothing here logs transcript
 //! text, questions, answers, or source links.
 
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -40,7 +40,7 @@ pub(crate) use lifecycle::cancel_all;
 pub(crate) use lifecycle::{cancel_all_async, cancel_all_until, lab_enabled, reconcile_lab};
 use metadata::research_title;
 pub use metadata::{MeetingMetadata, load_metadata};
-use request::run_request;
+use request::{ActiveRequest, InterruptTarget, run_request};
 pub use request::{Answer, Deadline, Failure, ModelRef, RequestContext, SessionId};
 #[cfg(test)]
 pub(crate) use saved::save_research_in;
@@ -70,10 +70,16 @@ pub const TRIGGER_COOLDOWN: Duration = Duration::from_secs(3);
 /// answer).
 pub const REQUEST_TIMEOUT: Duration = Duration::from_secs(120);
 
-/// A card change stamped with the controller generation so late callbacks
-/// from a dismissed or replaced request can be rejected.
+/// Unique identity for each controller instance, distinct across recordings
+/// and lab toggles even when every generation starts at zero.
+static NEXT_CONTROLLER_OWNER: AtomicU64 = AtomicU64::new(1);
+
+/// A card change stamped with the controller identity and generation so
+/// late callbacks from a dismissed, replaced, or previous recording's
+/// controller can be rejected.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct CardUpdate {
+    pub(crate) owner: u64,
     pub generation: u64,
     pub card: Option<Card>,
 }
@@ -116,42 +122,6 @@ pub trait Agent: Send + Sync {
     fn interrupt(&self, session: &SessionId) -> Result<(), Failure>;
 }
 
-struct ActiveRequest {
-    agent: Arc<dyn Agent>,
-    cancel: AtomicBool,
-    session: Mutex<Option<SessionId>>,
-    /// The explicit question from the trigger, if any, so streamed replies
-    /// never mistake the agent's interpreted question for a user-stated one.
-    explicit_question: Option<String>,
-    /// Set once the worker reaches its prompt so cancelling a request that
-    /// never started never interrupts the shared session.
-    prompted: AtomicBool,
-}
-
-impl ActiveRequest {
-    fn session(&self) -> Option<SessionId> {
-        self.session
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .clone()
-    }
-
-    fn set_session(&self, session: &SessionId) {
-        *self
-            .session
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(session.clone());
-    }
-
-    fn mark_prompted(&self) {
-        self.prompted.store(true, Ordering::Release);
-    }
-
-    fn has_prompted(&self) -> bool {
-        self.prompted.load(Ordering::Acquire)
-    }
-}
-
 #[derive(Default)]
 struct State {
     meeting_id: Option<String>,
@@ -174,15 +144,6 @@ struct State {
     /// same context and per-meeting session as the spoken trigger.
     latest_entries: Arc<[TranscriptEntry]>,
     latest_metadata: MeetingMetadata,
-}
-
-struct InterruptTarget {
-    agent: Arc<dyn Agent>,
-    session: SessionId,
-    /// Once a request at or after this generation has prompted the same
-    /// shared session, this interrupt is obsolete: the newer request
-    /// interrupted the old run before posting its own prompt.
-    before_generation: u64,
 }
 
 struct ClearOutcome {
@@ -263,6 +224,7 @@ struct TerminalOutcome {
 }
 
 struct ControllerInner {
+    owner: u64,
     agent: Arc<dyn Agent>,
     on_card: Arc<dyn Fn(CardUpdate) + Send + Sync>,
     saver: Saver,
@@ -287,7 +249,11 @@ impl ControllerInner {
     }
 
     fn notify(&self, generation: u64, card: Option<Card>) {
-        (self.on_card)(CardUpdate { generation, card });
+        (self.on_card)(CardUpdate {
+            owner: self.owner,
+            generation,
+            card,
+        });
     }
 
     fn generation(&self) -> u64 {
@@ -589,6 +555,7 @@ impl ControllerInner {
                 title,
             },
             CardUpdate {
+                owner: self.owner,
                 generation,
                 card: Some(card),
             },
@@ -724,6 +691,7 @@ impl Controller {
         saver: Saver,
     ) -> Self {
         let inner = Arc::new(ControllerInner {
+            owner: NEXT_CONTROLLER_OWNER.fetch_add(1, Ordering::Relaxed),
             agent,
             on_card,
             saver,
@@ -734,6 +702,12 @@ impl Controller {
         });
         lifecycle::register_controller(&inner);
         Self { inner }
+    }
+
+    /// The controller's unique identity, so the capsule's shared state can
+    /// bind updates and teardown to the recording that owns it.
+    pub(crate) fn owner(&self) -> u64 {
+        self.inner.owner
     }
 
     /// The controller's current card-update generation.

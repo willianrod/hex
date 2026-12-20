@@ -5,13 +5,12 @@
 //! state is [`PlatformState`](super::platform::PlatformState)
 //! data and their actions are [`PlatformRequest`]s.
 
-use crate::rune_ui::lists::row_button;
+use crate::rune_ui::lists::{row_button, row_button_labeled};
 use rune::{El, Icon, row, text};
-use rune_kit::{Button, ButtonVariant};
 
 use super::controls::{
-    ButtonKind, CardRow, Choice, DESCRIPTION, METRICS, Paint, PushSize, SELECT_WIDTH, SelectAction,
-    card, folder_label, folding, icon_row, icon_toggle_row, nested, note, section, select_sized,
+    ButtonKind, CardRow, Choice, DESCRIPTION, METRICS, Paint, SELECT_WIDTH, SelectAction, card,
+    folder_label, folding, icon_row, icon_toggle_row, nested, note, section, select_sized,
     setting_row,
 };
 use super::lists::{PermissionControl, permission_control};
@@ -773,17 +772,17 @@ fn research_workspace_row(ui: &Ui, p: Paint) -> El {
         },
     ));
     if workspace.is_some() {
-        controls = controls.child(
-            Button::new(tr("Clear research workspace"))
-                .variant(ButtonVariant::Neutral)
-                .label_with(|font, ink| text(tr("Clear")).font(font).color(ink))
-                .on_press(|ui: &mut Ui| {
-                    ui.platform.research_workspace_error = None;
-                    ui.update(|settings| settings.meetings.research_workspace = None);
-                })
-                .build_small_push(p.k)
-                .key("clear-research-workspace"),
-        );
+        controls = controls.child(row_button_labeled(
+            p,
+            "clear-research-workspace",
+            tr("Clear research workspace"),
+            tr("Clear"),
+            ButtonKind::Secondary,
+            |ui: &mut Ui, _| {
+                ui.platform.research_workspace_error = None;
+                ui.update(|settings| settings.meetings.research_workspace = None);
+            },
+        ));
     }
     icon_row(
         p,

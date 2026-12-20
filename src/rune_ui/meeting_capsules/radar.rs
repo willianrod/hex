@@ -180,8 +180,18 @@ fn alert_header(alert: &RadarAlert) -> String {
     }
 }
 
+/// Whether the Radar alert card is currently visible.
+pub(super) fn shows(capsule: &Capsule) -> bool {
+    crate::labs::meeting_radar()
+        && capsule
+            .radar
+            .active
+            .as_ref()
+            .is_some_and(|_| capsule.radar.opacity() > 0.0)
+}
+
 /// Renders the quiet "Tap on the Shoulder" alert card beside the recording pill.
-pub(super) fn card(p: Paint, capsule: &Capsule) -> Option<El> {
+pub(super) fn card(p: Paint, capsule: &Capsule, emphasis: CardEmphasis) -> Option<El> {
     if !crate::labs::meeting_radar() {
         return None;
     }
@@ -197,7 +207,7 @@ pub(super) fn card(p: Paint, capsule: &Capsule) -> Option<El> {
             p,
             "radar-unmute",
             tr("Unmute"),
-            CardEmphasis::Primary,
+            emphasis,
             CardButtonState::Enabled,
             |c, tx| {
                 crate::meeting::radar::set_playback_muted(false);
@@ -211,7 +221,7 @@ pub(super) fn card(p: Paint, capsule: &Capsule) -> Option<El> {
             p,
             "radar-open",
             tr("Open"),
-            CardEmphasis::Primary,
+            emphasis,
             CardButtonState::Enabled,
             |c, tx| {
                 if let (Some(open), Some(State::Recording { recording, .. })) =

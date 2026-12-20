@@ -58,11 +58,13 @@ fn escape_closes_the_card_from_the_call_ended_notice_too() {
     rt.on_key = Some(super::overlay_key);
     let controller = test_controller();
     let generation = controller.generation();
+    let owner = controller.owner();
     rt.update(move |capsule, tx| {
         capsule
             .research
             .install(controller.clone(), "research-meeting", generation);
         assert!(capsule.apply_research_card(&CardUpdate {
+            owner,
             generation,
             card: Some(Card {
                 save: crate::meeting::research::SaveState::Ready,

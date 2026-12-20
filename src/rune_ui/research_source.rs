@@ -3,11 +3,11 @@
 //! only when the source carries an http(s) link, opening it through Hex's
 //! existing browser path on press.
 
-use rune::{Cursor, El, TxHandler, icon, row, text};
+use rune::{Cursor, El, TxHandler, col, icon, row, text};
 use rune_theme_opencode::icons;
 
 use super::controls::Paint;
-use crate::desktop::i18n::{tr_fill, tr_named};
+use crate::desktop::i18n::{tr, tr_fill, tr_named};
 use crate::meeting::research::ResearchSource;
 
 /// Keys and layout values kept by each surface so the row fits its own
@@ -18,6 +18,55 @@ pub(in crate::rune_ui) struct SourceRow {
     pub cue_key: String,
     pub min_height: f32,
     pub no_window_drag: bool,
+}
+
+/// Keys and layout values for a saved or live Sources group; each surface
+/// keeps its own key prefix, full width, and drag behavior.
+pub(in crate::rune_ui) struct SourceGroup {
+    pub key: String,
+    pub heading_key: String,
+    pub row_prefix: String,
+    pub min_height: f32,
+    pub full_width: bool,
+    pub no_window_drag: bool,
+}
+
+/// Draws the "Sources" group label and compact source rows shared by the
+/// research card and the meeting detail.
+pub(in crate::rune_ui) fn sources_group(
+    p: Paint,
+    sources: &[ResearchSource],
+    spec: SourceGroup,
+) -> El {
+    let mut list = col()
+        .key(spec.key)
+        .role("group")
+        .label(tr("Sources"))
+        .gap(2.0);
+    if spec.full_width {
+        list = list.w_full();
+    }
+    let mut list = list.child(
+        text(tr("Sources").to_owned())
+            .key(spec.heading_key)
+            .font(p.k.ty.small_medium)
+            .color(p.muted())
+            .a11y_hidden(),
+    );
+    for (index, source) in sources.iter().enumerate() {
+        list = list.child(source_row(
+            p,
+            source,
+            SourceRow {
+                key: format!("{}-{index}", spec.row_prefix),
+                label_key: format!("{}-label-{index}", spec.row_prefix),
+                cue_key: format!("{}-cue-{index}", spec.row_prefix),
+                min_height: spec.min_height,
+                no_window_drag: spec.no_window_drag,
+            },
+        ));
+    }
+    list
 }
 
 /// Draws one research source row. The label stays directly readable for a

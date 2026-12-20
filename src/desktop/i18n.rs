@@ -792,6 +792,7 @@ mod tests {
         include_str!("../rune_ui/onboarding_kit/stories.rs"),
         include_str!("../rune_ui/onboarding_kit/versus.rs"),
         include_str!("../rune_ui/output.rs"),
+        include_str!("../rune_ui/research_source.rs"),
         include_str!("../rune_ui/screenshot_history.rs"),
         include_str!("../rune_ui/screenshot_history/actions.rs"),
         include_str!("../rune_ui/screenshot_history/view.rs"),

@@ -17,6 +17,47 @@ pub(super) enum CardEmphasis {
     Secondary,
 }
 
+/// Which surface owns the capsule's one Contrast/Primary action. A call-ended
+/// notice's Stop leads over card actions, and a research card's Save leads
+/// over a Radar alert's Open/Unmute; every other card action is neutral.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum AccentOwner {
+    Body,
+    Research,
+    Radar,
+    None,
+}
+
+impl AccentOwner {
+    pub(super) fn for_stack(body_primary: bool, research_primary: bool, radar: bool) -> Self {
+        if body_primary {
+            Self::Body
+        } else if research_primary {
+            Self::Research
+        } else if radar {
+            Self::Radar
+        } else {
+            Self::None
+        }
+    }
+
+    pub(super) fn research(self) -> CardEmphasis {
+        if self == Self::Research {
+            CardEmphasis::Primary
+        } else {
+            CardEmphasis::Secondary
+        }
+    }
+
+    pub(super) fn radar(self) -> CardEmphasis {
+        if self == Self::Radar {
+            CardEmphasis::Primary
+        } else {
+            CardEmphasis::Secondary
+        }
+    }
+}
+
 /// How a card header wraps long words: Radar keeps word wrapping while the
 /// research question breaks unbroken paths and URLs anywhere.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -26,14 +67,25 @@ pub(super) enum HeaderWrap {
 }
 
 /// Places a capsule's body in its window's corner, stacking any active
-/// Labs › Meeting radar alert card and Meeting research card quietly
-/// beside the recording pill or call-ended notice.
-pub(super) fn in_corner(p: Paint, capsule: &Capsule, body: Option<El>) -> El {
+/// Labs › Meeting radar alert card and Meeting research card quietly beside
+/// the recording pill or call-ended notice. `body_primary` declares whether
+/// the body itself already draws a Contrast/Primary action, so the stack
+/// gives the screen's one accent to exactly one surface.
+pub(super) fn in_corner(p: Paint, capsule: &Capsule, body: Option<El>, body_primary: bool) -> El {
     let recording = capsule.shows_recording_pill();
-    let alert = recording.then(|| super::radar::card(p, capsule)).flatten();
-    let research = capsule
-        .shows_research_card()
-        .then(|| super::research::card(p, capsule))
+    let research_primary = super::research::has_primary(capsule);
+    let research_visible = capsule.shows_research_card() && capsule.research.shows_card();
+    let alert_visible = recording && super::radar::shows(capsule);
+    let accent = AccentOwner::for_stack(
+        body.is_some() && body_primary,
+        research_primary,
+        alert_visible,
+    );
+    let alert = alert_visible
+        .then(|| super::radar::card(p, capsule, accent.radar()))
+        .flatten();
+    let research = research_visible
+        .then(|| super::research::card(p, capsule, accent.research()))
         .flatten();
     let column = col()
         .key("capsule")
@@ -163,4 +215,34 @@ pub(super) fn card_button(
         })
         .no_window_drag()
         .on_press(on_press)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn stack_accent_ownership_prefers_notice_then_research_then_radar() {
+        assert_eq!(AccentOwner::for_stack(true, true, true), AccentOwner::Body);
+        assert_eq!(
+            AccentOwner::for_stack(false, true, true),
+            AccentOwner::Research
+        );
+        assert_eq!(
+            AccentOwner::for_stack(false, false, true),
+            AccentOwner::Radar
+        );
+        assert_eq!(
+            AccentOwner::for_stack(false, false, false),
+            AccentOwner::None
+        );
+        assert_eq!(AccentOwner::Body.research(), CardEmphasis::Secondary);
+        assert_eq!(AccentOwner::Body.radar(), CardEmphasis::Secondary);
+        assert_eq!(AccentOwner::Research.research(), CardEmphasis::Primary);
+        assert_eq!(AccentOwner::Research.radar(), CardEmphasis::Secondary);
+        assert_eq!(AccentOwner::Radar.research(), CardEmphasis::Secondary);
+        assert_eq!(AccentOwner::Radar.radar(), CardEmphasis::Primary);
+        assert_eq!(AccentOwner::None.research(), CardEmphasis::Secondary);
+        assert_eq!(AccentOwner::None.radar(), CardEmphasis::Secondary);
+    }
 }

@@ -331,6 +331,7 @@ fn old_card_callbacks_are_ignored_after_stopping_or_leaving_recording() {
     let (mut rt, _, _) = runtime(live_recording(), false, true, size);
     let controller = test_controller();
     let generation = controller.generation();
+    let owner = controller.owner();
     rt.update(move |capsule, _| {
         capsule
             .research
@@ -345,6 +346,7 @@ fn old_card_callbacks_are_ignored_after_stopping_or_leaving_recording() {
     assert!(rt.find("research-card").is_some());
     rt.update(move |capsule, tx| {
         assert!(capsule.apply_research_card(&CardUpdate {
+            owner,
             generation: generation + 1,
             card: Some(Card {
                 save: crate::meeting::research::SaveState::Ready,
@@ -358,6 +360,7 @@ fn old_card_callbacks_are_ignored_after_stopping_or_leaving_recording() {
             "stopping clears immediately"
         );
         assert!(!capsule.apply_research_card(&CardUpdate {
+            owner,
             generation: generation + 2,
             card: Some(Card {
                 save: crate::meeting::research::SaveState::Ready,
@@ -372,6 +375,7 @@ fn old_card_callbacks_are_ignored_after_stopping_or_leaving_recording() {
         assert!(capsule.research.card().is_none());
         capsule.capture_stopped();
         assert!(!capsule.apply_research_card(&CardUpdate {
+            owner,
             generation: generation + 3,
             card: Some(Card {
                 save: crate::meeting::research::SaveState::Ready,
@@ -393,11 +397,13 @@ fn research_card_and_work_survive_call_ended_hide_and_keep_recording() {
     let (mut rt, _, _) = runtime(live_recording(), false, true, size);
     let controller = test_controller();
     let generation = controller.generation();
+    let owner = controller.owner();
     rt.update(move |capsule, tx| {
         capsule
             .research
             .install(controller.clone(), "research-meeting", generation);
         assert!(capsule.apply_research_card(&CardUpdate {
+            owner,
             generation,
             card: Some(Card {
                 save: crate::meeting::research::SaveState::Ready,
@@ -420,6 +426,7 @@ fn research_card_and_work_survive_call_ended_hide_and_keep_recording() {
     // A completion arriving while hidden still lands.
     rt.update(|capsule, _| {
         assert!(capsule.apply_research_card(&CardUpdate {
+            owner,
             generation: generation + 1,
             card: Some(Card {
                 save: crate::meeting::research::SaveState::Ready,
@@ -466,6 +473,7 @@ fn close_and_new_trigger_reject_stale_completion_updates() {
     let (mut rt, _, _) = runtime(live_recording(), false, true, size);
     let controller = test_controller();
     let generation = controller.generation();
+    let owner = controller.owner();
     rt.update(move |capsule, _| {
         capsule
             .research
@@ -484,6 +492,7 @@ fn close_and_new_trigger_reject_stale_completion_updates() {
     assert!(closed_generation > generation);
     rt.update(move |capsule, _| {
         assert!(!capsule.apply_research_card(&CardUpdate {
+            owner,
             generation,
             card: Some(Card {
                 save: crate::meeting::research::SaveState::Ready,
@@ -502,6 +511,7 @@ fn close_and_new_trigger_reject_stale_completion_updates() {
     rt.update(move |capsule, _| {
         let new_generation = closed_generation + 2;
         assert!(capsule.apply_research_card(&CardUpdate {
+            owner,
             generation: new_generation,
             card: Some(Card {
                 save: crate::meeting::research::SaveState::Ready,
@@ -510,6 +520,7 @@ fn close_and_new_trigger_reject_stale_completion_updates() {
             }),
         }));
         assert!(!capsule.apply_research_card(&CardUpdate {
+            owner,
             generation: closed_generation + 1,
             card: Some(Card {
                 save: crate::meeting::research::SaveState::Ready,
@@ -634,11 +645,13 @@ fn research_card_stays_visible_during_the_call_ended_notice() {
     let (mut rt, _, _) = runtime(live_recording(), false, true, size);
     let controller = test_controller();
     let generation = controller.generation();
+    let owner = controller.owner();
     rt.update(move |capsule, tx| {
         capsule
             .research
             .install(controller.clone(), "research-meeting", generation);
         assert!(capsule.apply_research_card(&CardUpdate {
+            owner,
             generation,
             card: Some(Card {
                 save: crate::meeting::research::SaveState::Ready,
@@ -701,6 +714,7 @@ fn research_card_appearing_mid_recording_grows_the_window() {
     let sink = resizes.clone();
     let controller = test_controller();
     let generation = controller.generation();
+    let owner = controller.owner();
     rt.update(move |capsule, _| {
         capsule.resize = Some(Arc::new(move |size| sink.lock().unwrap().push(size)));
         capsule
@@ -710,6 +724,7 @@ fn research_card_appearing_mid_recording_grows_the_window() {
     let _lab = LabGuard::enable();
     rt.update(move |capsule, _| {
         assert!(capsule.apply_research_card(&CardUpdate {
+            owner,
             generation,
             card: Some(Card {
                 save: crate::meeting::research::SaveState::Ready,

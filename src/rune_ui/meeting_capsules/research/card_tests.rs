@@ -545,12 +545,14 @@ fn completion_and_interpreted_question_are_announced_to_assistive_readers() {
     let (mut rt, _, _) = runtime(live_recording(), false, true, research_size());
     let controller = super::test_support::test_controller();
     let generation = controller.generation();
+    let owner = controller.owner();
     rt.update(move |capsule, tx| {
         capsule
             .research
             .install(controller.clone(), "research-meeting", generation);
         assert!(capsule.apply_research_card_tx(
             &crate::meeting::research::CardUpdate {
+                owner,
                 generation,
                 card: Some(working(Progress::Checking, "")),
             },
@@ -567,6 +569,7 @@ fn completion_and_interpreted_question_are_announced_to_assistive_readers() {
     rt.update(|capsule, tx| {
         assert!(capsule.apply_research_card_tx(
             &crate::meeting::research::CardUpdate {
+                owner,
                 generation,
                 card: Some(Card {
                     save: crate::meeting::research::SaveState::Ready,
@@ -593,6 +596,7 @@ fn completion_and_interpreted_question_are_announced_to_assistive_readers() {
     rt.update(|capsule, tx| {
         assert!(capsule.apply_research_card_tx(
             &crate::meeting::research::CardUpdate {
+                owner,
                 generation,
                 card: Some(Card {
                     save: crate::meeting::research::SaveState::Ready,
@@ -667,6 +671,7 @@ fn completed_long_answer_starts_at_top_without_losing_a_readers_scroll() {
     let (mut rt, _, _) = runtime(live_recording(), false, true, size);
     let controller = super::test_support::test_controller();
     let generation = controller.generation();
+    let owner = controller.owner();
     let streamed = answer.clone();
     rt.update(move |capsule, tx| {
         capsule
@@ -674,6 +679,7 @@ fn completed_long_answer_starts_at_top_without_losing_a_readers_scroll() {
             .install(controller.clone(), "research-meeting", generation);
         assert!(capsule.apply_research_card_tx(
             &crate::meeting::research::CardUpdate {
+                owner,
                 generation,
                 card: Some(working(Progress::WritingAnswer, &streamed)),
             },
@@ -686,6 +692,7 @@ fn completed_long_answer_starts_at_top_without_losing_a_readers_scroll() {
     rt.update(move |capsule, tx| {
         assert!(capsule.apply_research_card_tx(
             &crate::meeting::research::CardUpdate {
+                owner,
                 generation,
                 card: Some(Card {
                     save: crate::meeting::research::SaveState::Ready,
@@ -714,6 +721,7 @@ fn completed_long_answer_starts_at_top_without_losing_a_readers_scroll() {
     let (mut rt, _, _) = runtime(live_recording(), false, true, size);
     let controller = super::test_support::test_controller();
     let generation = controller.generation();
+    let owner = controller.owner();
     let streamed = answer.clone();
     rt.update(move |capsule, tx| {
         capsule
@@ -721,6 +729,7 @@ fn completed_long_answer_starts_at_top_without_losing_a_readers_scroll() {
             .install(controller.clone(), "research-meeting", generation);
         assert!(capsule.apply_research_card_tx(
             &crate::meeting::research::CardUpdate {
+                owner,
                 generation,
                 card: Some(working(Progress::WritingAnswer, &streamed)),
             },
@@ -741,6 +750,7 @@ fn completed_long_answer_starts_at_top_without_losing_a_readers_scroll() {
     rt.update(move |capsule, tx| {
         assert!(capsule.apply_research_card_tx(
             &crate::meeting::research::CardUpdate {
+                owner,
                 generation,
                 card: Some(Card {
                     save: crate::meeting::research::SaveState::Ready,

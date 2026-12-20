@@ -18,7 +18,7 @@ use super::super::panel::copied_hint;
 use super::super::stack::{self, CardButtonState, CardEmphasis, HeaderWrap};
 use crate::desktop::i18n::tr;
 use crate::meeting::research::{
-    CardStatus, Failure, Progress, ResearchSource, SaveState, lab_enabled, normalized_question,
+    CardStatus, Failure, Progress, SaveState, lab_enabled, normalized_question,
 };
 
 pub(super) fn progress_copy(progress: Progress) -> String {
@@ -154,40 +154,6 @@ fn body_text(
     }
 }
 
-fn source_row(p: Paint, index: usize, source: &ResearchSource) -> El {
-    crate::rune_ui::research_source::source_row(
-        p,
-        source,
-        crate::rune_ui::research_source::SourceRow {
-            key: format!("research-source-{index}"),
-            label_key: format!("research-source-label-{index}"),
-            cue_key: format!("research-source-cue-{index}"),
-            min_height: METRICS.row_h_compact,
-            no_window_drag: true,
-        },
-    )
-}
-
-fn sources_section(p: Paint, sources: &[ResearchSource]) -> El {
-    let mut list = col()
-        .key("research-sources")
-        .role("group")
-        .label(tr("Sources"))
-        .w_full()
-        .gap(2.0)
-        .child(
-            text(tr("Sources").to_owned())
-                .key("research-sources-heading")
-                .font(p.k.ty.small_medium)
-                .color(p.muted())
-                .a11y_hidden(),
-        );
-    for (index, source) in sources.iter().enumerate() {
-        list = list.child(source_row(p, index, source));
-    }
-    list
-}
-
 fn answer_scroll(p: Paint, content: El, stick_bottom: bool, user_scrolled: Arc<AtomicBool>) -> El {
     col()
         .key("research-answer-scroll")
@@ -206,8 +172,27 @@ fn answer_scroll(p: Paint, content: El, stick_bottom: bool, user_scrolled: Arc<A
         .scroll_bar_styled(rune_kit::ScrollBarStyle::scroll_view(p.k))
 }
 
-/// Renders the active research card, if the lab is on and a card is shown.
-pub(in crate::rune_ui::meeting_capsules) fn card(p: Paint, capsule: &Capsule) -> Option<El> {
+/// Whether the active research card draws its Save action as the capsule's
+/// Primary when no other stacked surface owns the accent.
+pub(in crate::rune_ui::meeting_capsules) fn has_primary(capsule: &Capsule) -> bool {
+    if !lab_enabled() || !capsule.shows_research_card() {
+        return false;
+    }
+    let view = capsule.research.view();
+    let Some(card) = view.card else {
+        return false;
+    };
+    let complete = card.is_complete();
+    !(complete && view.has_meeting && matches!(card.save, SaveState::Saving | SaveState::Saved))
+}
+
+/// Renders the active research card, if the lab is on and a card is shown,
+/// with `emphasis` deciding whether its Save action may take the accent.
+pub(in crate::rune_ui::meeting_capsules) fn card(
+    p: Paint,
+    capsule: &Capsule,
+    emphasis: CardEmphasis,
+) -> Option<El> {
     if !lab_enabled() {
         return None;
     }
@@ -251,7 +236,18 @@ pub(in crate::rune_ui::meeting_capsules) fn card(p: Paint, capsule: &Capsule) ->
                 false,
             ));
             if !sources.is_empty() {
-                content = content.child(sources_section(p, sources));
+                content = content.child(crate::rune_ui::research_source::sources_group(
+                    p,
+                    sources,
+                    crate::rune_ui::research_source::SourceGroup {
+                        key: "research-sources".into(),
+                        heading_key: "research-sources-heading".into(),
+                        row_prefix: "research-source".into(),
+                        min_height: METRICS.row_h_compact,
+                        full_width: true,
+                        no_window_drag: true,
+                    },
+                ));
             }
             (p.success(), true, false)
         }
@@ -316,7 +312,9 @@ pub(in crate::rune_ui::meeting_capsules) fn card(p: Paint, capsule: &Capsule) ->
     };
     let save_enabled = has_meeting && shown.can_save();
     let saved = complete && has_meeting && shown.save == SaveState::Saved;
-    let save_emphasis = if complete && has_meeting && shown.save == SaveState::Saving {
+    let save_emphasis = if emphasis == CardEmphasis::Secondary
+        || (complete && has_meeting && shown.save == SaveState::Saving)
+    {
         CardEmphasis::Secondary
     } else {
         CardEmphasis::Primary

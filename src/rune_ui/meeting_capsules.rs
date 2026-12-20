@@ -1241,7 +1241,7 @@ fn view_body(capsule: &Capsule, cx: &mut Cx<Capsule>) -> El {
         return row().key("empty");
     };
     if capsule.is_card_only() {
-        return stack::in_corner(p, capsule, None);
+        return stack::in_corner(p, capsule, None, false);
     }
     let parts = match state {
         State::Empty => return row().key("empty"),

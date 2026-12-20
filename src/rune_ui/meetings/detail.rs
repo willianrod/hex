@@ -384,42 +384,20 @@ pub(super) fn research_section(p: Paint, meeting: &Meeting) -> El {
                     .wrap(),
             );
         if !entry.sources.is_empty() {
-            item = item.child(research_sources(p, index, &entry.sources));
+            item = item.child(crate::rune_ui::research_source::sources_group(
+                p,
+                &entry.sources,
+                crate::rune_ui::research_source::SourceGroup {
+                    key: format!("research-entry{index}-sources"),
+                    heading_key: format!("research-sources-label-{index}"),
+                    row_prefix: format!("research-entry{index}-source"),
+                    min_height: METRICS.row_h_compact,
+                    full_width: false,
+                    no_window_drag: false,
+                },
+            ));
         }
         list = list.child(item);
-    }
-    list
-}
-
-fn research_sources(
-    p: Paint,
-    entry_index: usize,
-    sources: &[crate::meeting::research::ResearchSource],
-) -> El {
-    let mut list = col()
-        .key(format!("research-entry{entry_index}-sources"))
-        .role("group")
-        .label(tr("Sources"))
-        .gap(2.0)
-        .child(
-            text(tr("Sources").to_owned())
-                .key(format!("research-sources-label-{entry_index}"))
-                .font(p.k.ty.small_medium)
-                .color(p.muted())
-                .a11y_hidden(),
-        );
-    for (source_index, source) in sources.iter().enumerate() {
-        list = list.child(crate::rune_ui::research_source::source_row(
-            p,
-            source,
-            crate::rune_ui::research_source::SourceRow {
-                key: format!("research-entry{entry_index}-source-{source_index}"),
-                label_key: format!("research-entry{entry_index}-source-label-{source_index}"),
-                cue_key: format!("research-entry{entry_index}-source-cue-{source_index}"),
-                min_height: METRICS.row_h_compact,
-                no_window_drag: false,
-            },
-        ));
     }
     list
 }

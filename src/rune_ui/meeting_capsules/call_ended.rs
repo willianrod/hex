@@ -210,7 +210,7 @@ pub(super) fn view(
         .w_full()
         .py(BODY_PY - CAPSULE_INSET)
         .child(presence::anchored(capsule, body));
-    stack::in_corner(p, capsule, Some(body))
+    stack::in_corner(p, capsule, Some(body), true)
 }
 
 pub(super) fn app_icon(p: Paint, app: &str, icon: Option<&rune::Pixels>) -> El {

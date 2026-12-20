@@ -122,8 +122,8 @@ authenticated HTTP transport above, never starting or probing anything:
   set), and verifies `agent == "plan"` and that the returned permissions
   exactly match the ordered read-only ruleset before any prompt is queued. A
   missing/mismatched agent or ruleset, a non-200 or unparseable read-back
-  surfaces "Couldn't verify the research session is read-only. Trigger
-  research again to retry.", leaves the session uncached, and runs no prompt.
+  surfaces "Hex couldn't confirm the research session is read-only, so it stopped. Trigger research again to retry.",
+  leaves the session uncached, and runs no prompt.
   A cancelled or timed-out read-back keeps its own failure state. A later
   trigger creates a fresh session.
 - `POST /api/session/{id}/prompt` accepts `{"text": ...}` and returns once the

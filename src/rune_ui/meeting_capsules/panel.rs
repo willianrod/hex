@@ -533,7 +533,7 @@ fn result(
                 .child(contents),
         )
         .on_hover_change(|c: &mut Capsule, inside, _| c.set_hovered(inside));
-    super::stack::in_corner(p, capsule, Some(presence::anchored(capsule, body)))
+    super::stack::in_corner(p, capsule, Some(presence::anchored(capsule, body)), false)
 }
 
 /// A fast worker can report every phase within a few frames. Keep one text
@@ -1165,7 +1165,8 @@ pub(super) fn recording(p: Paint, capsule: &Capsule, shown: &Recording, held: Op
     } else {
         body
     };
-    let surface = super::stack::in_corner(p, capsule, Some(presence::anchored(capsule, body)));
+    let surface =
+        super::stack::in_corner(p, capsule, Some(presence::anchored(capsule, body)), false);
     // Windows sizes this window to what it draws, so it is only as large as
     // the pill at rest: the drawn pill opens the recording, and the whole
     // window keeps it open. A pointer that outruns the opening pill, or

@@ -22,7 +22,7 @@ use crate::meeting::research::{
 
 mod card;
 
-pub(super) use card::card;
+pub(super) use card::{card, has_primary};
 
 /// The shared card state both the recording capsule and the panel capsule
 /// read, so the card shown on one is never stranded on a hidden window.
@@ -36,6 +36,8 @@ struct Shared {
     card: Option<Card>,
     controller: Option<Controller>,
     meeting_id: Option<String>,
+    /// The installed controller's identity; teardown and updates must match.
+    owner: Option<u64>,
     generation: u64,
     copied: Option<Instant>,
     /// The reader moved the research answer scroll area by hand while the
@@ -136,6 +138,7 @@ impl State {
             let mut shared = self.lock();
             shared.clear_card();
             shared.meeting_id = None;
+            shared.owner = None;
             shared.generation = 0;
             shared.controller.take()
         };
@@ -166,16 +169,23 @@ impl State {
         let mut shared = self.lock();
         shared.controller = Some(controller);
         shared.meeting_id = Some(meeting_id.to_owned());
+        shared.owner = shared.controller.as_ref().map(Controller::owner);
         shared.generation = generation;
         shared.clear_card();
     }
 
-    /// Removes the controller and card; returns whether a card was visible.
-    pub(super) fn uninstall(&self) -> bool {
+    /// Removes the controller and card only if `owner` still owns the shared
+    /// state; returns whether a card was visible. A teardown from a previous
+    /// recording never clears the next recording's controller or card.
+    pub(super) fn uninstall(&self, owner: u64) -> bool {
         let mut shared = self.lock();
+        if shared.owner != Some(owner) {
+            return false;
+        }
         let had_card = shared.clear_card();
         shared.controller = None;
         shared.meeting_id = None;
+        shared.owner = None;
         shared.generation = 0;
         had_card
     }
@@ -184,6 +194,7 @@ impl State {
         let mut shared = self.lock();
         if shared.controller.is_none()
             || shared.meeting_id.is_none()
+            || shared.owner != Some(update.owner)
             || update.generation < shared.generation
         {
             return false;
@@ -537,7 +548,10 @@ impl ResearchWiring {
             return;
         }
         self.installed = false;
-        if pill.research.uninstall() {
+        let Some(owner) = self.controller.as_ref().map(Controller::owner) else {
+            return;
+        };
+        if pill.research.uninstall(owner) {
             pill.stir_research_views();
         }
     }
@@ -688,6 +702,14 @@ mod card_tests;
 #[cfg(test)]
 #[path = "research/save_tests.rs"]
 mod save_tests;
+
+#[cfg(test)]
+#[path = "research/race_tests.rs"]
+mod race_tests;
+
+#[cfg(test)]
+#[path = "research/accent_tests.rs"]
+mod accent_tests;
 
 #[cfg(test)]
 #[path = "research/tests.rs"]

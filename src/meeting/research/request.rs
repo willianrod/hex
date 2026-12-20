@@ -8,7 +8,57 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use super::{AgentUpdate, ControllerInner, RequestPlan};
+use super::{Agent, AgentUpdate, ControllerInner, RequestPlan};
+
+/// One in-flight research request inside its meeting's controller: the
+/// agent port, its cancellation token, the shared session id it acquired,
+/// and its explicit trigger question.
+pub(super) struct ActiveRequest {
+    pub(super) agent: Arc<dyn Agent>,
+    pub(super) cancel: AtomicBool,
+    pub(super) session: Mutex<Option<SessionId>>,
+    /// The explicit question from the trigger, if any, so streamed replies
+    /// never mistake the agent's interpreted question for a user-stated one.
+    pub(super) explicit_question: Option<String>,
+    /// Set once the worker reaches its prompt so cancelling a request that
+    /// never started never interrupts the shared session.
+    pub(super) prompted: AtomicBool,
+}
+
+impl ActiveRequest {
+    pub(super) fn session(&self) -> Option<SessionId> {
+        self.session
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone()
+    }
+
+    pub(super) fn set_session(&self, session: &SessionId) {
+        *self
+            .session
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(session.clone());
+    }
+
+    pub(super) fn mark_prompted(&self) {
+        self.prompted.store(true, Ordering::Release);
+    }
+
+    pub(super) fn has_prompted(&self) -> bool {
+        self.prompted.load(Ordering::Acquire)
+    }
+}
+
+/// A best-effort remote interrupt queued for one shared session, skipped
+/// once a newer request has taken over that session.
+pub(super) struct InterruptTarget {
+    pub(super) agent: Arc<dyn Agent>,
+    pub(super) session: SessionId,
+    /// Once a request at or after this generation has prompted the same
+    /// shared session, this interrupt is obsolete: the newer request
+    /// interrupted the old run before posting its own prompt.
+    pub(super) before_generation: u64,
+}
 
 /// One absolute deadline shared by every stage of a research request.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
