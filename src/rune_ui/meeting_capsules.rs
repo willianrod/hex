@@ -3371,12 +3371,16 @@ mod tests {
                 crate::meeting::research::CardStatus::Complete {
                     answer: "We chose the annual plan.\n\nThe billing team will confirm the renewal date."
                         .into(),
+                    sources: Vec::new(),
                 },
             ),
             (
                 "research-working",
                 Some("What did we decide about pricing?"),
-                crate::meeting::research::CardStatus::Working,
+                crate::meeting::research::CardStatus::Working {
+                    progress: Default::default(),
+                    answer: String::new(),
+                },
             ),
             (
                 "research-failed",
@@ -3390,12 +3394,43 @@ mod tests {
                 Some("What did we decide about pricing?"),
                 crate::meeting::research::CardStatus::Complete {
                     answer: long_answer,
+                    sources: Vec::new(),
                 },
             ),
             (
                 "research-no-question",
                 None,
-                crate::meeting::research::CardStatus::Working,
+                crate::meeting::research::CardStatus::Working {
+                    progress: Default::default(),
+                    answer: String::new(),
+                },
+            ),
+            (
+                "research-streaming",
+                Some("What did we decide about pricing?"),
+                crate::meeting::research::CardStatus::Working {
+                    progress: crate::meeting::research::Progress::SearchingWeb,
+                    answer: "We compared the two plans and".into(),
+                },
+            ),
+            (
+                "research-sources",
+                Some("Where is the launch plan?"),
+                crate::meeting::research::CardStatus::Complete {
+                    answer: "The launch plan lives in Confluence and the rollout checklist is in the workspace.".into(),
+                    sources: vec![
+                        crate::meeting::research::ResearchSource {
+                            service: "Confluence".into(),
+                            title: "Launch plan".into(),
+                            link: Some("https://example.com/launch".into()),
+                        },
+                        crate::meeting::research::ResearchSource {
+                            service: "Workspace".into(),
+                            title: "docs/rollout.md".into(),
+                            link: None,
+                        },
+                    ],
+                },
             ),
         ];
         let mut misses = Vec::new();

@@ -137,9 +137,9 @@ pub(super) fn ready_summary(manifest: &MeetingManifest) -> Option<(String, bool)
         .map(|error| (tr_fill("Markdown not saved: {}", error), false))
 }
 
-fn copied_hint(p: Paint) -> El {
+pub(super) fn copied_hint(p: Paint, key: &'static str) -> El {
     row()
-        .key("hint")
+        .key(key)
         .gap(4.0)
         .center_y()
         .child(icon(&icons::CHECK, 12.0).color(p.success()))
@@ -240,7 +240,7 @@ fn pressed(row_el: El, press: impl Fn(&mut Capsule, &mut Tx) + 'static) -> El {
 fn copy_rows(p: Paint, capsule: &Capsule, recording: bool, ready: bool) -> Vec<El> {
     let live = &capsule.live;
     let presence = |row| capsule.action_presence(row).opacity;
-    let copied = |kind| live.copied(kind).then(|| copied_hint(p));
+    let copied = |kind| live.copied(kind).then(|| copied_hint(p, "hint"));
     let gate = |e: El| if ready { e } else { e.cursor(Cursor::Default) };
     vec![
         gate(panel_row(

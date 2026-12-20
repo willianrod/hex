@@ -119,20 +119,37 @@ authenticated HTTP transport above, never starting or probing anything:
   A cancelled or timed-out read-back keeps its own failure state. A later
   trigger creates a fresh session.
 - `POST /api/session/{id}/prompt` accepts `{"text": ...}` and returns once the
-  prompt is queued. `POST /api/experimental/session/{id}/wait` waits until the
-  run stops (the adapter falls back to polling `GET /api/session/{id}` when the
-  experimental route answers 404 without `SessionNotFound`, or 503). That
-  session response is
+  prompt is queued. While the run is active Hex polls `GET
+  /api/session/{id}` and `GET
+  /api/session/{id}/message?order=desc&limit=8&type=assistant` every 250 ms
+  within the overall request deadline, so progress and answer text stream to
+  the card instead of waiting for the run to finish. That session response is
   `{"data": { ..., "time": { "created": ..., "updated": ..., ... }, "outcome": "succeeded" | "failed" | "interrupted" }}`;
   `outcome` is absent while the session is running and `time.updated` moves
-  when a run finishes, so the fallback snapshots the previous outcome, update
-  time, and assistant message ids before prompting and ignores a reused
-  session's stale outcome and earlier messages. `GET
-  /api/session/{id}/message?order=desc&limit=8&type=assistant` yields assistant
-  messages (each with `id`, `time.created`, `content`, and `finish` / `error`
-  state) whose `content` text parts carry the answer; reasoning and tool
-  payloads are ignored, and only messages newer than the pre-prompt baseline
-  count.
+  when a run finishes. Before prompting Hex snapshots the previous outcome,
+  update time, and assistant message ids, so a reused session's stale outcome
+  and earlier messages are ignored.
+- Assistant message reads yield newest-first messages (each with `id`,
+  `time.created`, `content`, `finish`, and optional `error`) whose `content`
+  parts are `text`, `reasoning`, or `tool`. Only messages newer than the
+  pre-prompt baseline count. The newest new message whose `finish` is not
+  `tool-calls` and that carries no error supplies the answer: its `text`
+  parts grow while the model streams, and intermediate `tool-calls` messages,
+  errored messages, reasoning parts, and all tool inputs/outputs are ignored.
+  `tool` parts carry `name` and
+  `state.status` (observed as `streaming`, then `pending`/`running`/
+  `completed`/`error`); Hex maps only the tool name to friendly activity lines
+  and never sends tool names, inputs, payloads, or logs to the card. A message
+  with `error` or `finish: "error"` maps to a model failure, and an empty final
+  answer maps to no answer.
+- The reply prompt asks for a `Question: <question>` first line and, when
+  sources were used, a trailing `Sources:` list of `- <Service>: <Title> —
+  <link>` lines. Hex parses that list into structured research sources
+  (service, title, optional http(s) link); an unrecognized trailing section
+  stays readable in the answer instead of being discarded. Links are never
+  fetched or opened by Hex while rendering or parsing: clicking one calls the
+  existing system browser-open path, and Copy produces plain text with the
+  interpreted question, final answer, and sources.
 - `POST /api/session/{id}/interrupt?resume=false` cancels a running request.
   Interrupts are best effort, bounded by a short transport deadline, and still
   attempt the loopback POST while the lab is off or Hex is quitting. A 404
@@ -144,11 +161,14 @@ authenticated HTTP transport above, never starting or probing anything:
 
 Verified against the published OpenAPI reference and a running OpenCode
 2.5.1 service (session creation with `agent`, `location`, and `permissions`
-retained and returned by `GET /api/session/{id}`; wait returned HTTP 204;
-assistant message reads and interrupt requests answered as documented). The
-permission-evaluation endpoint confirmed the ordered read rules on that
-service: `.env`, `foo.env`, `.env.local`, `.env.production`, and `foo.env.test`
-resolve to `deny`, while `.env.example` and `README.md` resolve to `allow`.
+retained and returned by `GET /api/session/{id}`; a live assistant message
+read exposed growing content with `tool` parts in `state.status: "streaming"`
+while the run was active; a completed `GET /api/session/{id}` returned
+`outcome: "succeeded"` with `time.updated`; interrupt requests answered as
+documented). The permission-evaluation endpoint confirmed the ordered read
+rules on that service: `.env`, `foo.env`, `.env.local`, `.env.production`, and
+`foo.env.test` resolve to `deny`, while `.env.example` and `README.md` resolve
+to `allow`.
 
 ## Updating The Baseline
 

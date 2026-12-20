@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 use rune::{Anim, El, Spring, Transition, Tx, row, text};
 
 use super::super::controls::Paint;
-use super::stack::{self, CardEmphasis, card_button};
+use super::stack::{self, CardButtonState, CardEmphasis, card_button};
 use super::state::State;
 use super::stay::Stay;
 use super::{Capsule, ControllerCommand};
@@ -198,6 +198,7 @@ pub(super) fn card(p: Paint, capsule: &Capsule) -> Option<El> {
             "radar-unmute",
             tr("Unmute"),
             CardEmphasis::Primary,
+            CardButtonState::Enabled,
             |c, tx| {
                 crate::meeting::radar::set_playback_muted(false);
                 c.send(ControllerCommand::SetPlaybackMuted(false));
@@ -211,6 +212,7 @@ pub(super) fn card(p: Paint, capsule: &Capsule) -> Option<El> {
             "radar-open",
             tr("Open"),
             CardEmphasis::Primary,
+            CardButtonState::Enabled,
             |c, tx| {
                 if let (Some(open), Some(State::Recording { recording, .. })) =
                     (&c.open_meeting, c.drawn())
@@ -227,6 +229,7 @@ pub(super) fn card(p: Paint, capsule: &Capsule) -> Option<El> {
         "radar-dismiss",
         tr("Dismiss"),
         CardEmphasis::Secondary,
+        CardButtonState::Enabled,
         |c, tx| {
             c.radar.dismiss();
             c.stir(tx);

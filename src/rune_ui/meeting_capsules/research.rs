@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 
 use rune::{OverlayHandle, Tx};
 
-use super::metrics::WindowLabs;
+use super::metrics::{COPIED_FEEDBACK, WindowLabs};
 use super::{Capsule, Pill, Recording, State as CapsuleState};
 use crate::meeting::research::{
     Card, CardUpdate, Controller, lab_enabled, load_metadata, opencode::OpenCodeAgent,
@@ -34,6 +34,16 @@ struct Shared {
     controller: Option<Controller>,
     meeting_id: Option<String>,
     generation: u64,
+    copied: Option<Instant>,
+}
+
+impl Shared {
+    /// Discards any shown card and copied feedback; returns whether a card
+    /// was visible.
+    fn clear_card(&mut self) -> bool {
+        self.copied = None;
+        self.card.take().is_some()
+    }
 }
 
 impl State {
@@ -51,11 +61,22 @@ impl State {
         lab_enabled() && self.card().is_some()
     }
 
+    /// Whether the card's Copy action just showed its feedback.
+    pub(super) fn copied(&self) -> bool {
+        self.lock()
+            .copied
+            .is_some_and(|at| at.elapsed() < COPIED_FEEDBACK)
+    }
+
+    fn mark_copied(&self) {
+        self.lock().copied = Some(Instant::now());
+    }
+
     /// Stops any research work and discards the card without a callback.
     pub(super) fn stop(&self) {
         let controller = {
             let mut shared = self.lock();
-            shared.card = None;
+            shared.clear_card();
             shared.meeting_id = None;
             shared.generation = 0;
             shared.controller.take()
@@ -69,7 +90,7 @@ impl State {
     /// request and keeping the meeting's research session for later.
     pub(super) fn dismiss(&self) -> u64 {
         let mut shared = self.lock();
-        shared.card = None;
+        shared.clear_card();
         let generation = if let Some(controller) = &shared.controller {
             controller.dismiss()
         } else {
@@ -88,16 +109,17 @@ impl State {
         shared.controller = Some(controller);
         shared.meeting_id = Some(meeting_id.to_owned());
         shared.generation = generation;
-        shared.card = None;
+        shared.clear_card();
     }
 
     /// Removes the controller and card; returns whether a card was visible.
     pub(super) fn uninstall(&self) -> bool {
         let mut shared = self.lock();
+        let had_card = shared.clear_card();
         shared.controller = None;
         shared.meeting_id = None;
         shared.generation = 0;
-        shared.card.take().is_some()
+        had_card
     }
 
     pub(super) fn apply(&self, update: &CardUpdate) -> bool {
@@ -109,6 +131,9 @@ impl State {
             return false;
         }
         shared.generation = update.generation;
+        if update.card.as_ref().is_none_or(|card| !card.is_complete()) {
+            shared.copied = None;
+        }
         shared.card = update.card.clone();
         true
     }
@@ -168,6 +193,17 @@ impl Capsule {
         self.research.dismiss();
         self.fit_research_window();
         self.stir(tx);
+    }
+
+    /// Copies the completed question, answer, and sources as readable text,
+    /// showing brief feedback on the card.
+    pub(super) fn copy_research(&mut self, tx: &mut Tx) {
+        let Some(text) = self.research.card().and_then(|card| card.copy_text()) else {
+            return;
+        };
+        tx.copy(text);
+        self.research.mark_copied();
+        tx.wake_after(COPIED_FEEDBACK);
     }
 
     /// Escape closes the card on a live recording or call-ended notice.
@@ -439,8 +475,15 @@ fn card_callback(
 }
 
 #[cfg(test)]
+mod test_support;
+
+#[cfg(test)]
 #[path = "research/escape_tests.rs"]
 mod escape_tests;
+
+#[cfg(test)]
+#[path = "research/card_tests.rs"]
+mod card_tests;
 
 #[cfg(test)]
 #[path = "research/tests.rs"]

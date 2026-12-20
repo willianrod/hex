@@ -10,18 +10,9 @@ use super::super::metrics::{
 use super::super::recording_switches;
 use super::super::tests::runtime;
 use super::super::{Capsule, Kind, Recording, State};
+use super::test_support::{frame_n, live_recording, research_size, tap, test_controller, working};
 use crate::app_settings::MeetingIndicatorCorner;
 use crate::meeting::research::{Card, CardStatus, CardUpdate, Failure, LabGuard};
-
-fn live_recording() -> Kind {
-    Kind::Recording(Recording {
-        id: "research-meeting".into(),
-        title: "Design sync".into(),
-        started: Instant::now() - Duration::from_secs(30),
-        automatic: false,
-        warning: None,
-    })
-}
 
 fn window_size(research: bool) -> (f32, f32) {
     recording_switches::fixed_window_with(
@@ -33,20 +24,8 @@ fn window_size(research: bool) -> (f32, f32) {
     )
 }
 
-fn research_size() -> (f32, f32) {
-    window_size(true)
-}
-
 fn base_size() -> (f32, f32) {
     window_size(false)
-}
-
-fn frame_n(rt: &mut Runtime<Capsule>, frames: usize) {
-    for _ in 0..frames {
-        rt.frame(1.0 / 60.0);
-    }
-    rt.settle_all();
-    rt.frame(0.0);
 }
 
 fn card_rect(rt: &Runtime<Capsule>) -> [f32; 4] {
@@ -55,13 +34,6 @@ fn card_rect(rt: &Runtime<Capsule>) -> [f32; 4] {
         .find(|element| element.key.as_deref() == Some("research-card"))
         .map(|element| element.rect)
         .expect("research card drawn")
-}
-
-fn tap(rt: &mut Runtime<Capsule>, key: &str) {
-    let (x, y) = rt.find(key).unwrap_or_else(|| panic!("missing {key}"));
-    rt.pointer_down(x, y);
-    rt.pointer_up(x, y);
-    frame_n(rt, 2);
 }
 
 #[test]
@@ -79,7 +51,7 @@ fn a_research_card_shows_question_working_state_and_named_close_control() {
     rt.update(|capsule, _| {
         capsule.research.set_card(Some(Card {
             question: Some("What did we decide about pricing?".into()),
-            status: CardStatus::Working,
+            status: working(),
         }));
     });
     frame_n(&mut rt, 8);
@@ -95,16 +67,23 @@ fn a_research_card_shows_question_working_state_and_named_close_control() {
         question.text.as_deref(),
         Some("What did we decide about pricing?")
     );
-    let body = elements
+    let heading = elements
         .iter()
-        .find(|element| element.key.as_deref() == Some("research-body"))
+        .find(|element| element.key.as_deref() == Some("research-question-row"))
         .unwrap();
-    assert_eq!(body.role, "status");
-    assert!(
-        body.accessible_name.as_deref()
-            == Some("What did we decide about pricing? Checking the meeting and workspace…"),
-        "{:?}",
-        body.accessible_name
+    assert_eq!(heading.role, "heading");
+    assert_eq!(
+        heading.accessible_name.as_deref(),
+        Some("What did we decide about pricing?")
+    );
+    let status = elements
+        .iter()
+        .find(|element| element.key.as_deref() == Some("research-status"))
+        .unwrap();
+    assert_eq!(status.role, "status");
+    assert_eq!(
+        status.accessible_name.as_deref(),
+        Some("Checking the meeting and workspace…")
     );
     let close = elements
         .iter()
@@ -113,6 +92,13 @@ fn a_research_card_shows_question_working_state_and_named_close_control() {
     assert_eq!(close.role, "button");
     assert_eq!(close.accessible_name.as_deref(), Some("Close"));
     assert!(close.focusable);
+    let copy = elements
+        .iter()
+        .find(|element| element.key.as_deref() == Some("research-copy"))
+        .unwrap();
+    assert_eq!(copy.role, "button");
+    assert_eq!(copy.accessible_name.as_deref(), Some("Copy"));
+    assert!(copy.disabled, "Copy waits until the answer completes");
 
     tap(&mut rt, "research-close");
     assert!(rt.state.research.card().is_none());
@@ -140,6 +126,7 @@ fn a_long_answer_scrolls_inside_a_bounded_card_in_every_corner() {
                 question: Some("What is the full plan?".into()),
                 status: CardStatus::Complete {
                     answer: answer.clone(),
+                    sources: Vec::new(),
                 },
             }));
         });
@@ -218,7 +205,12 @@ fn failure_card_shows_clear_message_and_nothing_renders_when_lab_is_off() {
         })
         .filter_map(|element| element.key.as_deref())
         .collect();
-    assert_eq!(buttons, vec!["research-close"], "Close is the only action");
+    assert_eq!(
+        buttons,
+        vec!["research-close", "research-copy"],
+        "Close and disabled Copy are the actions"
+    );
+    assert!(rt.find("research-copy").is_some());
 
     // The same card state draws nothing while the lab gate is off.
     drop(_lab);
@@ -226,7 +218,7 @@ fn failure_card_shows_clear_message_and_nothing_renders_when_lab_is_off() {
     rt_off.update(|capsule, _| {
         capsule.research.set_card(Some(Card {
             question: Some("Should stay hidden".into()),
-            status: CardStatus::Working,
+            status: working(),
         }));
     });
     frame_n(&mut rt_off, 8);
@@ -247,13 +239,13 @@ fn card_header_falls_back_to_neutral_research_for_every_state() {
     let status_label = |rt: &Runtime<Capsule>| {
         rt.elements()
             .into_iter()
-            .find(|element| element.key.as_deref() == Some("research-body"))
+            .find(|element| element.key.as_deref() == Some("research-status"))
             .and_then(|element| element.accessible_name)
     };
     rt.update(|capsule, _| {
         capsule.research.set_card(Some(Card {
             question: None,
-            status: CardStatus::Working,
+            status: working(),
         }));
     });
     frame_n(&mut rt, 8);
@@ -269,12 +261,21 @@ fn card_header_falls_back_to_neutral_research_for_every_state() {
             question: None,
             status: CardStatus::Complete {
                 answer: "The answer.".into(),
+                sources: Vec::new(),
             },
         }));
     });
     frame_n(&mut rt, 4);
     assert_eq!(header(&rt).as_deref(), Some("Research"));
-    assert_eq!(status_label(&rt).as_deref(), Some("The answer."));
+    assert_eq!(status_label(&rt), None, "completed answers are not status");
+    assert_eq!(
+        rt.elements()
+            .into_iter()
+            .find(|element| element.key.as_deref() == Some("research-answer"))
+            .and_then(|element| element.text)
+            .as_deref(),
+        Some("The answer.")
+    );
 
     rt.update(|capsule, _| {
         capsule.research.set_card(Some(Card {
@@ -294,18 +295,12 @@ fn card_header_falls_back_to_neutral_research_for_every_state() {
             question: Some("What is the plan?".into()),
             status: CardStatus::Complete {
                 answer: "The answer.".into(),
+                sources: Vec::new(),
             },
         }));
     });
     frame_n(&mut rt, 4);
     assert_eq!(header(&rt).as_deref(), Some("What is the plan?"));
-}
-
-fn test_controller() -> crate::meeting::research::Controller {
-    crate::meeting::research::Controller::new(
-        Arc::new(crate::meeting::research::opencode::OpenCodeAgent::new()),
-        Arc::new(|_| {}),
-    )
 }
 
 #[test]
@@ -321,7 +316,7 @@ fn old_card_callbacks_are_ignored_after_stopping_or_leaving_recording() {
             .install(controller.clone(), "research-meeting", generation);
         capsule.research.set_card(Some(Card {
             question: Some("Old".into()),
-            status: CardStatus::Working,
+            status: working(),
         }));
     });
     frame_n(&mut rt, 2);
@@ -331,7 +326,7 @@ fn old_card_callbacks_are_ignored_after_stopping_or_leaving_recording() {
             generation: generation + 1,
             card: Some(Card {
                 question: Some("Live".into()),
-                status: CardStatus::Working,
+                status: working(),
             }),
         }));
         capsule.mark_stopping();
@@ -345,6 +340,7 @@ fn old_card_callbacks_are_ignored_after_stopping_or_leaving_recording() {
                 question: Some("Late".into()),
                 status: CardStatus::Complete {
                     answer: "Stale answer".into(),
+                    sources: Vec::new(),
                 },
             }),
         }));
@@ -354,7 +350,7 @@ fn old_card_callbacks_are_ignored_after_stopping_or_leaving_recording() {
             generation: generation + 3,
             card: Some(Card {
                 question: Some("Later".into()),
-                status: CardStatus::Working,
+                status: working(),
             }),
         }));
         assert!(capsule.research.card().is_none());
@@ -379,7 +375,7 @@ fn research_card_and_work_survive_call_ended_hide_and_keep_recording() {
             generation,
             card: Some(Card {
                 question: Some("Still recording?".into()),
-                status: CardStatus::Working,
+                status: working(),
             }),
         }));
         // The call-ended prompt hides the pill; research must survive.
@@ -402,6 +398,7 @@ fn research_card_and_work_survive_call_ended_hide_and_keep_recording() {
                 question: Some("Still recording?".into()),
                 status: CardStatus::Complete {
                     answer: "Yes, still here.".into(),
+                    sources: Vec::new(),
                 },
             }),
         }));
@@ -446,7 +443,7 @@ fn close_and_new_trigger_reject_stale_completion_updates() {
             .install(controller.clone(), "research-meeting", generation);
         capsule.research.set_card(Some(Card {
             question: Some("Old".into()),
-            status: CardStatus::Working,
+            status: working(),
         }));
     });
 
@@ -462,6 +459,7 @@ fn close_and_new_trigger_reject_stale_completion_updates() {
                 question: Some("Old".into()),
                 status: CardStatus::Complete {
                     answer: "Too late".into(),
+                    sources: Vec::new(),
                 },
             }),
         }));
@@ -475,7 +473,7 @@ fn close_and_new_trigger_reject_stale_completion_updates() {
             generation: new_generation,
             card: Some(Card {
                 question: Some("New".into()),
-                status: CardStatus::Working,
+                status: working(),
             }),
         }));
         assert!(!capsule.apply_research_card(&CardUpdate {
@@ -484,13 +482,14 @@ fn close_and_new_trigger_reject_stale_completion_updates() {
                 question: Some("Old".into()),
                 status: CardStatus::Complete {
                     answer: "Stale".into(),
+                    sources: Vec::new(),
                 },
             }),
         }));
         let card = capsule.research.card().unwrap();
         let card = &card;
         assert_eq!(card.question.as_deref(), Some("New"));
-        assert!(matches!(card.status, CardStatus::Working));
+        assert!(matches!(card.status, CardStatus::Working { .. }));
     });
 }
 
@@ -503,7 +502,7 @@ fn escape_closes_the_focused_research_card_without_closing_the_recording() {
     rt.update(|capsule, _| {
         capsule.research.set_card(Some(Card {
             question: Some("Close me?".into()),
-            status: CardStatus::Working,
+            status: working(),
         }));
     });
     frame_n(&mut rt, 8);
@@ -555,7 +554,7 @@ fn research_card_inherits_capsule_capture_exclusion_and_overlays_opt_in() {
     rt.update(|capsule, _| {
         capsule.research.set_card(Some(Card {
             question: Some("Private?".into()),
-            status: CardStatus::Working,
+            status: working(),
         }));
     });
     frame_n(&mut rt, 8);
@@ -578,7 +577,7 @@ fn stopping_the_recording_clears_the_card_and_the_window_has_room_for_it() {
     rt.update(|capsule, _| {
         capsule.research.set_card(Some(Card {
             question: Some("Temporary".into()),
-            status: CardStatus::Working,
+            status: working(),
         }));
     });
     frame_n(&mut rt, 8);
@@ -605,7 +604,7 @@ fn research_card_stays_visible_during_the_call_ended_notice() {
             generation,
             card: Some(Card {
                 question: Some("Still here?".into()),
-                status: CardStatus::Working,
+                status: working(),
             }),
         }));
         let anchor = crate::rune_ui::meeting_capsules::screen::Anchor {
@@ -675,7 +674,7 @@ fn research_card_appearing_mid_recording_grows_the_window() {
             generation,
             card: Some(Card {
                 question: Some("Mid-recording?".into()),
-                status: CardStatus::Working,
+                status: working(),
             }),
         }));
     });
@@ -755,6 +754,7 @@ fn long_question_and_answer_tokens_wrap_inside_the_card_in_every_corner() {
                 question: Some(question.into()),
                 status: CardStatus::Complete {
                     answer: answer.clone(),
+                    sources: Vec::new(),
                 },
             }));
         });
@@ -802,38 +802,6 @@ fn long_question_and_answer_tokens_wrap_inside_the_card_in_every_corner() {
             "{corner:?}: card {card:?} outside {size:?}"
         );
     }
-}
-
-#[test]
-fn long_question_clamps_to_two_lines_and_keeps_its_full_accessible_label() {
-    let _lab = LabGuard::enable();
-    let question = "What did the /srv/projects/hex/docs/meeting-research-guide.md and https://example.com/docs/meeting-research say about the annual pricing plan, renewal dates, and billing team handoff?";
-    let (mut rt, _, _) = runtime(live_recording(), false, true, research_size());
-    rt.update(|capsule, _| {
-        capsule.research.set_card(Some(Card {
-            question: Some(question.into()),
-            status: CardStatus::Working,
-        }));
-    });
-    frame_n(&mut rt, 8);
-    let elements = rt.elements();
-    let label = elements
-        .iter()
-        .find(|element| element.key.as_deref() == Some("research-question"))
-        .unwrap();
-    assert_eq!(label.text.as_deref(), Some(question));
-    assert!(
-        label.truncate && label.text_cut,
-        "Rune ellipsizes the question"
-    );
-    assert!(label.rect[3] <= 40.5, "two strong lines: {:?}", label.rect);
-    let body = elements
-        .iter()
-        .find(|element| element.key.as_deref() == Some("research-body"))
-        .unwrap();
-    let announced = body.accessible_name.as_deref().unwrap();
-    assert!(announced.starts_with(question), "{announced}");
-    assert!(announced.ends_with("Checking the meeting and workspace…"));
 }
 
 #[test]
@@ -888,9 +856,14 @@ fn failure_cards_fit_and_keep_close_as_the_only_action_in_every_language() {
                 .collect();
             assert_eq!(
                 buttons,
-                vec!["research-close"],
-                "{language} {failure:?}: Close remains the only action"
+                vec!["research-close", "research-copy"],
+                "{language} {failure:?}: Close and disabled Copy are the actions"
             );
+            let copy = elements
+                .iter()
+                .find(|element| element.key.as_deref() == Some("research-copy"))
+                .unwrap();
+            assert!(copy.disabled, "{language} {failure:?}");
         }
     }
 }
@@ -934,6 +907,7 @@ fn every_lab_window_fits_a_768_point_work_area_in_every_corner() {
                 question: Some("What is the full plan?".into()),
                 status: CardStatus::Complete {
                     answer: answer.clone(),
+                    sources: Vec::new(),
                 },
             }));
         });

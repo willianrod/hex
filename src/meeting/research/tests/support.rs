@@ -4,7 +4,8 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
 use crate::meeting::research::{
-    Agent, Card, CardUpdate, Deadline, Failure, MeetingMetadata, RequestContext, SessionId,
+    Agent, AgentUpdate, Card, CardUpdate, Deadline, Failure, MeetingMetadata, RequestContext,
+    SessionId,
 };
 use crate::meeting::{MeetingSource, TranscriptEntry};
 pub(super) fn entry(
@@ -89,6 +90,13 @@ impl Cards {
 pub(super) enum Ask {
     Reply(&'static str),
     Fail(Failure),
+    Stream {
+        updates: Vec<AgentUpdate>,
+        result: Result<&'static str, Failure>,
+    },
+    StreamWaitCancel {
+        updates: Vec<AgentUpdate>,
+    },
     WaitCancel,
 }
 
@@ -232,6 +240,7 @@ impl Agent for FakeAgent {
         session: &SessionId,
         prompt: &str,
         request: RequestContext<'_>,
+        on_update: &mut dyn FnMut(AgentUpdate),
     ) -> Result<String, Failure> {
         self.ask_deadlines.lock().unwrap().push(request.deadline());
         self.asks
@@ -251,16 +260,19 @@ impl Agent for FakeAgent {
         {
             Ask::Reply(reply) => Ok(reply.to_owned()),
             Ask::Fail(failure) => Err(failure),
-            Ask::WaitCancel => {
-                let started = Instant::now();
-                while started.elapsed() < Duration::from_secs(3) {
-                    if request.cancel().load(Ordering::Acquire) {
-                        return Err(Failure::Cancelled);
-                    }
-                    std::thread::sleep(Duration::from_millis(5));
+            Ask::Stream { updates, result } => {
+                for update in updates {
+                    on_update(update);
                 }
-                Ok("Question: late?\nlate".into())
+                result.map(str::to_owned)
             }
+            Ask::StreamWaitCancel { updates } => {
+                for update in updates {
+                    on_update(update);
+                }
+                wait_for_cancel(request)
+            }
+            Ask::WaitCancel => wait_for_cancel(request),
         }
     }
 
@@ -282,6 +294,17 @@ impl Agent for FakeAgent {
             .pop_front()
             .unwrap_or(Ok(()))
     }
+}
+
+fn wait_for_cancel(request: RequestContext<'_>) -> Result<String, Failure> {
+    let started = Instant::now();
+    while started.elapsed() < Duration::from_secs(3) {
+        if request.cancel().load(Ordering::Acquire) {
+            return Err(Failure::Cancelled);
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    Ok("Question: late?\nlate".into())
 }
 
 pub(super) fn session(id: &str) -> SessionId {

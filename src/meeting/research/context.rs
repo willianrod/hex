@@ -1,7 +1,8 @@
-//! Bounded meeting context and instructions for a research request, and the
-//! reply header the agent returns so the card can name the interpreted
-//! question.
+//! Bounded meeting context and instructions for a research request: meeting
+//! metadata, the recent transcript window, the interpreted-question header,
+//! and the trailing structured sources list the agent should return.
 
+use super::reply::{QUESTION_HEADER, SOURCE_BULLET, SOURCE_LINK_SEPARATOR, SOURCES_HEADER};
 use super::{MeetingMetadata, Trigger, normalized_question};
 use crate::dictation::voice_prompt::{trim_joining_end, words};
 use crate::meeting::TranscriptEntry;
@@ -58,78 +59,6 @@ pub(super) fn triggers_in_text(text: &str, phrase: &str) -> Vec<Trigger> {
         search_from = found + phrase_words.len();
     }
     triggers
-}
-
-/// Parses a `Question:` header line, tolerating markdown headings, quotes,
-/// emphasis (`**Question:**`, `**Question**:`), and case differences.
-fn question_header(line: &str) -> QuestionHeader {
-    let trimmed = line.trim().trim_start_matches(|character: char| {
-        matches!(character, '#' | '>' | '-' | '+' | '*' | '_') || character.is_whitespace()
-    });
-    if !trimmed
-        .get(.."question".len())
-        .is_some_and(|head| head.eq_ignore_ascii_case("question"))
-    {
-        return QuestionHeader::NotHeader;
-    }
-    let mut rest = trimmed["question".len()..].trim_start();
-    rest = rest.trim_start_matches(['*', '_']).trim_start();
-    let mut rest = match rest.strip_prefix(':') {
-        Some(rest) => rest.trim(),
-        None => return QuestionHeader::NotHeader,
-    };
-    loop {
-        let next = rest
-            .trim_start_matches(['*', '_'])
-            .trim_start()
-            .trim_end_matches(['*', '_'])
-            .trim()
-            .trim_matches(['"', '“', '”', '\'', '`'])
-            .trim();
-        if next == rest {
-            break;
-        }
-        rest = next;
-    }
-    if rest.is_empty() {
-        QuestionHeader::Blank
-    } else {
-        QuestionHeader::Named(rest.to_owned())
-    }
-}
-
-enum QuestionHeader {
-    NotHeader,
-    Blank,
-    Named(String),
-}
-
-/// Parses the agent's reply into the interpreted question and answer.
-/// The agent starts with a `Question:` line; replies without one keep their
-/// whole text as the answer.
-pub(super) fn parse_reply(raw: &str) -> (Option<String>, String) {
-    let mut question = None;
-    let mut answer_lines = Vec::new();
-    let mut found_header = false;
-    for line in raw.lines() {
-        if !found_header {
-            match question_header(line) {
-                QuestionHeader::Named(parsed) => {
-                    found_header = true;
-                    question = Some(parsed);
-                    continue;
-                }
-                QuestionHeader::Blank => {
-                    found_header = true;
-                    continue;
-                }
-                QuestionHeader::NotHeader => {}
-            }
-        }
-        answer_lines.push(line);
-    }
-    let answer = answer_lines.join("\n").trim().to_owned();
-    (question, answer)
 }
 
 fn timestamp(ms: u64) -> String {
@@ -253,7 +182,8 @@ pub fn build_prompt(
          - Use only read-only local workspace tools and read-only web tools. Never send messages, post comments, create issues, edit files, or take any other write action.\n\
          - MCP tools and resources are excluded: do not use MCP tools or resources.\n\
          - Keep the answer concise and grounded in what you found.\n\
-         - Start your reply with one line `Question: <the question you are answering>`, then give the answer.\n\n",
+         - Start your reply with one line `{QUESTION_HEADER}: <the question you are answering>`, then give the answer.\n\
+         - After the answer, when you used any sources, end with a `{SOURCES_HEADER}:` list. Put one source per line as `{SOURCE_BULLET}<Service>: <Title>{SOURCE_LINK_SEPARATOR}<link>`, omitting `{SOURCE_LINK_SEPARATOR}<link>` when there is no link. Keep the heading `{SOURCES_HEADER}:` exactly, and omit the list when you used no sources.\n\n",
         metadata
             .transcript_language
             .as_deref()

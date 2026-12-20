@@ -8,10 +8,7 @@ use crate::desktop::opencode_service::Missing;
 use crate::desktop::opencode_service::tests::{fixture, register, serve};
 use crate::meeting::research::{Agent, Deadline, LabGuard, RequestContext, SessionId};
 
-const EMPTY_MESSAGES: &str = r#"{"data":[],"cursor":{"previous":null,"next":null}}"#;
-fn session(id: &str) -> SessionId {
-    SessionId::parse(id).unwrap()
-}
+use super::test_support::{EMPTY_MESSAGES, baseline_routes, completed_session, message, session};
 
 trait TestAgent {
     fn create_for(
@@ -53,46 +50,9 @@ impl TestAgent for OpenCodeAgent {
             &session,
             prompt,
             RequestContext::new(deadline, cancel, &gate),
+            &mut |_| {},
         )
     }
-}
-
-fn baseline_routes(
-    session: &str,
-    outcome: Option<&str>,
-    updated: u64,
-    messages: &str,
-) -> Vec<(String, u16, String)> {
-    let info = match outcome {
-        Some(outcome) => format!(
-            r#"{{"data":{{"outcome":"{outcome}","time":{{"created":1,"updated":{updated}}}}}}}"#
-        ),
-        None => format!(r#"{{"data":{{"time":{{"created":1,"updated":{updated}}}}}}}"#),
-    };
-    vec![
-        (format!("GET /api/session/{session}"), 200, info),
-        (
-            format!("GET /api/session/{session}/message?order=desc&limit=8&type=assistant"),
-            200,
-            messages.to_owned(),
-        ),
-    ]
-}
-
-fn message(id: &str, created: u64, finish: &str, text: &str) -> String {
-    format!(
-        r#"{{"id":"{id}","type":"assistant","time":{{"created":{created},"completed":{completed}}},"finish":"{finish}","content":[{{"type":"text","text":{text}}}]}}"#,
-        completed = created + 1,
-        text = serde_json::to_string(text).unwrap()
-    )
-}
-
-fn completed_session(session: &str, outcome: &str) -> (String, u16, String) {
-    (
-        format!("GET /api/session/{session}"),
-        200,
-        format!(r#"{{"data":{{"outcome":"{outcome}","time":{{"created":1,"updated":10}}}}}}"#),
-    )
 }
 
 fn read_only_permissions() -> Value {
@@ -434,7 +394,7 @@ fn workspace_lookup_and_location_failures_surface_workspace_unavailable() {
 }
 
 #[test]
-fn ask_sends_prompt_waits_and_reads_the_final_assistant_text() {
+fn ask_polls_and_reads_the_final_assistant_text() {
     let _lab = LabGuard::enable();
     let final_messages = format!(
         r#"{{"data":[{}],"cursor":{{"previous":null,"next":null}}}}"#,
@@ -451,11 +411,6 @@ fn ask_sends_prompt_waits_and_reads_the_final_assistant_text() {
             "POST /api/session/ses_test/prompt".into(),
             200,
             r#"{"data":{"id":"msg_prompt"}}"#.into(),
-        ),
-        (
-            "POST /api/experimental/session/ses_test/wait".into(),
-            204,
-            String::new(),
         ),
         completed_session("ses_test", "succeeded"),
         (
@@ -476,7 +431,7 @@ fn ask_sends_prompt_waits_and_reads_the_final_assistant_text() {
         .unwrap();
     assert_eq!(answer, "Question: Where is the launch doc?\nIn Confluence.");
     let received = server.join().unwrap();
-    assert_eq!(received.len(), 6);
+    assert_eq!(received.len(), 5);
     let prompt: Value = serde_json::from_slice(&received[2].1).unwrap();
     assert_eq!(prompt["text"], "Research prompt");
 }
@@ -501,14 +456,14 @@ fn polling_fallback_ignores_a_stale_outcome_and_reads_the_new_answer() {
             r#"{"data":{"id":"msg_prompt"}}"#.into(),
         ),
         (
-            "POST /api/experimental/session/ses_test/wait".into(),
-            404,
-            "Not Found".into(),
-        ),
-        (
             "GET /api/session/ses_test".into(),
             200,
             r#"{"data":{"outcome":"succeeded","time":{"created":1,"updated":100}}}"#.into(),
+        ),
+        (
+            "GET /api/session/ses_test/message?order=desc&limit=8&type=assistant".into(),
+            200,
+            old_messages.clone(),
         ),
         (
             "GET /api/session/ses_test".into(),
@@ -561,11 +516,6 @@ fn ask_maps_empty_answer_reused_history_model_failure_timeout_and_session_loss()
                 200,
                 r#"{"data":{"id":"msg_prompt"}}"#.into(),
             ),
-            (
-                "POST /api/experimental/session/ses_test/wait".into(),
-                204,
-                String::new(),
-            ),
             completed_session("ses_test", "succeeded"),
             (
                 "GET /api/session/ses_test/message?order=desc&limit=8&type=assistant".into(),
@@ -580,7 +530,7 @@ fn ask_maps_empty_answer_reused_history_model_failure_timeout_and_session_loss()
             Err(Failure::EmptyAnswer),
             "old {old_finish} history must be filtered"
         );
-        assert_eq!(server.join().unwrap().len(), 6);
+        assert_eq!(server.join().unwrap().len(), 5);
     }
 
     // New text after an old error message is the answer; the old error is ignored.
@@ -596,11 +546,6 @@ fn ask_maps_empty_answer_reused_history_model_failure_timeout_and_session_loss()
             "POST /api/session/ses_test/prompt".into(),
             200,
             r#"{"data":{"id":"msg_prompt"}}"#.into(),
-        ),
-        (
-            "POST /api/experimental/session/ses_test/wait".into(),
-            204,
-            String::new(),
         ),
         completed_session("ses_test", "succeeded"),
         (
@@ -626,11 +571,6 @@ fn ask_maps_empty_answer_reused_history_model_failure_timeout_and_session_loss()
             200,
             r#"{"data":{"id":"msg_prompt"}}"#.into(),
         ),
-        (
-            "POST /api/experimental/session/ses_test/wait".into(),
-            204,
-            String::new(),
-        ),
         completed_session("ses_test", "succeeded"),
         (
             "GET /api/session/ses_test/message?order=desc&limit=8&type=assistant".into(),
@@ -653,11 +593,6 @@ fn ask_maps_empty_answer_reused_history_model_failure_timeout_and_session_loss()
             "POST /api/session/ses_test/prompt".into(),
             200,
             r#"{"data":{"id":"msg_prompt"}}"#.into(),
-        ),
-        (
-            "POST /api/experimental/session/ses_test/wait".into(),
-            204,
-            String::new(),
         ),
         completed_session("ses_test", "succeeded"),
         (
@@ -874,11 +809,6 @@ fn outcomes_failed_interrupted_and_empty_final_answers_map_clearly() {
                 200,
                 r#"{"data":{"id":"msg_prompt"}}"#.into(),
             ),
-            (
-                "POST /api/experimental/session/ses_test/wait".into(),
-                204,
-                String::new(),
-            ),
             completed_session("ses_test", outcome),
         ]);
         let (url, server) = serve(routes);
@@ -886,9 +816,9 @@ fn outcomes_failed_interrupted_and_empty_final_answers_map_clearly() {
         assert_eq!(
             agent.ask_for("ses_test", "prompt", deadline, &cancel),
             Err(expected),
-            "wait outcome {outcome}"
+            "outcome {outcome}"
         );
-        assert_eq!(server.join().unwrap().len(), 5);
+        assert_eq!(server.join().unwrap().len(), 4);
     }
 
     // Polling fallback also maps a failed outcome instead of falling through
@@ -905,11 +835,6 @@ fn outcomes_failed_interrupted_and_empty_final_answers_map_clearly() {
             r#"{"data":{"id":"msg_prompt"}}"#.into(),
         ),
         (
-            "POST /api/experimental/session/ses_test/wait".into(),
-            404,
-            "Not Found".into(),
-        ),
-        (
             "GET /api/session/ses_test".into(),
             200,
             r#"{"data":{"outcome":"failed","time":{"created":1,"updated":200}}}"#.into(),
@@ -921,7 +846,7 @@ fn outcomes_failed_interrupted_and_empty_final_answers_map_clearly() {
         agent.ask_for("ses_test", "prompt", deadline, &cancel),
         Err(Failure::ModelFailed)
     );
-    assert_eq!(server.join().unwrap().len(), 5);
+    assert_eq!(server.join().unwrap().len(), 4);
 
     // A final stop message with empty text must not fall back to earlier
     // tool-call intermediate text.
@@ -937,11 +862,6 @@ fn outcomes_failed_interrupted_and_empty_final_answers_map_clearly() {
             200,
             r#"{"data":{"id":"msg_prompt"}}"#.into(),
         ),
-        (
-            "POST /api/experimental/session/ses_test/wait".into(),
-            204,
-            String::new(),
-        ),
         completed_session("ses_test", "succeeded"),
         (
             "GET /api/session/ses_test/message?order=desc&limit=8&type=assistant".into(),
@@ -955,7 +875,7 @@ fn outcomes_failed_interrupted_and_empty_final_answers_map_clearly() {
         agent.ask_for("ses_test", "prompt", deadline, &cancel),
         Err(Failure::EmptyAnswer)
     );
-    assert_eq!(server.join().unwrap().len(), 6);
+    assert_eq!(server.join().unwrap().len(), 5);
 }
 
 #[test]
@@ -1003,11 +923,6 @@ fn session_start_and_post_session_request_failures_are_distinct() {
             200,
             r#"{"data":{"id":"msg_prompt"}}"#.into(),
         ),
-        (
-            "POST /api/experimental/session/ses_test/wait".into(),
-            204,
-            String::new(),
-        ),
         completed_session("ses_test", "succeeded"),
         (
             "GET /api/session/ses_test/message?order=desc&limit=8&type=assistant".into(),
@@ -1021,5 +936,5 @@ fn session_start_and_post_session_request_failures_are_distinct() {
         agent.ask_for("ses_test", "prompt", deadline, &cancel),
         Err(Failure::RequestFailed)
     );
-    assert_eq!(server.join().unwrap().len(), 6);
+    assert_eq!(server.join().unwrap().len(), 5);
 }

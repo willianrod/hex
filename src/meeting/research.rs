@@ -16,13 +16,17 @@ use std::time::{Duration, Instant};
 
 use super::TranscriptEntry;
 
+mod card;
 mod context;
 mod detector;
 mod lifecycle;
 mod metadata;
 pub mod opencode;
+mod reply;
 mod request;
 
+pub(crate) use card::normalized_question;
+pub use card::{Card, CardStatus, Progress, ResearchSource};
 use context::{DEFAULT_PHRASE, build_prompt};
 use detector::Detector;
 #[cfg(test)]
@@ -41,20 +45,6 @@ pub const TRIGGER_COOLDOWN: Duration = Duration::from_secs(3);
 /// answer).
 pub const REQUEST_TIMEOUT: Duration = Duration::from_secs(120);
 
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub enum CardStatus {
-    Working,
-    Complete { answer: String },
-    Failed(Failure),
-}
-
-/// The visible research card's content.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct Card {
-    pub question: Option<String>,
-    pub status: CardStatus,
-}
-
 /// A card change stamped with the controller generation so late callbacks
 /// from a dismissed or replaced request can be rejected.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -63,45 +53,12 @@ pub struct CardUpdate {
     pub card: Option<Card>,
 }
 
-/// A stated research question, trimmed, or `None` when absent or blank.
-pub(crate) fn normalized_question(question: Option<&str>) -> Option<&str> {
-    question
-        .map(str::trim)
-        .filter(|question| !question.is_empty())
-}
-
-impl Card {
-    fn working(question: Option<String>) -> Self {
-        Self {
-            question,
-            status: CardStatus::Working,
-        }
-    }
-
-    /// Marks the card failed while keeping its explicit question.
-    pub(super) fn fail(&mut self, failure: Failure) {
-        self.status = CardStatus::Failed(failure);
-    }
-
-    /// Applies a completed reply, keeping the explicit question when the
-    /// user stated one and otherwise using the agent's interpreted question.
-    pub(super) fn apply_reply(
-        &mut self,
-        explicit_question: Option<&str>,
-        raw: &str,
-    ) -> Result<(), Failure> {
-        let (parsed_question, answer) = context::parse_reply(raw);
-        let question = normalized_question(explicit_question)
-            .map(str::to_owned)
-            .or(parsed_question)
-            .or_else(|| self.question.clone());
-        self.question = question;
-        if answer.trim().is_empty() {
-            return Err(Failure::EmptyAnswer);
-        }
-        self.status = CardStatus::Complete { answer };
-        Ok(())
-    }
+/// A streamed update from the agent while a research request is running:
+/// friendly progress activity or the accumulated assistant reply text.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum AgentUpdate {
+    Progress(Progress),
+    Answer(String),
 }
 
 /// A detected research trigger: the explicit trailing question when one was
@@ -125,6 +82,7 @@ pub trait Agent: Send + Sync {
         session: &SessionId,
         prompt: &str,
         request: RequestContext<'_>,
+        on_update: &mut dyn FnMut(AgentUpdate),
     ) -> Result<String, Failure>;
 
     /// Best-effort remote interrupt. Returns `Err(Failure::SessionLost)` when
@@ -137,6 +95,9 @@ struct ActiveRequest {
     agent: Arc<dyn Agent>,
     cancel: AtomicBool,
     session: Mutex<Option<SessionId>>,
+    /// The explicit question from the trigger, if any, so streamed replies
+    /// never mistake the agent's interpreted question for a user-stated one.
+    explicit_question: Option<String>,
     /// Set once the worker reaches its prompt so cancelling a request that
     /// never started never interrupts the shared session.
     prompted: AtomicBool,
@@ -224,6 +185,16 @@ impl State {
             generation,
             card_cleared,
             interrupt,
+        }
+    }
+
+    /// The explicit question from the active request, falling back to the
+    /// card only when no request is active. Streamed interpreted questions
+    /// must never be mistaken for a user-stated question.
+    fn explicit_question(&self) -> Option<String> {
+        match self.active.as_ref() {
+            Some(active) => active.explicit_question.clone(),
+            None => self.card.as_ref().and_then(|card| card.question.clone()),
         }
     }
 
@@ -334,6 +305,30 @@ impl ControllerInner {
             });
     }
 
+    /// Applies one streamed progress or answer update to the card, ignoring
+    /// late callbacks from a dismissed, replaced, or stopped request.
+    fn stream_update(&self, identity: &RequestIdentity, update: AgentUpdate) {
+        let card = {
+            let mut state = self.lock();
+            if !identity.is_current(&state) {
+                return;
+            }
+            let explicit = state.explicit_question();
+            let Some(card) = state.card.as_mut() else {
+                return;
+            };
+            let changed = match update {
+                AgentUpdate::Progress(progress) => card.apply_progress(progress),
+                AgentUpdate::Answer(raw) => card.apply_stream(explicit.as_deref(), &raw),
+            };
+            if !changed {
+                return;
+            }
+            card.clone()
+        };
+        self.notify(identity.generation, Some(card));
+    }
+
     fn finish(
         self: &Arc<Self>,
         identity: &RequestIdentity,
@@ -345,8 +340,8 @@ impl ControllerInner {
             if !identity.is_current(&state) {
                 return;
             }
+            let explicit = state.explicit_question();
             state.active = None;
-            let explicit = state.card.as_ref().and_then(|card| card.question.clone());
             let mut card = state
                 .card
                 .clone()
@@ -527,6 +522,7 @@ impl ControllerInner {
                         agent: Arc::clone(&self.agent),
                         cancel: AtomicBool::new(false),
                         session: Mutex::new(state.session.clone()),
+                        explicit_question: explicit.clone(),
                         prompted: AtomicBool::new(false),
                     });
                     state.active = Some(Arc::clone(&request));
@@ -756,7 +752,12 @@ fn run_request(inner: Arc<ControllerInner>, plan: RequestPlan) {
         return;
     }
     plan.request.mark_prompted();
-    let result = inner.agent.ask(&session, &plan.prompt, context);
+    let mut on_update = |update: AgentUpdate| {
+        inner.stream_update(&plan.identity, update);
+    };
+    let result = inner
+        .agent
+        .ask(&session, &plan.prompt, context, &mut on_update);
     if context.stopped() {
         return;
     }
