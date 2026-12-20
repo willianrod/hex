@@ -1,50 +1,15 @@
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use rune::Runtime;
 
+use super::super::Capsule;
 use super::super::metrics::{
-    CARD_PAD, RESEARCH_ANSWER_MAX_HEIGHT, RESEARCH_CARD_MAX_HEIGHT, WindowLabs,
+    CARD_PAD, COPIED_FEEDBACK, RESEARCH_ANSWER_MAX_HEIGHT, RESEARCH_CARD_MAX_HEIGHT,
 };
-use super::super::recording_switches;
 use super::super::tests::runtime;
-use super::super::{Capsule, Kind, Recording};
+use super::test_support::{frame_n, live_recording, research_size, tap};
 use crate::app_settings::MeetingIndicatorCorner;
 use crate::meeting::research::{Card, CardStatus, Failure, LabGuard, Progress, ResearchSource};
-
-fn live_recording() -> Kind {
-    Kind::Recording(Recording {
-        id: "research-meeting".into(),
-        title: "Design sync".into(),
-        started: Instant::now() - Duration::from_secs(30),
-        automatic: false,
-        warning: None,
-    })
-}
-
-fn research_size() -> (f32, f32) {
-    recording_switches::fixed_window_with(
-        0.0,
-        WindowLabs {
-            radar: false,
-            research: true,
-        },
-    )
-}
-
-fn frame_n(rt: &mut Runtime<Capsule>, frames: usize) {
-    for _ in 0..frames {
-        rt.frame(1.0 / 60.0);
-    }
-    rt.settle_all();
-    rt.frame(0.0);
-}
-
-fn tap(rt: &mut Runtime<Capsule>, key: &str) {
-    let (x, y) = rt.find(key).unwrap_or_else(|| panic!("missing {key}"));
-    rt.pointer_down(x, y);
-    rt.pointer_up(x, y);
-    frame_n(rt, 2);
-}
 
 fn element(rt: &Runtime<Capsule>, key: &str) -> rune::ElementInfo {
     rt.elements()
@@ -272,6 +237,28 @@ fn copy_is_enabled_after_completion_copies_the_readable_payload_and_shows_feedba
 }
 
 #[test]
+fn copied_feedback_expires_after_copied_feedback() {
+    let _lab = LabGuard::enable();
+    let (mut rt, _, _) = runtime(live_recording(), false, true, research_size());
+    rt.update(|capsule, _| {
+        capsule.research.set_card(Some(Card {
+            question: Some("What did we decide?".into()),
+            status: CardStatus::Complete {
+                answer: "We chose the annual plan.".into(),
+                sources: Vec::new(),
+            },
+        }));
+    });
+    frame_n(&mut rt, 8);
+    tap(&mut rt, "research-copy");
+    assert!(rt.find("research-copied").is_some());
+    std::thread::sleep(COPIED_FEEDBACK + Duration::from_millis(20));
+    frame_n(&mut rt, 2);
+    assert!(rt.find("research-copied").is_none());
+    assert!(!rt.state.research.copied());
+}
+
+#[test]
 fn long_answers_and_sources_scroll_in_one_bounded_body_and_follow_newest_unless_scrolled() {
     let _lab = LabGuard::enable();
     let size = research_size();
@@ -428,8 +415,17 @@ fn progress_and_card_copy_have_every_language() {
         }
         let sources = crate::desktop::i18n::tr("Sources");
         assert!(!sources.is_empty(), "{language}");
+        assert!(
+            language == "fr" || sources != "Sources",
+            "{language} fell back to English for Sources"
+        );
         let opened = crate::desktop::i18n::tr_fill("Open {} in browser", "Docs");
         assert!(opened.contains("Docs"), "{language}: {opened}");
+        assert!(!opened.contains("{}"), "{language}: {opened}");
+        assert_ne!(
+            opened, "Open Docs in browser",
+            "{language} fell back to English for the source link label"
+        );
     }
     // The failure copy remains localized alongside the card.
     crate::desktop::i18n::apply(Some("en"));

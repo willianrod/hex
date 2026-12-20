@@ -10,18 +10,9 @@ use super::super::metrics::{
 use super::super::recording_switches;
 use super::super::tests::runtime;
 use super::super::{Capsule, Kind, Recording, State};
+use super::test_support::{frame_n, live_recording, research_size, tap, test_controller, working};
 use crate::app_settings::MeetingIndicatorCorner;
 use crate::meeting::research::{Card, CardStatus, CardUpdate, Failure, LabGuard};
-
-fn live_recording() -> Kind {
-    Kind::Recording(Recording {
-        id: "research-meeting".into(),
-        title: "Design sync".into(),
-        started: Instant::now() - Duration::from_secs(30),
-        automatic: false,
-        warning: None,
-    })
-}
 
 fn window_size(research: bool) -> (f32, f32) {
     recording_switches::fixed_window_with(
@@ -33,20 +24,8 @@ fn window_size(research: bool) -> (f32, f32) {
     )
 }
 
-fn research_size() -> (f32, f32) {
-    window_size(true)
-}
-
 fn base_size() -> (f32, f32) {
     window_size(false)
-}
-
-fn frame_n(rt: &mut Runtime<Capsule>, frames: usize) {
-    for _ in 0..frames {
-        rt.frame(1.0 / 60.0);
-    }
-    rt.settle_all();
-    rt.frame(0.0);
 }
 
 fn card_rect(rt: &Runtime<Capsule>) -> [f32; 4] {
@@ -55,20 +34,6 @@ fn card_rect(rt: &Runtime<Capsule>) -> [f32; 4] {
         .find(|element| element.key.as_deref() == Some("research-card"))
         .map(|element| element.rect)
         .expect("research card drawn")
-}
-
-fn tap(rt: &mut Runtime<Capsule>, key: &str) {
-    let (x, y) = rt.find(key).unwrap_or_else(|| panic!("missing {key}"));
-    rt.pointer_down(x, y);
-    rt.pointer_up(x, y);
-    frame_n(rt, 2);
-}
-
-fn working() -> CardStatus {
-    CardStatus::Working {
-        progress: Default::default(),
-        answer: String::new(),
-    }
 }
 
 #[test]
@@ -336,13 +301,6 @@ fn card_header_falls_back_to_neutral_research_for_every_state() {
     });
     frame_n(&mut rt, 4);
     assert_eq!(header(&rt).as_deref(), Some("What is the plan?"));
-}
-
-fn test_controller() -> crate::meeting::research::Controller {
-    crate::meeting::research::Controller::new(
-        Arc::new(crate::meeting::research::opencode::OpenCodeAgent::new()),
-        Arc::new(|_| {}),
-    )
 }
 
 #[test]

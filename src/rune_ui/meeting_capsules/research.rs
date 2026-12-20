@@ -37,6 +37,15 @@ struct Shared {
     copied: Option<Instant>,
 }
 
+impl Shared {
+    /// Discards any shown card and copied feedback; returns whether a card
+    /// was visible.
+    fn clear_card(&mut self) -> bool {
+        self.copied = None;
+        self.card.take().is_some()
+    }
+}
+
 impl State {
     fn lock(&self) -> MutexGuard<'_, Shared> {
         self.shared
@@ -67,10 +76,9 @@ impl State {
     pub(super) fn stop(&self) {
         let controller = {
             let mut shared = self.lock();
-            shared.card = None;
+            shared.clear_card();
             shared.meeting_id = None;
             shared.generation = 0;
-            shared.copied = None;
             shared.controller.take()
         };
         if let Some(controller) = controller {
@@ -82,8 +90,7 @@ impl State {
     /// request and keeping the meeting's research session for later.
     pub(super) fn dismiss(&self) -> u64 {
         let mut shared = self.lock();
-        shared.card = None;
-        shared.copied = None;
+        shared.clear_card();
         let generation = if let Some(controller) = &shared.controller {
             controller.dismiss()
         } else {
@@ -102,18 +109,17 @@ impl State {
         shared.controller = Some(controller);
         shared.meeting_id = Some(meeting_id.to_owned());
         shared.generation = generation;
-        shared.card = None;
-        shared.copied = None;
+        shared.clear_card();
     }
 
     /// Removes the controller and card; returns whether a card was visible.
     pub(super) fn uninstall(&self) -> bool {
         let mut shared = self.lock();
+        let had_card = shared.clear_card();
         shared.controller = None;
         shared.meeting_id = None;
         shared.generation = 0;
-        shared.copied = None;
-        shared.card.take().is_some()
+        had_card
     }
 
     pub(super) fn apply(&self, update: &CardUpdate) -> bool {
@@ -125,12 +131,7 @@ impl State {
             return false;
         }
         shared.generation = update.generation;
-        if update.card.as_ref().is_none_or(|card| {
-            !matches!(
-                card.status,
-                crate::meeting::research::CardStatus::Complete { .. }
-            )
-        }) {
+        if update.card.as_ref().is_none_or(|card| !card.is_complete()) {
             shared.copied = None;
         }
         shared.card = update.card.clone();
@@ -472,6 +473,9 @@ fn card_callback(
         }
     })
 }
+
+#[cfg(test)]
+mod test_support;
 
 #[cfg(test)]
 #[path = "research/escape_tests.rs"]

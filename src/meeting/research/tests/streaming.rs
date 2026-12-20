@@ -297,3 +297,63 @@ fn terminal_cancellation_and_failure_after_partial_streaming_clear_or_fail_clean
         CardStatus::Failed(Failure::TimedOut)
     );
 }
+
+#[test]
+fn streamed_interpreted_question_replaces_a_partial_snapshot_with_the_full_question() {
+    let _lab = LabGuard::enable();
+    let cards = Cards::default();
+    let sink = cards.clone();
+    let agent = Arc::new(FakeAgent::default().with_asks([Ask::Stream {
+        updates: vec![
+            AgentUpdate::Answer("Question: What did\nWe chose".into()),
+            AgentUpdate::Answer("Question: What did we decide?\nWe chose the annual plan.".into()),
+        ],
+        result: Ok("Question: What did we decide?\nWe chose the annual plan."),
+    }]));
+    let controller = Controller::new(agent, Arc::new(move |card| sink.push(card)));
+    let meta = metadata();
+    controller.prime("m", &[]);
+    let entries = vec![mic(0, 1_000, "let me take a look")];
+    assert!(controller.observe("m", &entries, &meta, Instant::now()));
+    let completed = cards
+        .wait_for(Duration::from_secs(2), |card| {
+            matches!(
+                card,
+                Some(Card {
+                    status: CardStatus::Complete { .. },
+                    ..
+                })
+            )
+        })
+        .expect("completed answer")
+        .unwrap();
+    assert_eq!(completed.question.as_deref(), Some("What did we decide?"));
+    let updates = cards.all();
+    assert!(updates.iter().any(|card| matches!(
+        card,
+        Some(Card {
+            question: Some(question),
+            status: CardStatus::Working { answer, .. },
+        }) if question == "What did" && answer == "We chose"
+    )));
+    assert!(
+        updates.iter().any(|card| matches!(
+            card,
+            Some(Card {
+                question: Some(question),
+                status: CardStatus::Working { answer, .. },
+            }) if question == "What did we decide?" && answer == "We chose the annual plan."
+        )),
+        "the second snapshot updates both the question and answer"
+    );
+    assert!(
+        !updates.iter().any(|card| matches!(
+            card,
+            Some(Card {
+                question: Some(question),
+                status: CardStatus::Working { answer, .. },
+            }) if question == "What did" && answer == "We chose the annual plan."
+        )),
+        "the first truncated question must not freeze the header"
+    );
+}

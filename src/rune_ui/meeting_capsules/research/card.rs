@@ -11,7 +11,7 @@ use super::super::super::controls::Paint;
 use super::super::Capsule;
 use super::super::metrics::RESEARCH_ANSWER_MAX_HEIGHT;
 use super::super::panel::copied_hint;
-use super::super::stack::{self, CardEmphasis, HeaderWrap};
+use super::super::stack::{self, CardButtonState, CardEmphasis, HeaderWrap};
 use crate::desktop::i18n::{tr, tr_fill};
 use crate::meeting::research::{
     CardStatus, Failure, Progress, ResearchSource, lab_enabled, normalized_question,
@@ -76,7 +76,7 @@ fn close_button(p: Paint) -> El {
         "research-close",
         tr("Close"),
         CardEmphasis::Secondary,
-        true,
+        CardButtonState::Enabled,
         |c, tx| c.dismiss_research(tx),
     )
 }
@@ -87,34 +87,35 @@ fn copy_button(p: Paint, enabled: bool) -> El {
         "research-copy",
         tr("Copy"),
         CardEmphasis::Primary,
-        enabled,
+        CardButtonState::from_enabled(enabled),
         |c, tx| c.copy_research(tx),
     )
 }
 
-/// Card body copy: description size, wrapping unbroken tokens anywhere, and
-/// announced by the surrounding status label.
-fn body_text(p: Paint, key: &'static str, copy: String, color: rune::Color) -> El {
-    text(copy)
+/// Card body copy: description size and wrapping unbroken tokens anywhere.
+/// Status copy is hidden because its surrounding role announces it; answer
+/// text stays directly accessible.
+fn body_text(
+    p: Paint,
+    key: &'static str,
+    copy: String,
+    color: rune::Color,
+    a11y_hidden: bool,
+) -> El {
+    let text = text(copy)
         .key(key)
         .font(p.description())
         .color(color)
-        .wrap_anywhere()
-        .a11y_hidden()
-}
-
-fn source_label(source: &ResearchSource) -> String {
-    let service = source.service.trim();
-    let title = source.title.trim();
-    if service.is_empty() {
-        title.to_owned()
+        .wrap_anywhere();
+    if a11y_hidden {
+        text.a11y_hidden()
     } else {
-        format!("{service}: {title}")
+        text
     }
 }
 
 fn source_row(p: Paint, index: usize, source: &ResearchSource) -> El {
-    let label = source_label(source);
+    let label = source.label();
     let mut row = row()
         .key(format!("research-source-{index}"))
         .w_full()
@@ -184,14 +185,6 @@ fn sources_section(p: Paint, sources: &[ResearchSource]) -> El {
     list
 }
 
-fn answer_text(p: Paint, copy: String, color: rune::Color) -> El {
-    text(copy)
-        .key("research-answer")
-        .font(p.description())
-        .color(color)
-        .wrap_anywhere()
-}
-
 fn answer_scroll(p: Paint, content: El) -> El {
     col()
         .key("research-answer-scroll")
@@ -212,9 +205,9 @@ pub(in crate::rune_ui::meeting_capsules) fn card(p: Paint, capsule: &Capsule) ->
     }
     let shown = capsule.research.card()?;
     let copied = capsule.research.copied();
-    let complete = matches!(shown.status, CardStatus::Complete { .. });
+    let complete = shown.is_complete();
     let mut content = col().key("research-answer-content").w_full().gap(4.0);
-    let dot = match &shown.status {
+    let (dot, scrolling) = match &shown.status {
         CardStatus::Working { progress, answer } => {
             let copy = progress_copy(*progress);
             content = content.child(
@@ -222,20 +215,33 @@ pub(in crate::rune_ui::meeting_capsules) fn card(p: Paint, capsule: &Capsule) ->
                     .key("research-status")
                     .role("status")
                     .label(copy.clone())
-                    .child(body_text(p, "research-working", copy, p.muted())),
+                    .child(body_text(p, "research-working", copy, p.muted(), true)),
             );
             let answer = answer.trim();
-            if !answer.is_empty() {
-                content = content.child(answer_text(p, answer.to_owned(), p.text()));
+            let scrolling = !answer.is_empty();
+            if scrolling {
+                content = content.child(body_text(
+                    p,
+                    "research-answer",
+                    answer.to_owned(),
+                    p.text(),
+                    false,
+                ));
             }
-            p.accent()
+            (p.accent(), scrolling)
         }
         CardStatus::Complete { answer, sources } => {
-            content = content.child(answer_text(p, answer.trim().to_owned(), p.text()));
+            content = content.child(body_text(
+                p,
+                "research-answer",
+                answer.trim().to_owned(),
+                p.text(),
+                false,
+            ));
             if !sources.is_empty() {
                 content = content.child(sources_section(p, sources));
             }
-            p.success()
+            (p.success(), true)
         }
         CardStatus::Failed(failure) => {
             let copy = failure_copy(*failure);
@@ -244,15 +250,10 @@ pub(in crate::rune_ui::meeting_capsules) fn card(p: Paint, capsule: &Capsule) ->
                     .key("research-status")
                     .role("status")
                     .label(copy.clone())
-                    .child(body_text(p, "research-error", copy, p.danger())),
+                    .child(body_text(p, "research-error", copy, p.danger(), true)),
             );
-            p.danger()
+            (p.danger(), false)
         }
-    };
-    let scrolling = match &shown.status {
-        CardStatus::Complete { .. } => true,
-        CardStatus::Working { answer, .. } => !answer.trim().is_empty(),
-        CardStatus::Failed(_) => false,
     };
     let body_content = if scrolling {
         answer_scroll(p, content)

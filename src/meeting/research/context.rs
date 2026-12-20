@@ -2,6 +2,7 @@
 //! metadata, the recent transcript window, the interpreted-question header,
 //! and the trailing structured sources list the agent should return.
 
+use super::reply::{QUESTION_HEADER, SOURCE_BULLET, SOURCE_LINK_SEPARATOR, SOURCES_HEADER};
 use super::{MeetingMetadata, Trigger, normalized_question};
 use crate::dictation::voice_prompt::{trim_joining_end, words};
 use crate::meeting::TranscriptEntry;
@@ -181,8 +182,8 @@ pub fn build_prompt(
          - Use only read-only local workspace tools and read-only web tools. Never send messages, post comments, create issues, edit files, or take any other write action.\n\
          - MCP tools and resources are excluded: do not use MCP tools or resources.\n\
          - Keep the answer concise and grounded in what you found.\n\
-         - Start your reply with one line `Question: <the question you are answering>`, then give the answer.\n\
-         - After the answer, when you used any sources, end with a `Sources:` list. Put one source per line as `- <Service>: <Title> — <link>`, omitting ` — <link>` when there is no link. Keep the heading `Sources:` exactly, and omit the list when you used no sources.\n\n",
+         - Start your reply with one line `{QUESTION_HEADER}: <the question you are answering>`, then give the answer.\n\
+         - After the answer, when you used any sources, end with a `{SOURCES_HEADER}:` list. Put one source per line as `{SOURCE_BULLET}<Service>: <Title>{SOURCE_LINK_SEPARATOR}<link>`, omitting `{SOURCE_LINK_SEPARATOR}<link>` when there is no link. Keep the heading `{SOURCES_HEADER}:` exactly, and omit the list when you used no sources.\n\n",
         metadata
             .transcript_language
             .as_deref()

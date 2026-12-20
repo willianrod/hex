@@ -2,7 +2,7 @@
 //! activity, streaming answer, structured sources, and the readable Copy
 //! payload. The controller owns transitions; the card overlay renders them.
 
-use super::reply::parse_reply;
+use super::reply::{SOURCE_BULLET, SOURCE_LINK_SEPARATOR, format_copy, parse_reply};
 use super::request::Failure;
 
 /// A friendly research activity, mapped to localized progress copy by the
@@ -25,6 +25,29 @@ pub struct ResearchSource {
     pub service: String,
     pub title: String,
     pub link: Option<String>,
+}
+
+impl ResearchSource {
+    /// The readable label shared by the card and the Copy payload.
+    pub fn label(&self) -> String {
+        let service = self.service.trim();
+        let title = self.title.trim();
+        if service.is_empty() {
+            title.to_owned()
+        } else {
+            format!("{service}: {title}")
+        }
+    }
+
+    /// The line Copy writes for this source under `Sources:`, matching the
+    /// agent wire format the reply parser accepts.
+    pub fn copy_line(&self) -> String {
+        let label = self.label();
+        match self.link.as_deref() {
+            Some(link) => format!("{SOURCE_BULLET}{label}{SOURCE_LINK_SEPARATOR}{link}"),
+            None => format!("{SOURCE_BULLET}{label}"),
+        }
+    }
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -54,6 +77,20 @@ pub(crate) fn normalized_question(question: Option<&str>) -> Option<&str> {
         .filter(|question| !question.is_empty())
 }
 
+/// Resolves the card's question header: the user's explicit question wins,
+/// then the agent's newest interpreted `Question:` line, then the current
+/// question while the answer header is absent.
+fn resolve_question(
+    explicit_question: Option<&str>,
+    parsed_question: Option<String>,
+    current: Option<&str>,
+) -> Option<String> {
+    normalized_question(explicit_question)
+        .map(str::to_owned)
+        .or(parsed_question)
+        .or_else(|| current.map(str::to_owned))
+}
+
 impl Card {
     pub(super) fn working(question: Option<String>) -> Self {
         Self {
@@ -63,6 +100,11 @@ impl Card {
                 answer: String::new(),
             },
         }
+    }
+
+    /// Whether the answer has completed and Copy is available.
+    pub fn is_complete(&self) -> bool {
+        matches!(self.status, CardStatus::Complete { .. })
     }
 
     /// Marks the card failed, discarding any partial streamed answer.
@@ -88,16 +130,21 @@ impl Card {
         if !matches!(self.status, CardStatus::Working { .. }) {
             return false;
         }
-        let before = self.clone();
         let parsed = parse_reply(raw);
-        self.question = normalized_question(explicit_question)
-            .map(str::to_owned)
-            .or(parsed.question)
-            .or_else(|| self.question.clone());
-        if let CardStatus::Working { answer, .. } = &mut self.status {
-            *answer = parsed.answer;
+        let question =
+            resolve_question(explicit_question, parsed.question, self.question.as_deref());
+        let mut changed = false;
+        if self.question != question {
+            self.question = question;
+            changed = true;
         }
-        *self != before
+        if let CardStatus::Working { answer, .. } = &mut self.status
+            && *answer != parsed.answer
+        {
+            *answer = parsed.answer;
+            changed = true;
+        }
+        changed
     }
 
     /// Applies a completed reply, keeping the explicit question when the
@@ -108,10 +155,8 @@ impl Card {
         raw: &str,
     ) -> Result<(), Failure> {
         let parsed = parse_reply(raw);
-        self.question = normalized_question(explicit_question)
-            .map(str::to_owned)
-            .or(parsed.question)
-            .or_else(|| self.question.clone());
+        self.question =
+            resolve_question(explicit_question, parsed.question, self.question.as_deref());
         if parsed.answer.trim().is_empty() {
             return Err(Failure::EmptyAnswer);
         }
@@ -133,31 +178,6 @@ impl Card {
         if answer.is_empty() {
             return None;
         }
-        let mut text = String::new();
-        if let Some(question) = normalized_question(self.question.as_deref()) {
-            text.push_str("Question: ");
-            text.push_str(question);
-            text.push_str("\n\n");
-        }
-        text.push_str(answer);
-        if !sources.is_empty() {
-            text.push_str("\n\nSources:\n");
-            for (index, source) in sources.iter().enumerate() {
-                if index > 0 {
-                    text.push('\n');
-                }
-                text.push_str("- ");
-                if !source.service.trim().is_empty() {
-                    text.push_str(source.service.trim());
-                    text.push_str(": ");
-                }
-                text.push_str(source.title.trim());
-                if let Some(link) = source.link.as_deref() {
-                    text.push_str(" — ");
-                    text.push_str(link);
-                }
-            }
-        }
-        Some(text)
+        Some(format_copy(self.question.as_deref(), answer, sources))
     }
 }

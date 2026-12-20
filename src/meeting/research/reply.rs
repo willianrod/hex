@@ -2,7 +2,13 @@
 //! trailing structured sources list. Unrecognized trailing source text stays
 //! in the answer so nothing the agent wrote disappears from the card.
 
-use super::card::ResearchSource;
+use super::card::{ResearchSource, normalized_question};
+
+/// The wire labels shared by the prompt, the reply parser, and Copy.
+pub(super) const QUESTION_HEADER: &str = "Question";
+pub(super) const SOURCES_HEADER: &str = "Sources";
+pub(super) const SOURCE_BULLET: &str = "- ";
+pub(super) const SOURCE_LINK_SEPARATOR: &str = " — ";
 
 /// The parsed parts of an agent reply.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -23,6 +29,35 @@ pub(super) fn parse_reply(raw: &str) -> ParsedReply {
         answer,
         sources,
     }
+}
+
+/// Formats the readable Copy payload with the same question header and
+/// sources list shape the reply parser accepts.
+pub(super) fn format_copy(
+    question: Option<&str>,
+    answer: &str,
+    sources: &[ResearchSource],
+) -> String {
+    let mut text = String::new();
+    if let Some(question) = normalized_question(question) {
+        text.push_str(QUESTION_HEADER);
+        text.push_str(": ");
+        text.push_str(question);
+        text.push_str("\n\n");
+    }
+    text.push_str(answer);
+    if !sources.is_empty() {
+        text.push_str("\n\n");
+        text.push_str(SOURCES_HEADER);
+        text.push_str(":\n");
+        for (index, source) in sources.iter().enumerate() {
+            if index > 0 {
+                text.push('\n');
+            }
+            text.push_str(&source.copy_line());
+        }
+    }
+    text
 }
 
 fn split_question(raw: &str) -> (Option<String>, String) {
@@ -56,12 +91,12 @@ fn question_header(line: &str) -> QuestionHeader {
         matches!(character, '#' | '>' | '-' | '+' | '*' | '_') || character.is_whitespace()
     });
     if !trimmed
-        .get(.."question".len())
-        .is_some_and(|head| head.eq_ignore_ascii_case("question"))
+        .get(..QUESTION_HEADER.len())
+        .is_some_and(|head| head.eq_ignore_ascii_case(QUESTION_HEADER))
     {
         return QuestionHeader::NotHeader;
     }
-    let mut rest = trimmed["question".len()..].trim_start();
+    let mut rest = trimmed[QUESTION_HEADER.len()..].trim_start();
     rest = rest.trim_start_matches(['*', '_']).trim_start();
     let mut rest = match rest.strip_prefix(':') {
         Some(rest) => rest.trim(),
@@ -134,7 +169,7 @@ fn sources_heading(line: &str) -> bool {
     if let Some(without_colon) = text.strip_suffix(':') {
         text = without_colon.trim().trim_matches(['*', '_']).trim();
     }
-    text.eq_ignore_ascii_case("sources")
+    text.eq_ignore_ascii_case(SOURCES_HEADER)
 }
 
 fn bullet_content(line: &str) -> Option<&str> {
@@ -171,19 +206,16 @@ fn parse_source(content: &str) -> Option<ResearchSource> {
     let label = label.trim();
     if label.is_empty() {
         let link = link?;
-        let host = host_of(&link)?;
         return Some(ResearchSource {
-            service: host.clone(),
-            title: host,
-            link: Some(link),
+            service: link.host.clone(),
+            title: link.host,
+            link: Some(link.text),
         });
     }
     let (service, title) = if let Some((service, title)) = split_service(label) {
         (service, title)
-    } else if let Some((service, title)) = bracket_service(label) {
-        (service, title)
     } else if let Some(link) = &link {
-        (host_of(link).unwrap_or_default(), label.to_owned())
+        (link.host.clone(), label.to_owned())
     } else {
         return None;
     };
@@ -195,7 +227,7 @@ fn parse_source(content: &str) -> Option<ResearchSource> {
     Some(ResearchSource {
         service,
         title,
-        link,
+        link: link.map(|link| link.text),
     })
 }
 
@@ -207,28 +239,31 @@ fn clean_label(text: &str) -> String {
 }
 
 fn split_service(label: &str) -> Option<(String, String)> {
-    let (service, title) = label.split_once(':')?;
+    let (service, title) = label.split_once(':').or_else(|| {
+        label
+            .strip_prefix('[')
+            .and_then(|rest| rest.split_once(']'))
+    })?;
     let service = service.trim();
     let title = title.trim();
     (!service.is_empty() && !title.is_empty()).then(|| (service.to_owned(), title.to_owned()))
 }
 
-fn bracket_service(label: &str) -> Option<(String, String)> {
-    let rest = label.strip_prefix('[')?;
-    let (service, title) = rest.split_once(']')?;
-    let service = service.trim();
-    let title = title.trim();
-    (!service.is_empty() && !title.is_empty()).then(|| (service.to_owned(), title.to_owned()))
+/// A parsed http(s) link: its original text for Copy and its host for the
+/// service label, parsed once.
+struct Link {
+    text: String,
+    host: String,
 }
 
 /// Strips a markdown link or trailing bare http(s) URL from a source line.
-fn strip_link(text: &str) -> (String, Option<String>) {
+fn strip_link(text: &str) -> (String, Option<Link>) {
     let text = text.trim();
     if let Some(link_start) = text.rfind("](")
         && text.ends_with(')')
     {
         let url = text[link_start + 2..text.len() - 1].trim();
-        if let Some(url) = valid_link(url) {
+        if let Some(link) = valid_link(url) {
             let before = &text[..link_start];
             if let Some(label_start) = before.rfind('[') {
                 let prefix = before[..label_start].trim_end();
@@ -238,17 +273,17 @@ fn strip_link(text: &str) -> (String, Option<String>) {
                     (false, true) => prefix.to_owned(),
                     (false, false) => format!("{prefix} {label}"),
                 };
-                return (joined, Some(url));
+                return (joined, Some(link));
             }
         }
     }
-    if let Some((label, url)) = trailing_url(text) {
-        return (label, Some(url));
+    if let Some((label, link)) = trailing_url(text) {
+        return (label, Some(link));
     }
     (text.to_owned(), None)
 }
 
-fn trailing_url(text: &str) -> Option<(String, String)> {
+fn trailing_url(text: &str) -> Option<(String, Link)> {
     let start = text.rfind(char::is_whitespace).map_or(0, |index| {
         index + text[index..].chars().next().map_or(0, char::len_utf8)
     });
@@ -256,30 +291,29 @@ fn trailing_url(text: &str) -> Option<(String, String)> {
     let token = token.strip_prefix('<').unwrap_or(token);
     let token = token.strip_suffix('>').unwrap_or(token);
     let token = token.trim_end_matches(['.', ',', ';']);
-    let url = valid_link(token)?;
+    let link = valid_link(token)?;
     let before = text[..start]
         .trim_end()
         .trim_end_matches(['—', '–', '-', ':', '(', ','])
         .trim_end();
-    Some((before.to_owned(), url))
+    Some((before.to_owned(), link))
 }
 
-fn valid_link(candidate: &str) -> Option<String> {
+fn valid_link(candidate: &str) -> Option<Link> {
     let candidate = candidate.trim();
     if candidate.is_empty() || candidate.chars().any(|character| character.is_whitespace()) {
         return None;
     }
     let parsed = url::Url::parse(candidate).ok()?;
-    if !matches!(parsed.scheme(), "http" | "https") || parsed.host_str().is_none() {
+    if !matches!(parsed.scheme(), "http" | "https") {
         return None;
     }
-    Some(candidate.to_owned())
-}
-
-fn host_of(link: &str) -> Option<String> {
-    url::Url::parse(link)
-        .ok()?
-        .host_str()
-        .map(str::to_owned)
-        .filter(|host| !host.is_empty())
+    let host = parsed.host_str()?.to_owned();
+    if host.is_empty() {
+        return None;
+    }
+    Some(Link {
+        text: candidate.to_owned(),
+        host,
+    })
 }

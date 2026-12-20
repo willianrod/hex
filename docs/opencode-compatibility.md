@@ -133,9 +133,10 @@ authenticated HTTP transport above, never starting or probing anything:
   `time.created`, `content`, `finish`, and optional `error`) whose `content`
   parts are `text`, `reasoning`, or `tool`. Only messages newer than the
   pre-prompt baseline count. The newest new message whose `finish` is not
-  `tool-calls` supplies the answer: its `text` parts grow while the model
-  streams, and intermediate `tool-calls` messages, reasoning parts, and all
-  tool inputs/outputs are ignored. `tool` parts carry `name` and
+  `tool-calls` and that carries no error supplies the answer: its `text`
+  parts grow while the model streams, and intermediate `tool-calls` messages,
+  errored messages, reasoning parts, and all tool inputs/outputs are ignored.
+  `tool` parts carry `name` and
   `state.status` (observed as `streaming`, then `pending`/`running`/
   `completed`/`error`); Hex maps only the tool name to friendly activity lines
   and never sends tool names, inputs, payloads, or logs to the card. A message

@@ -1,54 +1,10 @@
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
-use rune::Runtime;
-
-use super::super::metrics::{WindowLabs, call_ended_window_size};
-use super::super::recording_switches;
+use super::super::metrics::call_ended_window_size;
 use super::super::tests::runtime;
-use super::super::{Capsule, Kind, Recording, State};
-use crate::meeting::research::{Card, CardStatus, CardUpdate, LabGuard};
-
-fn live_recording() -> Kind {
-    Kind::Recording(Recording {
-        id: "research-meeting".into(),
-        title: "Design sync".into(),
-        started: Instant::now() - Duration::from_secs(30),
-        automatic: false,
-        warning: None,
-    })
-}
-
-fn research_size() -> (f32, f32) {
-    recording_switches::fixed_window_with(
-        0.0,
-        WindowLabs {
-            radar: false,
-            research: true,
-        },
-    )
-}
-
-fn frame_n(rt: &mut Runtime<Capsule>, frames: usize) {
-    for _ in 0..frames {
-        rt.frame(1.0 / 60.0);
-    }
-    rt.settle_all();
-    rt.frame(0.0);
-}
-
-fn test_controller() -> crate::meeting::research::Controller {
-    crate::meeting::research::Controller::new(
-        std::sync::Arc::new(crate::meeting::research::opencode::OpenCodeAgent::new()),
-        std::sync::Arc::new(|_| {}),
-    )
-}
-
-fn working() -> CardStatus {
-    CardStatus::Working {
-        progress: Default::default(),
-        answer: String::new(),
-    }
-}
+use super::super::{Kind, State};
+use super::test_support::{frame_n, live_recording, research_size, test_controller, working};
+use crate::meeting::research::{Card, CardUpdate, LabGuard};
 
 #[test]
 fn capsule_keys_are_macos_dev_capable_and_escape_is_inert_while_off() {

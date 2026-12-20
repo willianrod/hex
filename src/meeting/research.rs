@@ -188,6 +188,16 @@ impl State {
         }
     }
 
+    /// The explicit question from the active request, falling back to the
+    /// card only when no request is active. Streamed interpreted questions
+    /// must never be mistaken for a user-stated question.
+    fn explicit_question(&self) -> Option<String> {
+        match self.active.as_ref() {
+            Some(active) => active.explicit_question.clone(),
+            None => self.card.as_ref().and_then(|card| card.question.clone()),
+        }
+    }
+
     /// Discards the card and cancels active work while keeping matching and
     /// the meeting's research session for a later trigger.
     fn dismiss_work(&mut self) -> ClearOutcome {
@@ -303,11 +313,7 @@ impl ControllerInner {
             if !identity.is_current(&state) {
                 return;
             }
-            let explicit = state
-                .active
-                .as_ref()
-                .and_then(|active| active.explicit_question.clone())
-                .or_else(|| state.card.as_ref().and_then(|card| card.question.clone()));
+            let explicit = state.explicit_question();
             let Some(card) = state.card.as_mut() else {
                 return;
             };
@@ -334,10 +340,7 @@ impl ControllerInner {
             if !identity.is_current(&state) {
                 return;
             }
-            let explicit = match state.active.as_ref() {
-                Some(active) => active.explicit_question.clone(),
-                None => state.card.as_ref().and_then(|card| card.question.clone()),
-            };
+            let explicit = state.explicit_question();
             state.active = None;
             let mut card = state
                 .card

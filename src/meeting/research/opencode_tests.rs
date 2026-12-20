@@ -8,10 +8,7 @@ use crate::desktop::opencode_service::Missing;
 use crate::desktop::opencode_service::tests::{fixture, register, serve};
 use crate::meeting::research::{Agent, Deadline, LabGuard, RequestContext, SessionId};
 
-const EMPTY_MESSAGES: &str = r#"{"data":[],"cursor":{"previous":null,"next":null}}"#;
-fn session(id: &str) -> SessionId {
-    SessionId::parse(id).unwrap()
-}
+use super::test_support::{EMPTY_MESSAGES, baseline_routes, completed_session, message, session};
 
 trait TestAgent {
     fn create_for(
@@ -56,44 +53,6 @@ impl TestAgent for OpenCodeAgent {
             &mut |_| {},
         )
     }
-}
-
-fn baseline_routes(
-    session: &str,
-    outcome: Option<&str>,
-    updated: u64,
-    messages: &str,
-) -> Vec<(String, u16, String)> {
-    let info = match outcome {
-        Some(outcome) => format!(
-            r#"{{"data":{{"outcome":"{outcome}","time":{{"created":1,"updated":{updated}}}}}}}"#
-        ),
-        None => format!(r#"{{"data":{{"time":{{"created":1,"updated":{updated}}}}}}}"#),
-    };
-    vec![
-        (format!("GET /api/session/{session}"), 200, info),
-        (
-            format!("GET /api/session/{session}/message?order=desc&limit=8&type=assistant"),
-            200,
-            messages.to_owned(),
-        ),
-    ]
-}
-
-fn message(id: &str, created: u64, finish: &str, text: &str) -> String {
-    format!(
-        r#"{{"id":"{id}","type":"assistant","time":{{"created":{created},"completed":{completed}}},"finish":"{finish}","content":[{{"type":"text","text":{text}}}]}}"#,
-        completed = created + 1,
-        text = serde_json::to_string(text).unwrap()
-    )
-}
-
-fn completed_session(session: &str, outcome: &str) -> (String, u16, String) {
-    (
-        format!("GET /api/session/{session}"),
-        200,
-        format!(r#"{{"data":{{"outcome":"{outcome}","time":{{"created":1,"updated":200}}}}}}"#),
-    )
 }
 
 fn read_only_permissions() -> Value {

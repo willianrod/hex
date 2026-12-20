@@ -114,6 +114,27 @@ pub(super) fn card_shell(p: Paint, body: El) -> El {
     })
 }
 
+/// Whether a stacked card's push button is interactive right now.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum CardButtonState {
+    Enabled,
+    Disabled,
+}
+
+impl CardButtonState {
+    pub(super) fn from_enabled(enabled: bool) -> Self {
+        if enabled {
+            Self::Enabled
+        } else {
+            Self::Disabled
+        }
+    }
+
+    fn enabled(self) -> bool {
+        self == Self::Enabled
+    }
+}
+
 /// A small push button inside a stacked card (Radar or research), sized to
 /// the capsule grammar and sharing the button's inset radius.
 pub(super) fn card_button(
@@ -121,13 +142,14 @@ pub(super) fn card_button(
     key: &'static str,
     label: &str,
     emphasis: CardEmphasis,
-    enabled: bool,
+    state: CardButtonState,
     on_press: impl Fn(&mut Capsule, &mut Tx) + 'static,
 ) -> El {
     let variant = match emphasis {
         CardEmphasis::Primary => ButtonVariant::Contrast,
         CardEmphasis::Secondary => ButtonVariant::Neutral,
     };
+    let enabled = state.enabled();
     Button::new(label)
         .variant(variant)
         .disabled(!enabled)

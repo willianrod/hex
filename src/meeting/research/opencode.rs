@@ -598,6 +598,33 @@ fn progress_for_tool(name: &str) -> Progress {
     }
 }
 
+fn new_messages<'a>(
+    messages: &'a AssistantMessages,
+    baseline: &Baseline,
+) -> Vec<&'a AssistantMessage> {
+    let mut new: Vec<&AssistantMessage> = messages
+        .data
+        .iter()
+        .filter(|message| baseline.is_new(message))
+        .collect();
+    new.sort_by_key(|message| message.time.created);
+    new
+}
+
+fn is_errored(message: &AssistantMessage) -> bool {
+    message.error.is_some() || message.finish == Some(MessageFinish::Error)
+}
+
+/// The newest new assistant message that carries answer text, excluding
+/// tool-call intermediates and errored messages.
+fn final_message<'a>(messages: &[&'a AssistantMessage]) -> Option<&'a AssistantMessage> {
+    messages
+        .iter()
+        .copied()
+        .rev()
+        .find(|message| message.finish != Some(MessageFinish::ToolCalls) && !is_errored(message))
+}
+
 /// Accumulates the newest assistant reply and activity across polled message
 /// snapshots, emitting only changed updates. Text from intermediate
 /// `tool-calls` messages and all reasoning/tool payloads stay out of the card.
@@ -614,14 +641,9 @@ impl StreamSnapshot {
         baseline: &Baseline,
         on_update: &mut dyn FnMut(AgentUpdate),
     ) {
-        let mut new_messages: Vec<&AssistantMessage> = messages
-            .data
-            .iter()
-            .filter(|message| baseline.is_new(message))
-            .collect();
-        new_messages.sort_by_key(|message| message.time.created);
+        let new = new_messages(messages, baseline);
         let mut progress = None;
-        for message in &new_messages {
+        for message in &new {
             for part in &message.content {
                 if part.kind == ContentKind::Tool
                     && let Some(name) = part.name.as_deref()
@@ -631,48 +653,34 @@ impl StreamSnapshot {
                 }
             }
         }
-        let final_message = new_messages
-            .iter()
-            .rev()
-            .find(|message| message.finish != Some(MessageFinish::ToolCalls));
-        let raw = final_message.map(|message| message_text(message));
-        if let Some(raw) = raw.filter(|raw| !raw.trim().is_empty()) {
-            progress = Some(Progress::WritingAnswer);
-            if progress != self.progress {
-                self.progress = progress;
-                if let Some(progress) = progress {
-                    on_update(AgentUpdate::Progress(progress));
-                }
-            }
-            if raw != self.raw {
-                self.raw = raw.clone();
-                on_update(AgentUpdate::Answer(raw));
-            }
-        } else if let Some(progress) = progress
-            && self.progress != Some(progress)
+        let answer = final_message(&new)
+            .map(message_text)
+            .filter(|raw| !raw.trim().is_empty());
+        let next_progress = answer
+            .as_ref()
+            .map(|_| Progress::WritingAnswer)
+            .or(progress);
+        if let Some(next) = next_progress
+            && self.progress != Some(next)
         {
-            self.progress = Some(progress);
-            on_update(AgentUpdate::Progress(progress));
+            self.progress = Some(next);
+            on_update(AgentUpdate::Progress(next));
+        }
+        if let Some(raw) = answer
+            && raw != self.raw
+        {
+            self.raw = raw.clone();
+            on_update(AgentUpdate::Answer(raw));
         }
     }
 }
 
 fn extract_answer(messages: &AssistantMessages, baseline: &Baseline) -> Result<String, Failure> {
-    let new_messages: Vec<&AssistantMessage> = messages
-        .data
-        .iter()
-        .filter(|message| baseline.is_new(message))
-        .collect();
-    for message in &new_messages {
-        if message.error.is_some() || message.finish == Some(MessageFinish::Error) {
-            return Err(Failure::ModelFailed);
-        }
+    let new = new_messages(messages, baseline);
+    if new.iter().any(|message| is_errored(message)) {
+        return Err(Failure::ModelFailed);
     }
-    let final_message = new_messages
-        .into_iter()
-        .filter(|message| message.finish != Some(MessageFinish::ToolCalls))
-        .max_by_key(|message| message.time.created);
-    let Some(message) = final_message else {
+    let Some(message) = final_message(&new) else {
         return Err(Failure::EmptyAnswer);
     };
     let text = message_text(message);
@@ -770,6 +778,10 @@ impl Agent for OpenCodeAgent {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "opencode_test_support.rs"]
+mod test_support;
 
 #[cfg(test)]
 #[path = "opencode_tests.rs"]
