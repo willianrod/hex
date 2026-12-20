@@ -441,8 +441,8 @@ with get_transcript or search_transcripts for details, decisions, and action ite
         Ok(output)
     }
 
-    /// The meeting as Markdown: metadata, stored notes, and labeled turns,
-    /// limited to the entries overlapping `range`.
+    /// The meeting as Markdown: metadata, stored notes, saved research, and
+    /// labeled turns, limited to the entries overlapping `range`.
     pub fn markdown(&self, id: &str, range: OffsetRange, now_ms: u64) -> Result<String> {
         let meeting = self.meeting(id)?;
         let entries = meeting

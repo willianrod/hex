@@ -328,7 +328,7 @@ impl ServerHandler for MeetingServer {
                     )
                     .with_title(meeting.title())
                     .with_description(format!(
-                        "Meeting transcript and notes, started {}",
+                        "Meeting Markdown with notes, saved research, and transcript, started {}",
                         crate::meeting::query::iso_local(meeting.start_ms())
                     ))
                     .with_mime_type("text/markdown")
@@ -345,7 +345,9 @@ impl ServerHandler for MeetingServer {
         Ok(ListResourceTemplatesResult::with_all_items(vec![
             ResourceTemplate::new(format!("{RESOURCE_SCHEME}{{meeting_id}}"), "meeting")
                 .with_title("Meeting Markdown")
-                .with_description("A meeting's metadata, stored notes, and transcript")
+                .with_description(
+                    "A meeting's Markdown: metadata, stored notes, saved research, and transcript",
+                )
                 .with_mime_type("text/markdown"),
         ]))
     }
