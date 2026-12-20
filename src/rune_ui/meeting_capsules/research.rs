@@ -1,19 +1,18 @@
 //! The research card attached to the recording capsule: its shared card
 //! state between the recording and panel windows, the per-recording
-//! controller wiring, and Escape-to-close on the capsule or host key path.
+//! controller wiring, and Escape-to-close while the capsule is key.
 //! The card leaves the capsule running until Close, replacement, or meeting
 //! stop; it also stays visible beside the call-ended notice while the
-//! meeting still records and returns with Keep recording.
+//! meeting still records and returns with Keep recording, and appears alone
+//! when the recording indicator is hidden.
 
 use std::sync::{Arc, Mutex, MutexGuard};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use rune::{OverlayHandle, Tx};
 
-#[cfg(not(target_os = "windows"))]
-use super::metrics::WindowLabs;
-use super::metrics::call_ended_window_size;
-use super::{Capsule, Pill, State as CapsuleState};
+use super::metrics::{WindowLabs, call_ended_window_size, research_only_window_size};
+use super::{Capsule, Pill, Recording, State as CapsuleState, recording_window_size};
 use crate::meeting::research::{
     Card, CardUpdate, Controller, lab_enabled, load_metadata, opencode::OpenCodeAgent,
 };
@@ -46,6 +45,10 @@ impl State {
 
     pub(super) fn card(&self) -> Option<Card> {
         self.lock().card.clone()
+    }
+
+    pub(super) fn shows_card(&self) -> bool {
+        lab_enabled() && self.card().is_some()
     }
 
     /// Stops any research work and discards the card without a callback.
@@ -126,39 +129,38 @@ impl State {
     }
 }
 
-/// Capsule key policy at overlay creation: only a dev macOS build with
-/// Labs › Meeting research on needs capsule keys for Escape-to-close; stable
-/// builds and lab-off keep the capsule's original non-key behavior. The lab
-/// descriptor already restricts availability to macOS developer builds.
+/// Whether this build can give the capsule overlays keyboard focus for the
+/// research card's Escape key. Rune fixes an overlay's key policy at
+/// creation, so a dev macOS build enables it from launch and a lab enabled
+/// later works without a global Escape hook; stable builds and other OSes
+/// keep `KeyPolicy::None`.
+pub(super) fn capsule_keys_supported() -> bool {
+    cfg!(target_os = "macos") && crate::labs::Feature::MeetingResearch.shipped()
+}
+
 pub(super) fn capsule_key_policy() -> rune::KeyPolicy {
-    if lab_enabled() {
+    if capsule_keys_supported() {
         rune::KeyPolicy::OnDemand
     } else {
         rune::KeyPolicy::None
     }
 }
 
-/// Escape closes the research card while the capsule overlay has focus or the
-/// host key path delivers it, without closing the recording capsule itself.
-/// Inert while the lab is off or no card is shown.
-pub(super) fn overlay_key(capsule: &mut Capsule, event: &rune::KeyEvent, tx: &mut Tx) -> bool {
-    event.key == rune::Key::Escape && capsule.escape_research(tx)
+/// Installs the capsule's Escape handler when its overlay policy can take
+/// keys; other builds leave `on_key` unset.
+pub(super) fn configure_overlay(spec: rune::OverlaySpec<Capsule>) -> rune::OverlaySpec<Capsule> {
+    if capsule_keys_supported() {
+        spec.on_key(overlay_key)
+    } else {
+        spec
+    }
 }
 
-/// Registers the macOS host key hook for a lab enabled after launch, when
-/// Rune's overlay was created with `KeyPolicy::None`.
-#[cfg(target_os = "macos")]
-pub(super) fn install_host_escape(pill: OverlayHandle<Capsule>, panel: OverlayHandle<Capsule>) {
-    crate::suppression::set_research_escape_hook(Some(Arc::new(move || {
-        let pill = pill.clone();
-        pill.update(|capsule, tx| {
-            capsule.escape_research(tx);
-        });
-        let panel = panel.clone();
-        panel.update(|capsule, tx| {
-            capsule.escape_research(tx);
-        });
-    })));
+/// Escape closes the research card while the capsule overlay has focus,
+/// without closing the recording capsule itself. Inert while the lab is off
+/// or no card is shown; other applications' Escape never reaches it.
+pub(super) fn overlay_key(capsule: &mut Capsule, event: &rune::KeyEvent, tx: &mut Tx) -> bool {
+    event.key == rune::Key::Escape && capsule.escape_research(tx)
 }
 
 impl Capsule {
@@ -170,37 +172,32 @@ impl Capsule {
 
     /// Escape closes the card on a live recording or call-ended notice.
     pub(super) fn escape_research(&mut self, tx: &mut Tx) -> bool {
-        if !lab_enabled()
-            || !matches!(
-                self.state,
-                CapsuleState::Recording {
-                    stopping: false,
-                    ..
-                } | CapsuleState::CallEnded { .. }
-            )
-            || self.research.card().is_none()
-        {
+        if !lab_enabled() || !self.shows_research_card() || self.research.card().is_none() {
             return false;
         }
         self.dismiss_research(tx);
         true
     }
 
-    /// Applies a research card update only while this capsule is live, the
-    /// controller is installed for a recording, and the update is not older
-    /// than the newest generation applied here.
+    /// Whether this capsule's drawn state can show the shared research card:
+    /// a live recording (not stopping) or the call-ended notice.
+    pub(super) fn shows_research_card(&self) -> bool {
+        matches!(
+            self.drawn(),
+            Some(
+                CapsuleState::Recording {
+                    stopping: false,
+                    ..
+                } | CapsuleState::CallEnded { .. }
+            )
+        )
+    }
+
+    /// Applies a research card update shared by both capsule windows. The
+    /// shared state rejects stale generations and updates without an active
+    /// controller, including after stop or lab off.
     pub(super) fn apply_research_card(&mut self, update: &CardUpdate) -> bool {
-        let live = match &self.state {
-            CapsuleState::Recording {
-                stopping: false, ..
-            } => true,
-            // The pill may be hidden while its recording continues (the
-            // call-ended prompt or the indicator setting); updates still land
-            // in the shared card state and the visible window redraws.
-            CapsuleState::Empty | CapsuleState::CallEnded { .. } => true,
-            _ => false,
-        };
-        if !live || !self.research.apply(update) {
+        if !self.research.apply(update) {
             return false;
         }
         self.fit_research_window();
@@ -211,6 +208,15 @@ impl Capsule {
     /// state and active labs, including a lab enabled after launch and an
     /// accepted offer's inherited window.
     pub(super) fn fit_research_window(&mut self) {
+        if !self.shows_research_card() {
+            return;
+        }
+        if self.research_only {
+            if let Some(resize) = &self.resize {
+                resize(research_only_window_size());
+            }
+            return;
+        }
         #[cfg(target_os = "windows")]
         {
             match &self.state {
@@ -230,7 +236,7 @@ impl Capsule {
                     if self.presentation.inherits_offer_window() {
                         WindowLabs::current().fit_inherited(self.presentation.window())
                     } else {
-                        super::recording_window_size(None, Some(recording))
+                        recording_window_size(None, Some(recording))
                     }
                 }
                 CapsuleState::CallEnded { .. } => call_ended_window_size(),
@@ -240,6 +246,28 @@ impl Capsule {
                 resize(size);
             }
         }
+    }
+}
+
+impl Pill {
+    /// The recording title, while the model knows one.
+    pub(super) fn title(&self) -> String {
+        self.lock().title().unwrap_or_default().to_owned()
+    }
+
+    /// Resizes the recording and call-ended windows to fit the active card
+    /// labs after a lab toggle or a card appearing mid-recording.
+    pub(super) fn fit_research_windows(&self) {
+        self.handle
+            .update(|capsule, _| capsule.fit_research_window());
+        self.panel
+            .update(|capsule, _| capsule.fit_research_window());
+    }
+
+    /// Wakes both capsule windows so a shared research card change redraws.
+    pub(super) fn stir_research_views(&self) {
+        self.handle.update(|capsule, tx| capsule.stir(tx));
+        self.panel.update(|capsule, tx| capsule.stir(tx));
     }
 }
 
@@ -263,12 +291,8 @@ impl ResearchWiring {
         } else if !lab_on && let Some(current) = &self.controller {
             current.lab_off();
         }
-        if (!lab_on || stopping) && self.installed {
-            let had_card = pill.research.uninstall();
-            self.installed = false;
-            if had_card {
-                pill.stir_research_views();
-            }
+        if !lab_on || stopping {
+            self.uninstall(pill);
         }
     }
 
@@ -308,17 +332,96 @@ impl ResearchWiring {
 
     /// Tears down the controller and card when the recording loop exits.
     pub(super) fn stop(&mut self, pill: &Pill) {
-        if self.installed {
-            let had_card = pill.research.uninstall();
-            self.installed = false;
-            if had_card {
-                pill.stir_research_views();
-            }
-        }
+        self.uninstall(pill);
         if let Some(controller) = self.controller.take() {
             controller.halt();
         }
     }
+
+    fn uninstall(&mut self, pill: &Pill) {
+        if !self.installed {
+            return;
+        }
+        self.installed = false;
+        if pill.research.uninstall() {
+            pill.stir_research_views();
+        }
+    }
+}
+
+/// Runs the recording capsule's one-second tick: reconciles the pill with the
+/// indicator setting, reads the in-call transcript off the main thread,
+/// drives Radar and research only while their labs are on, and tears research
+/// down when the recording stops.
+pub(super) fn spawn_tick(pill: Pill, id: String) {
+    std::thread::spawn(move || {
+        let mut reader = crate::meeting::TranscriptReader::default();
+        let mut radar_session = crate::meeting::radar::RadarSession::new();
+        let mut research = ResearchWiring::default();
+        let mut fitted_labs = WindowLabs::current();
+        while pill.records(&id) {
+            std::thread::sleep(Duration::from_secs(1));
+            let labs = WindowLabs::current();
+            if labs != fitted_labs {
+                pill.fit_research_windows();
+                fitted_labs = labs;
+            }
+            let mut visible = pill.reconcile().as_ref() == Some(&id);
+            let lab_on = lab_enabled();
+            let stopping = pill.lock().stopping(&id);
+            research.sync(&pill, lab_on, stopping);
+            let (entries, changed) = match reader.read_shared(&id) {
+                Ok(read) => read,
+                Err(error) => {
+                    tracing::debug!(%error, "could not read the in-call transcript");
+                    continue;
+                }
+            };
+            if lab_on && !stopping {
+                research.observe(&pill, &id, &entries);
+                if !visible
+                    && pill.research.shows_card()
+                    && !pill.lock().call_ended
+                    && pill.reconcile().as_ref() == Some(&id)
+                {
+                    visible = true;
+                }
+            }
+            let radar_update = radar_session.observe(&id, &entries, changed);
+            if !visible || (!changed && radar_update.is_none()) {
+                continue;
+            }
+            let id = id.clone();
+            pill.handle.update(move |capsule, tx| {
+                if matches!(&capsule.state, CapsuleState::Recording { recording: Recording { id: shown, .. }, .. } if *shown == id)
+                {
+                    if changed {
+                        capsule.live.entries = entries;
+                    }
+                    match radar_update {
+                        Some(crate::meeting::radar::RadarUpdate::Triggered(alert)) => {
+                            capsule.radar.show(alert);
+                            capsule.stir(tx);
+                        }
+                        Some(crate::meeting::radar::RadarUpdate::PreviewUpdated {
+                            term,
+                            speaker,
+                            context,
+                        }) => {
+                            if capsule.radar.update_preview(&term, speaker, context) {
+                                capsule.stir(tx);
+                            }
+                        }
+                        None => {}
+                    }
+                    // The call's first words make the open panel's foot taller.
+                    #[cfg(target_os = "windows")]
+                    capsule.fit_recording_window();
+                }
+            });
+        }
+        research.stop(&pill);
+    });
 }
 
 /// Builds the callback that updates both capsule windows from the research
@@ -343,6 +446,10 @@ fn card_callback(
         });
     })
 }
+
+#[cfg(test)]
+#[path = "research/escape_tests.rs"]
+mod escape_tests;
 
 #[cfg(test)]
 #[path = "research/tests.rs"]

@@ -14,19 +14,21 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use super::{MeetingManifest, Speakers, TranscriptEntry};
+use super::TranscriptEntry;
 
 mod context;
 mod detector;
 mod lifecycle;
+mod metadata;
 pub mod opencode;
 mod request;
 
-pub use context::{DEFAULT_PHRASE, build_prompt, load_metadata};
+pub use context::{DEFAULT_PHRASE, build_prompt};
 pub use detector::Detector;
 #[cfg(test)]
 pub(crate) use lifecycle::LabGuard;
 pub(crate) use lifecycle::{cancel_all, lab_enabled, reconcile_lab};
+pub use metadata::{MeetingMetadata, load_metadata};
 pub use request::{Deadline, Failure, RequestContext, SessionId};
 
 /// Minimum wait before a repeated microphone recognition of the phrase can
@@ -66,33 +68,27 @@ impl Card {
             status: CardStatus::Working,
         }
     }
-}
 
-/// Metadata sent with a research request; absent calendar or app details are
-/// simply omitted from the prompt.
-#[derive(Clone, Debug, Default, Eq, PartialEq)]
-pub struct MeetingMetadata {
-    pub title: String,
-    pub app: Option<String>,
-    pub calendar_title: Option<String>,
-    pub attendees: Vec<String>,
-    pub transcript_language: Option<String>,
-    pub speakers: Speakers,
-}
-
-impl MeetingMetadata {
-    pub(super) fn from_manifest(manifest: &MeetingManifest) -> Self {
-        let calendar = manifest.calendar.as_ref();
-        Self {
-            title: crate::meeting::display_title(manifest),
-            app: manifest.app.clone(),
-            calendar_title: calendar.map(|calendar| calendar.title.clone()),
-            attendees: calendar
-                .map(|calendar| calendar.attendees.clone())
-                .unwrap_or_default(),
-            transcript_language: manifest.transcript_language.clone(),
-            speakers: manifest.speakers.clone(),
+    /// Applies a completed reply, keeping the explicit question when the
+    /// user stated one and otherwise using the agent's interpreted question.
+    pub(super) fn apply_reply(
+        &mut self,
+        explicit_question: Option<&str>,
+        raw: &str,
+    ) -> Result<(), Failure> {
+        let (parsed_question, answer) = context::parse_reply(raw);
+        let question = explicit_question
+            .map(str::trim)
+            .filter(|question| !question.is_empty())
+            .map(str::to_owned)
+            .or(parsed_question)
+            .or_else(|| self.question.clone());
+        self.question = question;
+        if answer.trim().is_empty() {
+            return Err(Failure::EmptyAnswer);
         }
+        self.status = CardStatus::Complete { answer };
+        Ok(())
     }
 }
 
@@ -254,6 +250,29 @@ impl ControllerInner {
         state.detector.prime(entries);
     }
 
+    fn interrupt_under_gate(
+        self: &Arc<Self>,
+        resolve: impl FnOnce(&State) -> Option<(Arc<dyn Agent>, SessionId)>,
+    ) -> bool {
+        let _gate = self
+            .remote_gate
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let target = {
+            let state = self.lock();
+            resolve(&state)
+        };
+        let Some((agent, session)) = target else {
+            return false;
+        };
+        agent.interrupt(&session);
+        let mut state = self.lock();
+        if state.pending_interrupt.as_ref() == Some(&session) {
+            state.pending_interrupt = None;
+        }
+        true
+    }
+
     /// Sends an interrupt under the remote gate, skipping it once a newer
     /// request on the same shared session has taken over.
     fn spawn_interrupt(self: &Arc<Self>, target: InterruptTarget) {
@@ -261,23 +280,15 @@ impl ControllerInner {
         let _ = std::thread::Builder::new()
             .name("hex-meeting-research-interrupt".into())
             .spawn(move || {
-                let _gate = inner
-                    .remote_gate
-                    .lock()
-                    .unwrap_or_else(|poisoned| poisoned.into_inner());
-                {
-                    let state = inner.lock();
+                inner.interrupt_under_gate(|state| {
                     if state.generation > target.before_generation
                         && state.session.as_ref() == Some(&target.session)
                     {
-                        return;
+                        None
+                    } else {
+                        Some((Arc::clone(&target.agent), target.session.clone()))
                     }
-                }
-                target.agent.interrupt(&target.session);
-                let mut state = inner.lock();
-                if state.pending_interrupt.as_ref() == Some(&target.session) {
-                    state.pending_interrupt = None;
-                }
+                });
             });
     }
 
@@ -295,18 +306,16 @@ impl ControllerInner {
             }
             state.active = None;
             let explicit = state.card.as_ref().and_then(|card| card.question.clone());
+            let mut card = state
+                .card
+                .clone()
+                .unwrap_or_else(|| Card::working(explicit.clone()));
             let mut interrupt = None;
-            let card = match result {
+            match result {
                 Ok(raw) => {
-                    let mut card = state
-                        .card
-                        .clone()
-                        .unwrap_or_else(|| Card::working(explicit.clone()));
-                    if let Err(failure) = context::apply_reply(&mut card, explicit.as_deref(), raw)
-                    {
+                    if let Err(failure) = card.apply_reply(explicit.as_deref(), raw) {
                         card.status = CardStatus::Failed(failure);
                     }
-                    card
                 }
                 Err(failure) => {
                     if let Some(session) = session {
@@ -325,14 +334,9 @@ impl ControllerInner {
                             });
                         }
                     }
-                    let mut card = state
-                        .card
-                        .clone()
-                        .unwrap_or_else(|| Card::working(explicit));
                     card.status = CardStatus::Failed(failure);
-                    card
                 }
-            };
+            }
             state.card = Some(card.clone());
             (Some(card), interrupt)
         };
@@ -435,7 +439,7 @@ impl ControllerInner {
                         generation,
                         card: Some(card.clone()),
                     });
-                    Plan {
+                    RequestPlan {
                         generation,
                         meeting_id: meeting_id.to_owned(),
                         request,
@@ -499,7 +503,7 @@ impl ControllerInner {
     }
 }
 
-struct Plan {
+struct RequestPlan {
     generation: u64,
     meeting_id: String,
     request: Arc<ActiveRequest>,
@@ -508,7 +512,7 @@ struct Plan {
     title: String,
 }
 
-impl Plan {
+impl RequestPlan {
     fn is_current(&self, state: &State) -> bool {
         state.generation == self.generation
             && state.meeting_id.as_deref() == Some(self.meeting_id.as_str())
@@ -599,32 +603,7 @@ fn research_title(meeting_title: &str) -> String {
     }
 }
 
-/// Interrupts a shared session still running a cancelled request before
-/// this plan posts its own prompt. Serialized by the remote gate and skipped
-/// when the plan was superseded first.
-fn interrupt_pending(inner: &Arc<ControllerInner>, plan: &Plan, context: RequestContext<'_>) {
-    let _gate = inner
-        .remote_gate
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
-    let pending = {
-        let state = inner.lock();
-        if !plan.is_current(&state) || context.stopped() {
-            return;
-        }
-        state.pending_interrupt.clone()
-    };
-    let Some(session) = pending else {
-        return;
-    };
-    inner.agent.interrupt(&session);
-    let mut state = inner.lock();
-    if state.pending_interrupt.as_ref() == Some(&session) {
-        state.pending_interrupt = None;
-    }
-}
-
-fn run_request(inner: Arc<ControllerInner>, plan: Plan) {
+fn run_request(inner: Arc<ControllerInner>, plan: RequestPlan) {
     let context = RequestContext::new(plan.deadline, &plan.request.cancel, &inner.remote_gate);
     if context.stopped() {
         return;
@@ -682,7 +661,16 @@ fn run_request(inner: Arc<ControllerInner>, plan: Plan) {
         );
         return;
     }
-    interrupt_pending(&inner, &plan, context);
+    let agent = Arc::clone(&inner.agent);
+    inner.interrupt_under_gate(|state| {
+        if !plan.is_current(state) || context.stopped() {
+            return None;
+        }
+        state
+            .pending_interrupt
+            .clone()
+            .map(|session| (Arc::clone(&agent), session))
+    });
     if context.stopped() {
         return;
     }

@@ -8,7 +8,7 @@ use rune_kit::ScrollBar as _;
 use super::super::super::controls::Paint;
 use super::super::Capsule;
 use super::super::metrics::RESEARCH_ANSWER_MAX_HEIGHT;
-use super::super::stack::{self, CardEmphasis};
+use super::super::stack::{self, CardEmphasis, HeaderWrap};
 use crate::desktop::i18n::tr;
 use crate::meeting::research::{CardStatus, Failure, lab_enabled};
 
@@ -81,6 +81,17 @@ fn status_label(question: &str, body: &str) -> String {
     }
 }
 
+/// Card body copy: description size, wrapping unbroken tokens anywhere, and
+/// announced by the surrounding status label.
+fn body_text(p: Paint, key: &'static str, copy: String, color: rune::Color) -> El {
+    text(copy)
+        .key(key)
+        .font(p.description())
+        .color(color)
+        .wrap_anywhere()
+        .a11y_hidden()
+}
+
 /// Renders the active research card, if the lab is on and a card is shown.
 pub(in crate::rune_ui::meeting_capsules) fn card(p: Paint, capsule: &Capsule) -> Option<El> {
     if !lab_enabled() {
@@ -90,17 +101,11 @@ pub(in crate::rune_ui::meeting_capsules) fn card(p: Paint, capsule: &Capsule) ->
     let (dot, body, body_label) = match &shown.status {
         CardStatus::Working => {
             let copy = tr("Checking the meeting and workspace…").to_owned();
-            let el = text(copy.clone())
-                .key("research-working")
-                .font(p.description())
-                .color(p.muted())
-                .wrap_anywhere()
-                .a11y_hidden();
+            let el = body_text(p, "research-working", copy.clone(), p.muted());
             (p.accent(), el, copy)
         }
         CardStatus::Complete { answer } => {
-            let answer = answer.trim().to_owned();
-            let copy = answer.clone();
+            let copy = answer.trim().to_owned();
             let el = col()
                 .key("research-answer-scroll")
                 .w_full()
@@ -111,24 +116,12 @@ pub(in crate::rune_ui::meeting_capsules) fn card(p: Paint, capsule: &Capsule) ->
                     stick_bottom: false,
                 })
                 .scroll_bar_styled(rune_kit::ScrollBarStyle::scroll_view(p.k))
-                .child(
-                    text(answer)
-                        .key("research-answer")
-                        .font(p.description())
-                        .color(p.text())
-                        .wrap_anywhere()
-                        .a11y_hidden(),
-                );
+                .child(body_text(p, "research-answer", copy.clone(), p.text()));
             (p.success(), el, copy)
         }
         CardStatus::Failed(failure) => {
             let copy = failure_copy(*failure);
-            let el = text(copy.clone())
-                .key("research-error")
-                .font(p.description())
-                .color(p.danger())
-                .wrap_anywhere()
-                .a11y_hidden();
+            let el = body_text(p, "research-error", copy.clone(), p.danger());
             (p.danger(), el, copy)
         }
     };
@@ -145,7 +138,15 @@ pub(in crate::rune_ui::meeting_capsules) fn card(p: Paint, capsule: &Capsule) ->
         Some(question) => status_label(question, &body_label),
         None => body_label.clone(),
     };
-    let header = stack::card_header(p, "research-question-row", "research-question", dot, header);
+    let header = stack::card_header(
+        p,
+        "research-question-row",
+        "research-question",
+        dot,
+        header,
+        p.strong(),
+        HeaderWrap::Anywhere,
+    );
     let body = col()
         .key("research-body")
         .role("status")
@@ -158,7 +159,7 @@ pub(in crate::rune_ui::meeting_capsules) fn card(p: Paint, capsule: &Capsule) ->
         .key("research-actions")
         .w_full()
         .pt(2.0)
-        .gap(6.0)
+        .gap(8.0)
         .justify_end()
         .child(close_button(p));
     let body = stack::card_body("research-card")

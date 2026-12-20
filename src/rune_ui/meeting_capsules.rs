@@ -226,6 +226,18 @@ impl PillModel {
             .filter(|_| indicator && !self.call_ended)
     }
 
+    /// The recording the pill window should show, with the indicator setting
+    /// and whether a research card is active: either the full recording pill
+    /// or, with the indicator off, a card-only capsule for the research card.
+    fn visible(&self, indicator: bool, research_card: bool) -> Option<(&Recording, bool)> {
+        if let Some(recording) = self.pill(indicator) {
+            return Some((recording, false));
+        }
+        (research_card && !self.call_ended)
+            .then(|| self.recording.as_ref().map(|recording| (recording, true)))
+            .flatten()
+    }
+
     /// The recording title the model holds, while any recording is known.
     fn title(&self) -> Option<&str> {
         self.recording
@@ -267,6 +279,9 @@ struct Capsule {
     live: Live,
     radar: radar::CardState,
     research: research::State,
+    /// The indicator is off and only the research card is shown, without the
+    /// recording pill.
+    research_only: bool,
     waveform: Option<Box<waveform::Listening>>,
     deadlines: deadlines::Deadlines,
     commands: SyncSender<ControllerCommand>,
@@ -521,6 +536,9 @@ impl Capsule {
         {
             return size;
         }
+        if self.research_only {
+            return research_only_window_size();
+        }
         if self.presentation.inherits_offer_window() {
             let size = self.presentation.window();
             return if matches!(self.state, State::Recording { .. }) {
@@ -622,26 +640,6 @@ impl Pill {
         self.model.lock().unwrap_or_else(|error| error.into_inner())
     }
 
-    /// The recording title, while the model knows one.
-    fn title(&self) -> String {
-        self.lock().title().unwrap_or_default().to_owned()
-    }
-
-    /// Resizes the recording and call-ended windows to fit the active card
-    /// labs after a lab toggle or a card appearing mid-recording.
-    fn fit_research_windows(&self) {
-        self.handle
-            .update(|capsule, _| capsule.fit_research_window());
-        self.panel
-            .update(|capsule, _| capsule.fit_research_window());
-    }
-
-    /// Wakes both capsule windows so a shared research card change redraws.
-    fn stir_research_views(&self) {
-        self.handle.update(|capsule, tx| capsule.stir(tx));
-        self.panel.update(|capsule, tx| capsule.stir(tx));
-    }
-
     /// Shows, refreshes, or hides the pill to match the model; returns the
     /// recording it shows.
     fn reconcile(&self) -> Option<String> {
@@ -649,22 +647,34 @@ impl Pill {
     }
 
     fn reconcile_locked(&self, model: &mut PillModel, inherit: bool) -> Option<String> {
-        let Some(recording) = model
-            .pill(crate::app_settings::meeting_indicator_enabled())
-            .cloned()
-        else {
+        let indicator = crate::app_settings::meeting_indicator_enabled();
+        let research_card = self.research.shows_card();
+        let visible = model
+            .visible(indicator, research_card)
+            .map(|(recording, card_only)| (recording.clone(), card_only));
+        let Some((recording, card_only)) = visible else {
             if model.shown.take().is_some() || inherit {
-                self.handle.update(|capsule, tx| capsule.dismiss(tx));
+                self.handle.update(|capsule, tx| {
+                    capsule.research_only = false;
+                    capsule.dismiss(tx);
+                });
             }
             return None;
         };
         let id = recording.id.clone();
         if model.shown.as_ref() == Some(&id) {
             self.handle.update(move |capsule, _| {
+                let changed = capsule.research_only != card_only;
                 capsule.update_recording(recording);
+                capsule.research_only = card_only;
+                if changed {
+                    capsule.fit_research_window();
+                }
                 // A notice coming or going changes the resting pill's width.
                 #[cfg(target_os = "windows")]
-                capsule.fit_recording_window();
+                if !card_only && !changed {
+                    capsule.fit_recording_window();
+                }
             });
             return Some(id);
         }
@@ -685,6 +695,7 @@ impl Pill {
                     corner: c.corner,
                     display: c.display.clone(),
                 };
+                c.research_only = card_only;
                 c.start_recording(recording, anchor, tx);
                 if WindowLabs::current().research {
                     c.fit_research_window();
@@ -695,11 +706,16 @@ impl Pill {
         place_on(&self.handle, anchor.display.as_deref());
         place_capsule(&self.handle, corner, 0.0, 0.0);
         // Windows: a shown pill starts at rest.
-        self.handle
-            .resize(recording_window_size(None, Some(&recording)));
+        let size = if card_only {
+            research_only_window_size()
+        } else {
+            recording_window_size(None, Some(&recording))
+        };
+        self.handle.resize(size);
         #[cfg(target_os = "windows")]
         self.handle.set_input(rune::OverlayInput::All);
         self.handle.update(move |capsule, tx| {
+            capsule.research_only = card_only;
             capsule.presentation = Default::default();
             capsule.stage = Default::default();
             capsule.start_recording(recording, anchor, tx);
@@ -715,77 +731,6 @@ impl Pill {
             .recording
             .as_ref()
             .is_some_and(|recording| recording.id == id)
-    }
-
-    /// While recording `id`: each second, reconciles the pill (the elapsed
-    /// time, the indicator setting) and, while it shows, reads the in-call
-    /// transcript here rather than on the main thread. Research setup, manifest
-    /// metadata reads, and requests run only while its lab is on and the
-    /// recording is not stopping; turning the lab off tears the controller
-    /// down and clears the card.
-    fn tick(&self, id: String) {
-        let pill = self.clone();
-        std::thread::spawn(move || {
-            let mut reader = meeting::TranscriptReader::default();
-            let mut radar_session = meeting::radar::RadarSession::new();
-            let mut research = research::ResearchWiring::default();
-            let mut fitted_labs = WindowLabs::current();
-            while pill.records(&id) {
-                std::thread::sleep(Duration::from_secs(1));
-                let labs = WindowLabs::current();
-                if labs != fitted_labs {
-                    pill.fit_research_windows();
-                    fitted_labs = labs;
-                }
-                let visible = pill.reconcile().as_ref() == Some(&id);
-                let lab_on = crate::labs::meeting_research();
-                let stopping = pill.lock().stopping(&id);
-                research.sync(&pill, lab_on, stopping);
-                let (entries, changed) = match reader.read_shared(&id) {
-                    Ok(read) => read,
-                    Err(error) => {
-                        tracing::debug!(%error, "could not read the in-call transcript");
-                        continue;
-                    }
-                };
-                if lab_on && !stopping {
-                    research.observe(&pill, &id, &entries);
-                }
-                let radar_update = radar_session.observe(&id, &entries, changed);
-                if !visible || (!changed && radar_update.is_none()) {
-                    continue;
-                }
-                let id = id.clone();
-                pill.handle.update(move |capsule, tx| {
-                    if matches!(&capsule.state, State::Recording { recording: Recording { id: shown, .. }, .. } if *shown == id)
-                    {
-                        if changed {
-                            capsule.live.entries = entries;
-                        }
-                        match radar_update {
-                            Some(meeting::radar::RadarUpdate::Triggered(alert)) => {
-                                capsule.radar.show(alert);
-                                capsule.stir(tx);
-                            }
-                            Some(meeting::radar::RadarUpdate::PreviewUpdated {
-                                term,
-                                speaker,
-                                context,
-                            }) => {
-                                if capsule.radar.update_preview(&term, speaker, context) {
-                                    capsule.stir(tx);
-                                }
-                            }
-                            None => {}
-                        }
-                        // The call's first words make the open panel's foot taller.
-                        #[cfg(target_os = "windows")]
-                        capsule.fit_recording_window();
-                    }
-                });
-            }
-            research.stop(&pill);
-        });
     }
 }
 
@@ -820,24 +765,19 @@ impl MeetingCapsules {
                 // recording of the screen leaves them out, as far as the OS can.
                 .options(rune::OverlayOptions {
                     exclude_from_capture: capsule_exclude_from_capture(),
-                    // The research card lives on the recording capsule;
-                    // only there, and only while its lab is on at launch,
-                    // does Escape need capsule keys. Other capsules keep
-                    // KeyPolicy::None. A lab enabled later is covered by the
-                    // macOS host key hook in `research`.
-                    keys: if recording {
-                        research::capsule_key_policy()
-                    } else {
-                        rune::KeyPolicy::None
-                    },
+                    // Dev macOS builds make both capsule windows able to take
+                    // keys on click so Escape can close the research card from
+                    // launch, including after the lab is enabled mid-session;
+                    // stable builds and other OSes keep KeyPolicy::None.
+                    keys: research::capsule_key_policy(),
                     ..Default::default()
                 })
                 // Hidden meeting capsules hold no GPU surface, swapchain, or HWND
                 // at rest (same as every other Hex overlay).
                 .release_gpu_when_hidden();
+            let spec = research::configure_overlay(spec);
             let spec = if recording {
-                spec.on_key(research::overlay_key)
-                    .compositor(waveform::Ink::default())
+                spec.compositor(waveform::Ink::default())
             } else {
                 spec
             };
@@ -851,6 +791,7 @@ impl MeetingCapsules {
                     live: Live::default(),
                     radar: Default::default(),
                     research: research_state.clone(),
+                    research_only: false,
                     waveform: None,
                     deadlines: Default::default(),
                     commands: commands.clone(),
@@ -915,13 +856,6 @@ impl MeetingCapsules {
             research: research_state,
             model: Arc::default(),
         };
-        // Rune fixes an overlay's KeyPolicy when it is created. When the lab
-        // is off at launch the recording capsule keeps KeyPolicy::None, so a
-        // lab enabled later reaches Escape through the macOS host key hook.
-        #[cfg(target_os = "macos")]
-        if research::capsule_key_policy() == rune::KeyPolicy::None {
-            research::install_host_escape(panel.clone(), pill.handle.clone());
-        }
         let kept = pill.clone();
         let anchors = pill.model.clone();
         pill.handle.update(move |capsule, _| {
@@ -1270,6 +1204,9 @@ fn view_body(capsule: &Capsule, cx: &mut Cx<Capsule>) -> El {
     let Some(state) = capsule.drawn() else {
         return row().key("empty");
     };
+    if capsule.research_only {
+        return stack::in_corner(p, capsule, None);
+    }
     let parts = match state {
         State::Empty => return row().key("empty"),
         State::Recording {
@@ -1617,6 +1554,7 @@ mod tests {
             live: Live::default(),
             radar: Default::default(),
             research: Default::default(),
+            research_only: false,
             waveform: None,
             deadlines: Default::default(),
             commands,

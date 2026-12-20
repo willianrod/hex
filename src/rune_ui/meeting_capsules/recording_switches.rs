@@ -202,7 +202,7 @@ mod tests {
             switches,
         );
         let window = fixed_window_with(switches, labs);
-        assert!(open.1 + labs.card_height() <= window.1 + 0.5);
+        assert!(open.1 + labs.reserved_height() <= window.1 + 0.5);
         assert!(window.1 <= super::super::metrics::MAX_WINDOW_HEIGHT);
         assert!(
             window.1 + WINDOW_MARGIN + MENU_BAR <= 768.0,

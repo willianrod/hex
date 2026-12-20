@@ -4,8 +4,9 @@ use super::support::*;
 
 #[test]
 fn phrase_matches_word_aligned_and_takes_trailing_words_as_question() {
+    let trigger_in_text = |text, phrase| context::triggers_in_text(text, phrase).into_iter().next();
     assert_eq!(
-        context::trigger_in_text(
+        trigger_in_text(
             "Let me take a look, at the billing decision!",
             DEFAULT_PHRASE
         ),
@@ -14,13 +15,32 @@ fn phrase_matches_word_aligned_and_takes_trailing_words_as_question() {
         })
     );
     assert_eq!(
-        context::trigger_in_text("so let me take a look.", DEFAULT_PHRASE),
+        trigger_in_text("so let me take a look.", DEFAULT_PHRASE),
         Some(Trigger { question: None })
     );
     assert_eq!(
-        context::trigger_in_text("Let me take a look", DEFAULT_PHRASE),
+        trigger_in_text("Let me take a look", DEFAULT_PHRASE),
         Some(Trigger { question: None })
     );
+    for (text, question) in [
+        (
+            "Let me take a look. What did we decide?",
+            "What did we decide?",
+        ),
+        (
+            "Let me take a look! At the billing decision",
+            "At the billing decision",
+        ),
+        ("Let me take a look? Is that settled?", "Is that settled?"),
+    ] {
+        assert_eq!(
+            trigger_in_text(text, DEFAULT_PHRASE),
+            Some(Trigger {
+                question: Some(question.into())
+            }),
+            "{text}"
+        );
+    }
     for text in [
         "let me take a looker at this",
         "let me take a",
@@ -29,11 +49,7 @@ fn phrase_matches_word_aligned_and_takes_trailing_words_as_question() {
         "let me take a look-elsewhere",
         "",
     ] {
-        assert_eq!(
-            context::trigger_in_text(text, DEFAULT_PHRASE),
-            None,
-            "{text}"
-        );
+        assert_eq!(trigger_in_text(text, DEFAULT_PHRASE), None, "{text}");
     }
 }
 

@@ -29,17 +29,15 @@ fn detector_reads_only_new_microphone_text_and_honors_cooldown() {
 
     entries.push(mic(4_000, 5_000, "Let me take a look."));
     assert_eq!(
-        detector
-            .observe(&entries, DEFAULT_PHRASE, t0 + Duration::from_secs(1))
-            .map(|trigger| trigger.question),
-        Some(None),
-        "a new utterance triggers"
+        detector.observe(&entries, DEFAULT_PHRASE, t0 + Duration::from_secs(1)),
+        None,
+        "the same phrase repeated with revised trailing words is held by the cooldown"
     );
-    entries.push(mic(5_000, 6_000, "LET ME TAKE A LOOK!"));
+    entries.push(mic(5_000, 6_000, "LET ME TAKE A LOOK at pricing!"));
     assert_eq!(
         detector.observe(&entries, DEFAULT_PHRASE, t0 + Duration::from_secs(2)),
         None,
-        "a repeated recognition of the same utterance is held by the cooldown"
+        "a repeated recognition of the same utterance with an extra trailing word is held"
     );
     entries.push(mic(6_000, 7_000, "let me take a look"));
     assert_eq!(
@@ -57,6 +55,47 @@ fn detector_reads_only_new_microphone_text_and_honors_cooldown() {
     let mut primed = Detector::new();
     primed.prime(&entries);
     assert_eq!(primed.observe(&entries, DEFAULT_PHRASE, t0), None);
+}
+
+#[test]
+fn cooldown_ignores_revised_trailing_question_tokens() {
+    let mut detector = Detector::new();
+    let t0 = Instant::now();
+    let seed = vec![mic(0, 1_000, "prime")];
+    assert_eq!(detector.observe(&seed, DEFAULT_PHRASE, t0), None);
+
+    let mut entries = vec![mic(1_000, 2_000, "let me take a look at pricing")];
+    assert_eq!(
+        detector
+            .observe(&entries, DEFAULT_PHRASE, t0)
+            .and_then(|trigger| trigger.question),
+        Some("at pricing".into())
+    );
+    entries.push(mic(
+        2_000,
+        3_000,
+        "let me take a look at pricing and billing",
+    ));
+    assert_eq!(
+        detector.observe(&entries, DEFAULT_PHRASE, t0 + Duration::from_secs(1)),
+        None,
+        "revised trailing tokens within the cooldown do not refire"
+    );
+    entries.push(mic(3_000, 4_000, "let me take a look"));
+    assert_eq!(
+        detector.observe(&entries, DEFAULT_PHRASE, t0 + Duration::from_secs(2)),
+        None,
+        "the normalized phrase shares one cooldown key"
+    );
+    entries.push(mic(4_000, 5_000, "let me take a look at billing"));
+    let trigger = detector
+        .observe(
+            &entries,
+            DEFAULT_PHRASE,
+            t0 + TRIGGER_COOLDOWN + Duration::from_secs(1),
+        )
+        .expect("a later utterance triggers after the cooldown");
+    assert_eq!(trigger.question.as_deref(), Some("at billing"));
 }
 
 #[test]

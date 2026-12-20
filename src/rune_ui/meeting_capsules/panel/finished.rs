@@ -176,7 +176,7 @@ pub(in crate::rune_ui::meeting_capsules) fn ready(
             c.wake_for_stay(tx);
             c.stir(tx);
         });
-    super::super::stack::in_corner(p, capsule, presence::anchored(capsule, body))
+    super::super::stack::in_corner(p, capsule, Some(presence::anchored(capsule, body)))
 }
 
 /// The ready panel's height: the title band and the two copies.

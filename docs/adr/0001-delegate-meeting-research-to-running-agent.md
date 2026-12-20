@@ -12,7 +12,8 @@ Live meeting research runs through a dedicated OpenCode session on the already-r
 ## Consequences
 
 - The feature requires a running OpenCode service and is limited to that agent's model, workspace local read/search, and web reads on the first pass; no MCP tools or resources are reachable yet. It is opt-in and off by default.
-- Research follows the agent's most recently active workspace unless the user pins a `Research workspace`; only workspaces the agent can read are searched.
+- Research follows the agent's most recently active workspace unless the user pins a `Research workspace`; only workspaces the agent can read are searched. When no workspace can be resolved, session creation fails with a clear workspace-unavailable error instead of falling back to OpenCode's default workspace.
+- Sensitive env files (`*.env`, `*.env.*`) stay denied over the broad read allow while `*.env.example` stays readable.
 - Transcript excerpts and questions leave the machine to the agent and whatever services its tools call, like OpenCode-written meeting notes already do.
 - The per-meeting session stays visible in the OpenCode session list so its thread can be read or continued later; it is titled after the meeting (`Hex research · <title>`).
 - A model can be chosen for research (default: OpenCode's own default); if the session API cannot select a model per session, research follows OpenCode's default.

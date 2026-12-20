@@ -528,43 +528,6 @@ fn escape_closes_the_focused_research_card_without_closing_the_recording() {
 }
 
 #[test]
-fn capsule_keys_follow_the_research_lab_and_escape_is_inert_while_off() {
-    let size = research_size();
-    let (mut rt, _, _) = runtime(live_recording(), false, true, size);
-    rt.on_key = Some(super::overlay_key);
-    rt.update(|capsule, _| {
-        capsule.research.set_card(Some(Card {
-            question: Some("Stay open?".into()),
-            status: CardStatus::Working,
-        }));
-    });
-    frame_n(&mut rt, 4);
-    assert_eq!(super::capsule_key_policy(), rune::KeyPolicy::None);
-    rt.key(rune::KeyEvent {
-        key: rune::Key::Escape,
-        mods: rune::Mods::default(),
-    });
-    frame_n(&mut rt, 2);
-    assert!(
-        rt.state.research.card().is_some(),
-        "Escape is inert while the lab is off"
-    );
-
-    let _lab = LabGuard::enable();
-    assert_eq!(
-        super::capsule_key_policy(),
-        rune::KeyPolicy::OnDemand,
-        "only an enabled research lab asks the capsule for keys"
-    );
-    rt.key(rune::KeyEvent {
-        key: rune::Key::Escape,
-        mods: rune::Mods::default(),
-    });
-    frame_n(&mut rt, 2);
-    assert!(rt.state.research.card().is_none());
-}
-
-#[test]
 fn research_card_inherits_capsule_capture_exclusion_and_overlays_opt_in() {
     #[cfg(hex_capture)]
     {
@@ -733,21 +696,6 @@ fn inherited_offer_recording_fits_the_research_card() {
     .fit_inherited(offer_window);
     assert_eq!(resizes.lock().unwrap().last().copied(), Some(expected));
     assert!(expected.1 >= offer_window.1 + RESEARCH_WINDOW_EXTRA - 0.5);
-}
-
-#[test]
-fn host_escape_closes_the_card_after_the_lab_is_enabled_following_launch() {
-    let (mut rt, _, _) = runtime(live_recording(), false, true, research_size());
-    rt.update(|capsule, _| {
-        capsule.research.set_card(Some(Card {
-            question: Some("Host escape?".into()),
-            status: CardStatus::Working,
-        }));
-    });
-    let _lab = LabGuard::enable();
-    rt.update(|capsule, tx| assert!(capsule.escape_research(tx)));
-    assert!(rt.state.research.card().is_none());
-    assert!(matches!(rt.state.state, State::Recording { .. }));
 }
 
 const FAILURES: [Failure; 11] = [

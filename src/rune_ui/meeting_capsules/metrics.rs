@@ -132,7 +132,7 @@ impl WindowLabs {
         }
     }
 
-    pub(super) fn card_height(self) -> f32 {
+    pub(super) fn reserved_height(self) -> f32 {
         self.radar_extra() + self.research_extra()
     }
 
@@ -143,7 +143,7 @@ impl WindowLabs {
         }
         (
             size.0.max(PANEL_WIDTH + 2.0 * CAPSULE_INSET),
-            (size.1 + self.card_height()).min(MAX_WINDOW_HEIGHT),
+            (size.1 + self.reserved_height()).min(MAX_WINDOW_HEIGHT),
         )
     }
 
@@ -167,6 +167,15 @@ pub(super) fn call_ended_window_size() -> (f32, f32) {
     .fit_cards((CALL_ENDED_PANEL_WIDTH, MEETING_PANEL_HEIGHT))
 }
 
+/// The card-only capsule window shown while the recording indicator is off
+/// and a research card is active.
+pub(super) fn research_only_window_size() -> (f32, f32) {
+    (
+        PANEL_WIDTH + 2.0 * CAPSULE_INSET,
+        RESEARCH_CARD_MAX_HEIGHT + 2.0 * CAPSULE_INSET,
+    )
+}
+
 /// The three heights the fixed recording window balances: the fully open
 /// pill (including notices and switch rows), the recording capsule's fixed
 /// base, and the resting pill.
@@ -183,7 +192,7 @@ pub(super) fn fixed_window_height(heights: FixedWindowHeights, labs: WindowLabs)
     let research_extra = labs.research_extra();
     let window = heights.base.max(heights.rest + research_extra) + research_extra;
     window
-        .max(heights.open + labs.card_height())
+        .max(heights.open + labs.reserved_height())
         .min(MAX_WINDOW_HEIGHT)
 }
 /// The finished meeting's title and summary grow the panel on this.

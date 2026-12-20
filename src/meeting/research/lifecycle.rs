@@ -3,7 +3,7 @@
 //! reconciliation that reaches every live controller.
 
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, Weak};
+use std::sync::{Arc, Mutex, MutexGuard, Weak};
 use std::time::{Duration, Instant};
 
 use super::{ActiveRequest, ControllerInner, SessionId};
@@ -23,12 +23,13 @@ pub(crate) fn lab_enabled() -> bool {
 }
 
 #[cfg(test)]
-fn set_test_lab(on: bool) {
-    if on {
-        TEST_LAB.fetch_add(1, Ordering::AcqRel);
-    } else {
-        TEST_LAB.fetch_sub(1, Ordering::AcqRel);
-    }
+fn enable_test_lab() {
+    TEST_LAB.fetch_add(1, Ordering::AcqRel);
+}
+
+#[cfg(test)]
+fn disable_test_lab() {
+    TEST_LAB.fetch_sub(1, Ordering::AcqRel);
 }
 
 #[cfg(test)]
@@ -37,7 +38,7 @@ pub(crate) struct LabGuard;
 #[cfg(test)]
 impl LabGuard {
     pub(crate) fn enable() -> Self {
-        set_test_lab(true);
+        enable_test_lab();
         Self
     }
 }
@@ -45,66 +46,77 @@ impl LabGuard {
 #[cfg(test)]
 impl Drop for LabGuard {
     fn drop(&mut self) {
-        set_test_lab(false);
+        disable_test_lab();
     }
 }
 
-static CONTROLLERS: Mutex<Vec<Weak<ControllerInner>>> = Mutex::new(Vec::new());
+/// A set of live weak references that never holds its members alive and
+/// forgets dead entries as it is read or registered into.
+struct LiveSet<T> {
+    entries: Mutex<Vec<Weak<T>>>,
+}
+
+impl<T> LiveSet<T> {
+    const fn new() -> Self {
+        Self {
+            entries: Mutex::new(Vec::new()),
+        }
+    }
+
+    fn lock(&self) -> MutexGuard<'_, Vec<Weak<T>>> {
+        self.entries
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    fn register(&self, value: &Arc<T>) {
+        let mut entries = self.lock();
+        entries.retain(|weak| weak.strong_count() > 0);
+        entries.push(Arc::downgrade(value));
+    }
+
+    fn live(&self) -> Vec<Arc<T>> {
+        let mut entries = self.lock();
+        entries.retain(|weak| weak.strong_count() > 0);
+        entries.iter().filter_map(Weak::upgrade).collect()
+    }
+
+    fn take_live(&self) -> Vec<Arc<T>> {
+        std::mem::take(&mut *self.lock())
+            .into_iter()
+            .filter_map(|weak| weak.upgrade())
+            .collect()
+    }
+}
+
+static CONTROLLERS: LiveSet<ControllerInner> = LiveSet::new();
+static ACTIVE: LiveSet<ActiveRequest> = LiveSet::new();
 
 pub(super) fn register_controller(inner: &Arc<ControllerInner>) {
-    let mut registry = CONTROLLERS
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
-    registry.retain(|weak| weak.strong_count() > 0);
-    registry.push(Arc::downgrade(inner));
+    CONTROLLERS.register(inner);
 }
-
-fn live_controllers() -> Vec<Arc<ControllerInner>> {
-    let mut registry = CONTROLLERS
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
-    registry.retain(|weak| weak.strong_count() > 0);
-    registry.iter().filter_map(Weak::upgrade).collect()
-}
-
-static ACTIVE: Mutex<Vec<Weak<ActiveRequest>>> = Mutex::new(Vec::new());
 
 pub(super) fn register_active(active: &Arc<ActiveRequest>) {
-    let mut registry = ACTIVE
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
-    registry.retain(|weak| weak.strong_count() > 0);
-    registry.push(Arc::downgrade(active));
+    ACTIVE.register(active);
 }
 
 fn cancel_active_tokens() {
-    let mut registry = ACTIVE
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
-    registry.retain(|weak| {
-        if let Some(active) = weak.upgrade() {
-            active.cancel.store(true, Ordering::Release);
-            true
-        } else {
-            false
-        }
-    });
+    for active in ACTIVE.live() {
+        active.cancel.store(true, Ordering::Release);
+    }
 }
 
 fn active_interrupts() -> Vec<(Arc<dyn super::Agent>, SessionId)> {
-    let mut registry = ACTIVE
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
-    let mut targets = Vec::new();
-    for weak in std::mem::take(&mut *registry) {
-        if let Some(active) = weak.upgrade() {
+    ACTIVE
+        .take_live()
+        .into_iter()
+        .filter_map(|active| {
             active.cancel.store(true, Ordering::Release);
-            if let Some(session) = active.session() {
-                targets.push((Arc::clone(&active.agent), session));
-            }
-        }
-    }
-    targets
+            active
+                .session()
+                .map(|session| (Arc::clone(&active.agent), session))
+        })
+        .collect()
 }
 
 /// Keeps in-flight research in step with Labs › Meeting research: turning it
@@ -116,7 +128,7 @@ pub(crate) fn reconcile_lab(on: bool) {
         return;
     }
     cancel_active_tokens();
-    for controller in live_controllers() {
+    for controller in CONTROLLERS.live() {
         controller.lab_off_now();
     }
 }
@@ -125,7 +137,7 @@ pub(crate) fn reconcile_lab(on: bool) {
 /// and makes a bounded best-effort remote interrupt of any active session
 /// when the app quits.
 pub(crate) fn cancel_all() {
-    for controller in live_controllers() {
+    for controller in CONTROLLERS.live() {
         controller.quit_now();
     }
     let targets = active_interrupts();

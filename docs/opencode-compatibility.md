@@ -94,8 +94,8 @@ OpenCode's V2 session API through the same verified loopback registration and
 authenticated HTTP transport above, never starting or probing anything:
 
 - `POST /api/session` with `title: "Hex research · <meeting title>"`,
-  `agent: "plan"`, an optional `location.directory` (the most recently active
-  OpenCode workspace when no override is pinned), and a per-session
+  `agent: "plan"`, a `location.directory` resolved to the most recently
+  active OpenCode workspace by latest `max(viewed, updated)`, and a per-session
   `permissions` ruleset applied over the agent's rules. The ruleset denies
   every action first and allows only read-only local workspace tools (`read`,
   `glob`, `grep`) and read-only web tools (`webfetch`, `websearch`), so edits,
@@ -104,6 +104,9 @@ authenticated HTTP transport above, never starting or probing anything:
   write-capable MCP tools). Because the broad `read` allow would otherwise
   override the base policy's `*.env` and `*.env.*` ask rules, later `read`
   rules deny both sensitive env patterns and keep `*.env.example` allowed.
+  When no session exposes a workspace directory, session creation fails with
+  `WorkspaceUnavailable` instead of falling back to OpenCode's default
+  workspace.
   Session ids from this route start with `ses_`. Immediately after
   creation Hex reads `GET /api/session/{id}`, whose `data` carries the session
   (`agent` string and the ordered `permissions` array of

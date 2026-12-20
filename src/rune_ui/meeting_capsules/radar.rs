@@ -251,6 +251,8 @@ pub(super) fn card(p: Paint, capsule: &Capsule) -> Option<El> {
             "radar-header",
             p.accent(),
             header,
+            p.k.ty.ui_medium,
+            stack::HeaderWrap::Words,
         ));
     if !active.alert.context.is_empty() {
         body = body.child(
@@ -332,6 +334,7 @@ mod tests {
             live: Live::default(),
             radar: Default::default(),
             research: Default::default(),
+            research_only: false,
             waveform: None,
             deadlines: Default::default(),
             commands,

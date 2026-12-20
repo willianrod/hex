@@ -2,9 +2,7 @@
 //! reply header the agent returns so the card can name the interpreted
 //! question.
 
-use std::path::Path;
-
-use super::{Card, Failure, MeetingMetadata, Trigger};
+use super::{MeetingMetadata, Trigger};
 use crate::dictation::voice_prompt::{trim_joining_end, words};
 use crate::meeting::TranscriptEntry;
 
@@ -48,7 +46,7 @@ pub(super) fn triggers_in_text(text: &str, phrase: &str) -> Vec<Trigger> {
         let last = &text_words[found + phrase_words.len() - 1];
         let after = text[last.end..].trim_start();
         let after = after
-            .trim_start_matches([':', ',', ';', '–', '—', '-'])
+            .trim_start_matches([':', ',', ';', '–', '—', '-', '.', '?', '!'])
             .trim_start();
         let question = if words(after).is_empty() {
             None
@@ -62,17 +60,9 @@ pub(super) fn triggers_in_text(text: &str, phrase: &str) -> Vec<Trigger> {
     triggers
 }
 
-/// Splits a microphone transcript line at `phrase`, returning the explicit
-/// trailing question when the phrase is followed by words in the same line.
-/// Matching is word-aligned and ignores case, punctuation, and joining
-/// apostrophes/hyphens.
-pub(super) fn trigger_in_text(text: &str, phrase: &str) -> Option<Trigger> {
-    triggers_in_text(text, phrase).into_iter().next()
-}
-
 /// Parses a `Question:` header line, tolerating markdown headings, quotes,
 /// emphasis (`**Question:**`, `**Question**:`), and case differences.
-fn question_header(line: &str) -> Option<Option<String>> {
+fn question_header(line: &str) -> QuestionHeader {
     let trimmed = line.trim().trim_start_matches(|character: char| {
         matches!(character, '#' | '>' | '-' | '+' | '*' | '_') || character.is_whitespace()
     });
@@ -80,11 +70,14 @@ fn question_header(line: &str) -> Option<Option<String>> {
         .get(.."question".len())
         .is_some_and(|head| head.eq_ignore_ascii_case("question"))
     {
-        return None;
+        return QuestionHeader::NotHeader;
     }
     let mut rest = trimmed["question".len()..].trim_start();
     rest = rest.trim_start_matches(['*', '_']).trim_start();
-    let mut rest = rest.strip_prefix(':')?.trim();
+    let mut rest = match rest.strip_prefix(':') {
+        Some(rest) => rest.trim(),
+        None => return QuestionHeader::NotHeader,
+    };
     loop {
         let next = rest
             .trim_start_matches(['*', '_'])
@@ -98,7 +91,17 @@ fn question_header(line: &str) -> Option<Option<String>> {
         }
         rest = next;
     }
-    Some((!rest.is_empty()).then(|| rest.to_owned()))
+    if rest.is_empty() {
+        QuestionHeader::Blank
+    } else {
+        QuestionHeader::Named(rest.to_owned())
+    }
+}
+
+enum QuestionHeader {
+    NotHeader,
+    Blank,
+    Named(String),
 }
 
 /// Parses the agent's reply into the interpreted question and answer.
@@ -109,10 +112,19 @@ pub(super) fn parse_reply(raw: &str) -> (Option<String>, String) {
     let mut answer_lines = Vec::new();
     let mut found_header = false;
     for line in raw.lines() {
-        if !found_header && let Some(parsed) = question_header(line) {
-            found_header = true;
-            question = parsed;
-            continue;
+        if !found_header {
+            match question_header(line) {
+                QuestionHeader::Named(parsed) => {
+                    found_header = true;
+                    question = Some(parsed);
+                    continue;
+                }
+                QuestionHeader::Blank => {
+                    found_header = true;
+                    continue;
+                }
+                QuestionHeader::NotHeader => {}
+            }
         }
         answer_lines.push(line);
     }
@@ -253,50 +265,4 @@ pub fn build_prompt(
     prompt.push_str(&transcript_context(entries, metadata));
     prompt.push('\n');
     prompt
-}
-
-/// Applies a completed reply to a card, keeping the explicit question when
-/// the user stated one and otherwise using the agent's interpreted question.
-pub(super) fn apply_reply(
-    card: &mut Card,
-    explicit_question: Option<&str>,
-    raw: &str,
-) -> Result<(), Failure> {
-    let (parsed_question, answer) = parse_reply(raw);
-    let question = explicit_question
-        .map(str::trim)
-        .filter(|question| !question.is_empty())
-        .map(str::to_owned)
-        .or(parsed_question)
-        .or_else(|| card.question.clone());
-    card.question = question;
-    if answer.trim().is_empty() {
-        return Err(Failure::EmptyAnswer);
-    }
-    card.status = super::CardStatus::Complete { answer };
-    Ok(())
-}
-
-/// Loads the meeting's metadata from its manifest, falling back to the title
-/// the recording capsule knows while the manifest is being written.
-pub fn load_metadata(meeting_id: &str, fallback_title: &str) -> MeetingMetadata {
-    manifest_metadata(meeting_id).unwrap_or_else(|| MeetingMetadata {
-        title: fallback_title.to_owned(),
-        ..Default::default()
-    })
-}
-
-fn manifest_metadata(meeting_id: &str) -> Option<MeetingMetadata> {
-    if meeting_id.is_empty() || meeting_id.contains('/') || meeting_id.contains('\\') {
-        return None;
-    }
-    let root = crate::meeting::root().ok()?;
-    metadata_from_manifest_file(&root.join(meeting_id).join("manifest.json"))
-}
-
-/// Reads a meeting manifest's metadata when available.
-fn metadata_from_manifest_file(path: &Path) -> Option<MeetingMetadata> {
-    let bytes = std::fs::read(path).ok()?;
-    let manifest: crate::meeting::MeetingManifest = serde_json::from_slice(&bytes).ok()?;
-    Some(MeetingMetadata::from_manifest(&manifest))
 }

@@ -1,7 +1,7 @@
 //! Shared placement, header, and shell for the cards stacked beside the
 //! recording pill: Radar's alert card and the research card.
 
-use rune::{Color, Cursor, El, Tx, col, row, text};
+use rune::{Color, Cursor, El, TextStyle, Tx, col, row, text};
 use rune_kit::{Button, ButtonVariant};
 
 use super::super::controls::{CAPSULE, Paint, PushSize, status_dot};
@@ -17,17 +17,23 @@ pub(super) enum CardEmphasis {
     Secondary,
 }
 
+/// How a card header wraps long words: Radar keeps word wrapping while the
+/// research question breaks unbroken paths and URLs anywhere.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum HeaderWrap {
+    Words,
+    Anywhere,
+}
+
 /// Places a capsule's body in its window's corner, stacking any active
 /// Labs › Meeting radar alert card and Meeting research card quietly
 /// beside the recording pill or call-ended notice.
-pub(super) fn in_corner(p: Paint, capsule: &Capsule, body: El) -> El {
-    let recording = matches!(capsule.drawn(), Some(State::Recording { .. }));
-    let showing_research = matches!(
-        capsule.drawn(),
-        Some(State::Recording { .. } | State::CallEnded { .. })
-    );
+pub(super) fn in_corner(p: Paint, capsule: &Capsule, body: Option<El>) -> El {
+    let recording =
+        !capsule.research_only && matches!(capsule.drawn(), Some(State::Recording { .. }));
     let alert = recording.then(|| super::radar::card(p, capsule)).flatten();
-    let research = showing_research
+    let research = capsule
+        .shows_research_card()
         .then(|| super::research::card(p, capsule))
         .flatten();
     let column = col()
@@ -44,7 +50,7 @@ pub(super) fn in_corner(p: Paint, capsule: &Capsule, body: El) -> El {
         column
             .justify_start()
             .gap(8.0)
-            .child(body)
+            .children(body)
             .children(research)
             .children(alert)
     } else {
@@ -53,7 +59,7 @@ pub(super) fn in_corner(p: Paint, capsule: &Capsule, body: El) -> El {
             .gap(8.0)
             .children(alert)
             .children(research)
-            .child(body)
+            .children(body)
     }
 }
 
@@ -76,24 +82,25 @@ pub(super) fn card_header(
     header_key: &'static str,
     dot: Color,
     header: String,
+    font: TextStyle,
+    wrap: HeaderWrap,
 ) -> El {
+    let label = text(header)
+        .key(header_key)
+        .font(font)
+        .color(p.text())
+        .max_lines(2);
+    let label = match wrap {
+        HeaderWrap::Words => label.wrap(),
+        HeaderWrap::Anywhere => label.wrap_anywhere(),
+    };
     row()
         .key(row_key)
         .w_full()
         .gap(8.0)
         .center_y()
         .child(status_dot(dot))
-        .child(
-            text(header)
-                .key(header_key)
-                .font(p.strong())
-                .color(p.text())
-                .max_lines(2)
-                .wrap_anywhere()
-                .grow(1.0)
-                .min_w(0.0)
-                .a11y_hidden(),
-        )
+        .child(label.grow(1.0).min_w(0.0).a11y_hidden())
 }
 
 /// Dresses a card body in the capsule's card surface: plain base fill, border,

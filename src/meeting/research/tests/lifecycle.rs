@@ -219,7 +219,7 @@ fn dismiss_and_new_trigger_invalidate_older_card_updates() {
 }
 
 #[test]
-fn detector_cooldown_keys_the_normalized_phrase_and_question() {
+fn detector_cooldown_keys_the_normalized_phrase_ignoring_trailing_question() {
     let mut detector = Detector::new();
     let t0 = Instant::now();
     let seed = vec![mic(0, 1_000, "prime")];
@@ -239,7 +239,7 @@ fn detector_cooldown_keys_the_normalized_phrase_and_question() {
     assert_eq!(trigger.question.as_deref(), Some("at the billing decision"));
 
     // Different surrounding words and punctuation but the same normalized
-    // phrase/question are the repeated recognition the cooldown holds.
+    // phrase are the repeated recognition the cooldown holds.
     entries.push(mic(
         2_000,
         3_000,
@@ -250,10 +250,21 @@ fn detector_cooldown_keys_the_normalized_phrase_and_question() {
         None
     );
 
-    // A genuinely different trailing question is a new request.
+    // Revised or different trailing words within the cooldown do not refire.
     entries.push(mic(3_000, 4_000, "let me take a look at the launch date"));
+    assert_eq!(
+        detector.observe(&entries, DEFAULT_PHRASE, t0 + Duration::from_secs(2)),
+        None
+    );
+
+    // After the cooldown the next phrase occurrence triggers again.
+    entries.push(mic(4_000, 5_000, "let me take a look at the launch date"));
     let trigger = detector
-        .observe(&entries, DEFAULT_PHRASE, t0 + Duration::from_secs(2))
-        .expect("different question triggers");
+        .observe(
+            &entries,
+            DEFAULT_PHRASE,
+            t0 + TRIGGER_COOLDOWN + Duration::from_secs(1),
+        )
+        .expect("a later utterance triggers");
     assert_eq!(trigger.question.as_deref(), Some("at the launch date"));
 }

@@ -206,7 +206,10 @@ fn create_session_uses_the_latest_workspace_plan_agent_and_read_only_rules() {
     let body: Value = serde_json::from_slice(&received[1].1).unwrap();
     assert_eq!(body["title"], "Hex research · Design sync");
     assert_eq!(body["agent"], "plan");
-    assert_eq!(body["location"]["directory"], "/p/a");
+    assert_eq!(
+        body["location"]["directory"], "/p/b",
+        "latest activity max(viewed, updated): b at 300 beats a at 200"
+    );
     let rules = body["permissions"].as_array().unwrap();
     assert_eq!(rules[0]["action"], "*");
     assert_eq!(rules[0]["effect"], "deny");
@@ -271,7 +274,7 @@ fn create_session_refuses_when_read_only_enforcement_is_not_verified() {
         (
             "GET /api/session?order=desc&limit=50".into(),
             200,
-            r#"{"data":[],"cursor":{"previous":null,"next":null}}"#.into(),
+            r#"{"data":[{"id":"ses_ws","time":{"updated":1},"location":{"directory":"/p/a"}}],"cursor":{"previous":null,"next":null}}"#.into(),
         )
     };
     let created = || {
@@ -345,32 +348,29 @@ fn workspace_lookup_and_location_failures_surface_workspace_unavailable() {
     let deadline = Deadline::after(Duration::from_secs(30));
     let cancel = AtomicBool::new(false);
 
-    // Empty session list is the one case that omits location.
-    let (url, server) = serve(vec![
-        (
-            "GET /api/session?order=desc&limit=50".into(),
-            200,
-            r#"{"data":[],"cursor":{"previous":null,"next":null}}"#.into(),
-        ),
-        (
-            "POST /api/session".into(),
-            200,
-            r#"{"data":{"id":"ses_empty"}}"#.into(),
-        ),
-        verified_session("ses_empty"),
-    ]);
+    let (url, server) = serve(vec![(
+        "GET /api/session?order=desc&limit=50".into(),
+        200,
+        r#"{"data":[],"cursor":{"previous":null,"next":null}}"#.into(),
+    )]);
     let agent = OpenCodeAgent::new().with_service(fixture(&url));
     assert_eq!(
-        agent
-            .create_for("Hex research · Empty", deadline, &cancel)
-            .unwrap()
-            .as_str(),
-        "ses_empty"
+        agent.create_for("Hex research · Empty", deadline, &cancel),
+        Err(Failure::WorkspaceUnavailable)
     );
-    let received = server.join().unwrap();
-    assert_eq!(received.len(), 3);
-    let body: Value = serde_json::from_slice(&received[1].1).unwrap();
-    assert!(body.get("location").is_none());
+    assert_eq!(server.join().unwrap().len(), 1);
+
+    let (url, server) = serve(vec![(
+        "GET /api/session?order=desc&limit=50".into(),
+        200,
+        r#"{"data":[{"id":"ses_no_dir","time":{"updated":500},"location":{}}],"cursor":{"previous":null,"next":null}}"#.into(),
+    )]);
+    let agent = OpenCodeAgent::new().with_service(fixture(&url));
+    assert_eq!(
+        agent.create_for("Hex research · Missing directory", deadline, &cancel),
+        Err(Failure::WorkspaceUnavailable)
+    );
+    assert_eq!(server.join().unwrap().len(), 1);
 
     // Non-200 session lookup fails instead of creating an unscoped session.
     let (url, server) = serve(vec![(
@@ -417,7 +417,7 @@ fn workspace_lookup_and_location_failures_surface_workspace_unavailable() {
         (
             "GET /api/session?order=desc&limit=50".into(),
             200,
-            r#"{"data":[],"cursor":{"previous":null,"next":null}}"#.into(),
+            r#"{"data":[{"id":"ses_a","time":{"updated":100},"location":{"directory":"/p/a"}}],"cursor":{"previous":null,"next":null}}"#.into(),
         ),
         (
             "POST /api/session".into(),
@@ -944,7 +944,7 @@ fn session_start_and_post_session_request_failures_are_distinct() {
         (
             "GET /api/session?order=desc&limit=50".into(),
             200,
-            r#"{"data":[],"cursor":{"previous":null,"next":null}}"#.into(),
+            r#"{"data":[{"id":"ses_ws","time":{"updated":1},"location":{"directory":"/p/a"}}],"cursor":{"previous":null,"next":null}}"#.into(),
         ),
         ("POST /api/session".into(), 500, "nope".into()),
     ]);

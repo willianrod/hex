@@ -237,7 +237,7 @@ impl Pill {
         self.reconcile_locked(&mut model, inherit);
         drop(model);
         if let ControllerEvent::RecordingStarted { id, .. } = event {
-            self.tick(id.clone());
+            super::research::spawn_tick(self.clone(), id.clone());
         }
         retain
     }

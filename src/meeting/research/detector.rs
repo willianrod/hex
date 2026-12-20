@@ -86,22 +86,27 @@ impl Detector {
             candidates.extend(microphone.iter().map(|entry| (*entry, 0)));
         }
         let mut fired = None;
+        let mut fired_key = None;
+        let previous = self.last_fired.clone();
         for (entry, consumed) in candidates {
             for trigger in triggers_in_text(&entry.text, phrase)
                 .into_iter()
                 .skip(consumed)
             {
-                let key = cooldown_key(phrase, &trigger);
-                if self.last_fired.as_ref().is_some_and(|(last_key, last)| {
+                let key = cooldown_key(phrase);
+                if previous.as_ref().is_some_and(|(last_key, last)| {
                     *last_key == key && now.saturating_duration_since(*last) < TRIGGER_COOLDOWN
                 }) {
                     continue;
                 }
-                self.last_fired = Some((key, now));
+                fired_key = Some(key);
                 // A later trigger in the same poll batch supersedes an
                 // earlier one instead of being dropped with the consumed tail.
                 fired = Some(trigger);
             }
+        }
+        if let Some(key) = fired_key {
+            self.last_fired = Some((key, now));
         }
         self.tail = capture_tail(entries);
         fired
@@ -119,12 +124,12 @@ fn capture_tail(entries: &[TranscriptEntry]) -> Option<ProcessedTail> {
         })
 }
 
-/// Cooldown identity is the normalized matched phrase and its explicit
-/// question, so nearby wording around the same utterance cannot bypass it.
-fn cooldown_key(phrase: &str, trigger: &Trigger) -> String {
-    let mut parts: Vec<String> = words(phrase).into_iter().map(|word| word.key).collect();
-    if let Some(question) = trigger.question.as_deref() {
-        parts.extend(words(question).into_iter().map(|word| word.key));
-    }
-    parts.join(" ")
+/// Cooldown identity is the normalized matched phrase alone, so repeated
+/// recognition of the same utterance with revised trailing words stays held.
+fn cooldown_key(phrase: &str) -> String {
+    words(phrase)
+        .into_iter()
+        .map(|word| word.key)
+        .collect::<Vec<_>>()
+        .join(" ")
 }

@@ -125,8 +125,7 @@ struct Location<'a> {
 struct CreateBody<'a> {
     title: &'a str,
     agent: &'static str,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    location: Option<Location<'a>>,
+    location: Location<'a>,
     permissions: &'static [PermissionRule],
 }
 
@@ -322,6 +321,15 @@ fn map_missing(missing: Missing) -> Failure {
     }
 }
 
+/// Keeps cancellation and timeout distinct while mapping any other failure to
+/// the stage that raised it.
+fn remap_failure(failure: Failure, mapped: Failure) -> Failure {
+    match failure {
+        Failure::Cancelled | Failure::TimedOut => failure,
+        _ => mapped,
+    }
+}
+
 fn find_service(call: RequestContext<'_>) -> Result<Service, Failure> {
     if call.stopped() {
         return Err(Failure::Cancelled);
@@ -349,10 +357,7 @@ fn encode_body<T: Serialize>(value: &T) -> Result<Vec<u8>, Failure> {
     serde_json::to_vec(value).map_err(|_| Failure::RequestFailed)
 }
 
-fn resolve_workspace(
-    service: &Service,
-    call: RequestContext<'_>,
-) -> Result<Option<String>, Failure> {
+fn resolve_workspace(service: &Service, call: RequestContext<'_>) -> Result<String, Failure> {
     let response = send_request(
         service,
         "GET",
@@ -360,31 +365,30 @@ fn resolve_workspace(
         None,
         call,
     )
-    .map_err(|failure| match failure {
-        Failure::Cancelled | Failure::TimedOut => failure,
-        _ => Failure::WorkspaceUnavailable,
-    })?;
+    .map_err(|failure| remap_failure(failure, Failure::WorkspaceUnavailable))?;
     if response.status != 200 {
         return Err(Failure::WorkspaceUnavailable);
     }
     let sessions: SessionsResponse =
         serde_json::from_slice(&response.body).map_err(|_| Failure::WorkspaceUnavailable)?;
-    Ok(sessions
+    sessions
         .data
         .iter()
         .enumerate()
         .filter_map(|(index, session)| {
             session.directory().map(|directory| {
+                let activity = session.time.viewed.unwrap_or(0).max(session.time.updated);
                 (
-                    session.time.viewed.unwrap_or(0),
+                    activity,
                     session.time.updated,
                     std::cmp::Reverse(index),
                     directory,
                 )
             })
         })
-        .max_by_key(|(viewed, updated, index, _)| (*viewed, *updated, *index))
-        .map(|(_, _, _, directory)| directory.to_owned()))
+        .max_by_key(|(activity, updated, index, _)| (*activity, *updated, *index))
+        .map(|(_, _, _, directory)| directory.to_owned())
+        .ok_or(Failure::WorkspaceUnavailable)
 }
 
 fn create_session(
@@ -399,17 +403,14 @@ fn create_session(
     let body = CreateBody {
         title,
         agent: READ_ONLY_AGENT,
-        location: workspace.as_deref().map(|directory| Location { directory }),
+        location: Location {
+            directory: &workspace,
+        },
         permissions: READ_ONLY_PERMISSIONS,
     };
     let body = encode_body(&body).map_err(|_| Failure::SessionFailed)?;
-    let response =
-        send_request(&service, "POST", "/api/session", Some(&body), create).map_err(|failure| {
-            match failure {
-                Failure::Cancelled | Failure::TimedOut => failure,
-                _ => Failure::SessionFailed,
-            }
-        })?;
+    let response = send_request(&service, "POST", "/api/session", Some(&body), create)
+        .map_err(|failure| remap_failure(failure, Failure::SessionFailed))?;
     if response.status == 404 && body_has_tag(&response.body, "LocationNotFound") {
         return Err(Failure::WorkspaceUnavailable);
     }
@@ -445,12 +446,10 @@ fn verify_read_only(
     session: &SessionId,
     call: RequestContext<'_>,
 ) -> Result<(), Failure> {
-    let path = format!("/api/session/{session}");
-    let response =
-        send_request(service, "GET", &path, None, call).map_err(|failure| match failure {
-            Failure::Cancelled | Failure::TimedOut => failure,
-            _ => Failure::ReadOnlyUnverified,
-        })?;
+    let api = SessionApi::new(service, session, call);
+    let response = api
+        .get(&api.path(""))
+        .map_err(|failure| remap_failure(failure, Failure::ReadOnlyUnverified))?;
     if response.status != 200 {
         return Err(Failure::ReadOnlyUnverified);
     }
@@ -465,49 +464,86 @@ fn verify_read_only(
     }
 }
 
-/// Reads one JSON resource from a session, mapping missing sessions and
-/// failed or unparseable responses consistently.
-fn fetch_session_json<T: serde::de::DeserializeOwned>(
-    service: &Service,
-    path: &str,
-    call: RequestContext<'_>,
-) -> Result<T, Failure> {
-    let response = send_request(service, "GET", path, None, call)?;
-    if response.status == 404 {
-        return Err(Failure::SessionLost);
+/// One OpenCode session endpoint bundle shared by the read and prompt
+/// helpers.
+#[derive(Clone, Copy)]
+struct SessionApi<'a> {
+    service: &'a Service,
+    session: &'a SessionId,
+    call: RequestContext<'a>,
+}
+
+impl<'a> SessionApi<'a> {
+    const fn new(service: &'a Service, session: &'a SessionId, call: RequestContext<'a>) -> Self {
+        Self {
+            service,
+            session,
+            call,
+        }
     }
-    if !(200..300).contains(&response.status) {
-        return Err(Failure::RequestFailed);
+
+    fn path(&self, suffix: &str) -> String {
+        format!("/api/session/{}{suffix}", self.session)
     }
-    serde_json::from_slice(&response.body).map_err(|_| Failure::RequestFailed)
-}
 
-fn fetch_session_info(
-    service: &Service,
-    session: &SessionId,
-    call: RequestContext<'_>,
-) -> Result<SessionInfo, Failure> {
-    let path = format!("/api/session/{session}");
-    fetch_session_json::<SessionInfoResponse>(service, &path, call).map(|response| response.data)
-}
+    fn get(&self, path: &str) -> Result<opencode_service::Response, Failure> {
+        send_request(self.service, "GET", path, None, self.call)
+    }
 
-fn fetch_assistant_messages(
-    service: &Service,
-    session: &SessionId,
-    call: RequestContext<'_>,
-) -> Result<AssistantMessages, Failure> {
-    let path = format!("/api/session/{session}/message?order=desc&limit=8&type=assistant");
-    fetch_session_json(service, &path, call)
-}
+    /// Reads one JSON resource from a session, mapping missing sessions and
+    /// failed or unparseable responses consistently.
+    fn fetch_json<T: serde::de::DeserializeOwned>(&self, path: &str) -> Result<T, Failure> {
+        let response = self.get(path)?;
+        if response.status == 404 {
+            return Err(Failure::SessionLost);
+        }
+        if !(200..300).contains(&response.status) {
+            return Err(Failure::RequestFailed);
+        }
+        serde_json::from_slice(&response.body).map_err(|_| Failure::RequestFailed)
+    }
 
-fn fetch_baseline(
-    service: &Service,
-    session: &SessionId,
-    call: RequestContext<'_>,
-) -> Result<Baseline, Failure> {
-    let session_info = fetch_session_info(service, session, call)?;
-    let messages = fetch_assistant_messages(service, session, call)?;
-    Ok(Baseline::new(session_info, &messages))
+    fn info(&self) -> Result<SessionInfo, Failure> {
+        self.fetch_json::<SessionInfoResponse>(&self.path(""))
+            .map(|response| response.data)
+    }
+
+    fn assistant_messages(&self) -> Result<AssistantMessages, Failure> {
+        self.fetch_json(&self.path("/message?order=desc&limit=8&type=assistant"))
+    }
+
+    fn baseline(&self) -> Result<Baseline, Failure> {
+        let session_info = self.info()?;
+        let messages = self.assistant_messages()?;
+        Ok(Baseline::new(session_info, &messages))
+    }
+
+    fn wait(&self, baseline: &Baseline) -> Result<(), Failure> {
+        let path = format!("/api/experimental/session/{}/wait", self.session);
+        let response = send_request(self.service, "POST", &path, None, self.call)?;
+        match response.status {
+            200 | 204 => {
+                let info = self.info()?;
+                return completed_outcome(&info);
+            }
+            404 if body_has_tag(&response.body, "SessionNotFound") => {
+                return Err(Failure::SessionLost);
+            }
+            404 | 503 => {}
+            _ => return Err(Failure::RequestFailed),
+        }
+        loop {
+            let info = self.info()?;
+            if baseline.session.is_new_completion(&info) {
+                return completed_outcome(&info);
+            }
+            let left = self.call.remaining()?;
+            std::thread::sleep(left.min(POLL_INTERVAL));
+            if self.call.stopped() {
+                return Err(Failure::Cancelled);
+            }
+        }
+    }
 }
 
 fn completed_outcome(info: &SessionInfo) -> Result<(), Failure> {
@@ -516,38 +552,6 @@ fn completed_outcome(info: &SessionInfo) -> Result<(), Failure> {
         Some("interrupted") => Err(Failure::Cancelled),
         Some("succeeded") | None => Ok(()),
         Some(_) => Err(Failure::RequestFailed),
-    }
-}
-
-fn wait_for_session(
-    service: &Service,
-    session: &SessionId,
-    call: RequestContext<'_>,
-    baseline: &Baseline,
-) -> Result<(), Failure> {
-    let path = format!("/api/experimental/session/{session}/wait");
-    let response = send_request(service, "POST", &path, None, call)?;
-    match response.status {
-        200 | 204 => {
-            let info = fetch_session_info(service, session, call)?;
-            return completed_outcome(&info);
-        }
-        404 if body_has_tag(&response.body, "SessionNotFound") => {
-            return Err(Failure::SessionLost);
-        }
-        404 | 503 => {}
-        _ => return Err(Failure::RequestFailed),
-    }
-    loop {
-        let info = fetch_session_info(service, session, call)?;
-        if baseline.session.is_new_completion(&info) {
-            return completed_outcome(&info);
-        }
-        let left = call.remaining()?;
-        std::thread::sleep(left.min(POLL_INTERVAL));
-        if call.stopped() {
-            return Err(Failure::Cancelled);
-        }
     }
 }
 
@@ -584,6 +588,33 @@ fn extract_answer(messages: &AssistantMessages, baseline: &Baseline) -> Result<S
     }
 }
 
+fn ask_session(
+    agent: &OpenCodeAgent,
+    session: &SessionId,
+    prompt: &str,
+    request: RequestContext<'_>,
+) -> Result<String, Failure> {
+    request.remaining()?;
+    let service = agent.service(request)?;
+    let gate = request.prompt_gate();
+    request.remaining()?;
+    let api = SessionApi::new(&service, session, request);
+    let baseline = api.baseline()?;
+    let body = encode_body(&json!({ "text": prompt }))?;
+    let path = api.path("/prompt");
+    let response = send_request(&service, "POST", &path, Some(&body), request)?;
+    drop(gate);
+    if response.status == 404 {
+        return Err(Failure::SessionLost);
+    }
+    if !(200..300).contains(&response.status) {
+        return Err(Failure::RequestFailed);
+    }
+    api.wait(&baseline)?;
+    let messages = api.assistant_messages()?;
+    extract_answer(&messages, &baseline)
+}
+
 impl OpenCodeAgent {
     fn service(&self, call: RequestContext<'_>) -> Result<Service, Failure> {
         #[cfg(test)]
@@ -609,24 +640,7 @@ impl Agent for OpenCodeAgent {
         prompt: &str,
         request: RequestContext<'_>,
     ) -> Result<String, Failure> {
-        request.remaining()?;
-        let service = self.service(request)?;
-        let gate = request.prompt_gate();
-        request.remaining()?;
-        let baseline = fetch_baseline(&service, session, request)?;
-        let body = encode_body(&json!({ "text": prompt }))?;
-        let path = format!("/api/session/{session}/prompt");
-        let response = send_request(&service, "POST", &path, Some(&body), request)?;
-        drop(gate);
-        if response.status == 404 {
-            return Err(Failure::SessionLost);
-        }
-        if !(200..300).contains(&response.status) {
-            return Err(Failure::RequestFailed);
-        }
-        wait_for_session(&service, session, request, &baseline)?;
-        let messages = fetch_assistant_messages(&service, session, request)?;
-        extract_answer(&messages, &baseline)
+        ask_session(self, session, prompt, request)
     }
 
     fn interrupt(&self, session: &SessionId) {
