@@ -700,26 +700,30 @@ pub(super) fn meetings_settings(ui: &Ui, p: Paint, layer: &mut Vec<El>) -> Vec<E
     if meetings.enabled {
         sections.push(call_start_section(ui, p, layer));
         sections.push(section(p, "recording", tr("Recording"), recording));
-        sections.push(section(p, "after-meeting", tr("After a meeting"), after));
-        if Feature::MeetingResearch.on(&ui.settings) && !opencode_managed() {
-            let mut research: Vec<El> = vec![research_workspace_row(ui, p)];
+        if super::feature_shown(ui, Feature::MeetingResearch) {
+            let mut research = super::meetings::research_settings::rows(ui, p);
+            research.push(research_workspace_row(ui, p).into());
             if let Some(error) = &ui.platform.research_workspace_error {
-                research.push(note("meeting-research-workspace-error", error, p.danger()));
+                research.push(note("meeting-research-workspace-error", error, p.danger()).into());
             }
             if research_model_shown(ui) {
                 research.extend(
                     super::models::rows(ui, p, super::models::Target::ResearchModel, layer)
                         .into_iter()
-                        .map(super::controls::nested),
+                        .map(|row| super::controls::nested(row).into()),
                 );
-                research.extend(super::models::unavailable(
-                    ui,
-                    p,
-                    crate::desktop::opencode_catalog::OpenCodeFeature::MeetingResearch,
-                ));
+                research.extend(
+                    super::models::unavailable(
+                        ui,
+                        p,
+                        crate::desktop::opencode_catalog::OpenCodeFeature::MeetingResearch,
+                    )
+                    .map(Into::into),
+                );
             }
             sections.push(section(p, "meeting-research", tr("Research"), research));
         }
+        sections.push(section(p, "after-meeting", tr("After a meeting"), after));
         sections.push(section(p, "meeting-export", tr("Export"), export));
     }
     sections
@@ -956,9 +960,7 @@ pub(super) fn summary_model_shown(ui: &Ui) -> bool {
 /// while Labs › Meeting research is on. The window reads the OpenCode catalog
 /// only while it does.
 pub(super) fn research_model_shown(ui: &Ui) -> bool {
-    meeting_model_settings_shown(ui)
-        && Feature::MeetingResearch.on(&ui.settings)
-        && !opencode_managed()
+    meeting_model_settings_shown(ui) && super::feature_shown(ui, Feature::MeetingResearch)
 }
 
 /// What a meeting settings model row says about a saved `provider/model` it

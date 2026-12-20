@@ -1031,6 +1031,8 @@ pub(super) fn hotkey_key(target: ShortcutTarget) -> &'static str {
         #[cfg(target_os = "macos")]
         ShortcutTarget::Translate => "translate-hotkey",
         ShortcutTarget::Meeting => "meeting-hotkey",
+        #[cfg(target_os = "macos")]
+        ShortcutTarget::MeetingResearch => "meeting-research-hotkey",
         // Settings keeps at most four rows, so every one has its own key.
         #[cfg(target_os = "macos")]
         ShortcutTarget::ExtraDictation(index) => EXTRA_HOTKEY_KEYS
@@ -1438,6 +1440,53 @@ mod erase_tests {
         assert!(!chord.is_bare_erase());
         record(&mut ui, ShortcutTarget::PasteLast, Ok(chord.clone()));
         assert_eq!(ui.settings.paste_last_hotkey, Some(chord));
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn meeting_research_shortcut_requires_a_key_saves_and_clears_on_plain_erase() {
+        let mut ui = recording(ShortcutTarget::MeetingResearch);
+        ui.settings.meetings.enabled = true;
+        ui.settings.labs.meeting_research = true;
+        record(
+            &mut ui,
+            ShortcutTarget::MeetingResearch,
+            Ok(HotkeyBinding {
+                modifiers: HotkeyModifiers::control_option(),
+                key: None,
+            }),
+        );
+        assert_eq!(ui.settings.meetings.research_hotkey, None);
+
+        let chord = HotkeyBinding {
+            modifiers: HotkeyModifiers::control_option(),
+            key: Some(crate::app_settings::HotkeyKey {
+                code: 15,
+                label: "R".into(),
+            }),
+        };
+        record(&mut ui, ShortcutTarget::MeetingResearch, Ok(chord.clone()));
+        assert_eq!(ui.settings.meetings.research_hotkey, Some(chord.clone()));
+
+        begin_capture(&mut ui, ShortcutTarget::MeetingResearch);
+        record(
+            &mut ui,
+            ShortcutTarget::MeetingResearch,
+            Ok(erase(HotkeyModifiers::default())),
+        );
+        assert_eq!(ui.settings.meetings.research_hotkey, None);
+
+        // A chord another active shortcut already owns is refused.
+        ui.settings.dictation_hotkey = chord.clone();
+        record(&mut ui, ShortcutTarget::MeetingResearch, Ok(chord));
+        assert_eq!(ui.settings.meetings.research_hotkey, None);
+        assert!(matches!(
+            ui.capture,
+            Capture::Listening {
+                message: Some(_),
+                ..
+            }
+        ));
     }
 
     #[test]

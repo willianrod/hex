@@ -5783,6 +5783,109 @@ fn the_meeting_shortcut_matches_only_when_installed_and_withdraws_a_provisional_
     assert!(!on.is_recording());
 }
 
+/// The research shortcut is consumed only while the lab is on and a meeting
+/// is actively recording; outside that it never steals a chord from the app
+/// or cancels a dictation.
+#[test]
+fn meeting_research_shortcut_is_inert_outside_recording_or_lab_off() {
+    static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    struct Reset;
+    impl Drop for Reset {
+        fn drop(&mut self) {
+            crate::app_settings::install_test_hotkeys(RuntimeHotkeys::default());
+        }
+    }
+    let _lock = LOCK.lock().unwrap_or_else(|error| error.into_inner());
+    let _reset = Reset;
+    let code = 15;
+    let flags = crate::app_settings::CONTROL_KEY_MASK | SHIFT_KEY_MASK;
+    let binding = RuntimeHotkey {
+        modifiers: crate::app_settings::modifiers_from_flags(flags),
+        key_code: Some(code),
+    };
+    crate::app_settings::install_test_hotkeys(RuntimeHotkeys {
+        meeting_research: Some(binding),
+        ..RuntimeHotkeys::default()
+    });
+    let down = InputEvent::Key {
+        code,
+        down: true,
+        flags,
+    };
+    let up = InputEvent::Key {
+        code,
+        down: false,
+        flags,
+    };
+
+    // Idle: the runtime hotkey is masked, the chord reaches the app, and a
+    // locked dictation stays recording.
+    assert_eq!(
+        crate::app_settings::runtime_hotkeys().meeting_research,
+        None
+    );
+    let mut suppression = ShortcutSuppression::default();
+    assert!(!suppression.process_all(down, crate::app_settings::runtime_hotkeys(), true, false));
+    assert!(is_chord_evidence(
+        code,
+        flags,
+        crate::app_settings::runtime_hotkeys()
+    ));
+    let now = capture_time();
+    let mut dictation = DictationHotkey::new(now, false, option_binding());
+    assert!(dictation.lock());
+    assert_eq!(dictation.process(down, now), None);
+    assert!(
+        dictation.is_recording(),
+        "idle research never cancels dictation"
+    );
+    assert_eq!(
+        meeting_research_action(down, crate::app_settings::runtime_hotkeys()),
+        None
+    );
+
+    // An active recording makes the chord Hex's, but the lab being off keeps
+    // the research action inert.
+    let recording = crate::meeting::active::test_recording();
+    assert!(
+        crate::app_settings::runtime_hotkeys()
+            .meeting_research
+            .is_some()
+    );
+    assert!(!is_chord_evidence(
+        code,
+        flags,
+        crate::app_settings::runtime_hotkeys()
+    ));
+    let mut suppression = ShortcutSuppression::default();
+    assert!(suppression.process_all(down, crate::app_settings::runtime_hotkeys(), true, false));
+    assert!(suppression.process_all(up, crate::app_settings::runtime_hotkeys(), true, false));
+    assert_eq!(
+        meeting_research_action(down, crate::app_settings::runtime_hotkeys()),
+        None,
+        "the shortcut is inert while the lab is off"
+    );
+    assert_eq!(dictation.process(down, now), None);
+    assert!(dictation.is_recording(), "lab off never cancels dictation");
+
+    let _lab = crate::meeting::research::LabGuard::enable();
+    assert_eq!(
+        meeting_research_action(down, crate::app_settings::runtime_hotkeys()),
+        Some(HotkeyAction::MeetingResearch)
+    );
+
+    // Stopping the recording makes it inert again.
+    drop(recording);
+    assert_eq!(
+        crate::app_settings::runtime_hotkeys().meeting_research,
+        None
+    );
+    assert_eq!(
+        meeting_research_action(down, crate::app_settings::runtime_hotkeys()),
+        None
+    );
+}
+
 #[test]
 fn a_switch_press_never_strands_a_capture() {
     static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());

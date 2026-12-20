@@ -6,55 +6,57 @@ use rune_kit::TextInput;
 use super::super::Ui;
 use super::super::controls::{Paint, icon_row};
 use super::super::icons;
+use super::draft::Draft;
 use crate::desktop::i18n::tr;
 use crate::meeting::radar::{format_terms_input, parse_terms_input};
 
 const TERMS_INPUT_WIDTH: f32 = 200.0;
 
+/// The radar watch terms draft.
 #[derive(Default)]
-pub(in crate::rune_ui) struct RadarTermsDraft {
-    pub(in crate::rune_ui) edit: TextEdit,
-    synced: bool,
-}
+pub(in crate::rune_ui) struct RadarTermsDraft(Draft);
 
 impl RadarTermsDraft {
     #[cfg(test)]
     pub(in crate::rune_ui) fn new(terms: &[String]) -> Self {
-        Self {
-            edit: TextEdit::new(format_terms_input(terms)),
-            synced: true,
-        }
+        Self(Draft::initialized(&format_terms_input(terms)))
     }
 
     pub(in crate::rune_ui) fn sync(&mut self, terms: &[String]) {
-        self.edit = TextEdit::new(format_terms_input(terms));
-        self.synced = true;
+        self.0.sync(&format_terms_input(terms));
     }
 
     pub(in crate::rune_ui) fn rebase(&mut self, before: &[String], after: &[String]) {
-        if !self.synced || parse_terms_input(&self.edit.text) == *before {
-            self.sync(after);
-        }
+        self.0.rebase(
+            |text| parse_terms_input(text) == *before,
+            &format_terms_input(after),
+        );
     }
 
     pub(in crate::rune_ui) fn project(&self) -> Option<Vec<String>> {
-        self.synced.then(|| parse_terms_input(&self.edit.text))
+        self.0.project(|text| Some(parse_terms_input(text)))
     }
 
     pub(in crate::rune_ui) fn dirty(&self, saved: &[String]) -> bool {
-        self.synced && parse_terms_input(&self.edit.text) != *saved
+        self.0
+            .dirty_if(|text| parse_terms_input(text).as_slice() != saved)
+    }
+
+    fn edit(&self) -> &TextEdit {
+        self.0.edit()
+    }
+
+    fn on_edit(&mut self) -> &mut TextEdit {
+        self.0.on_edit()
     }
 }
 
 pub(in crate::rune_ui) fn row(ui: &Ui, p: Paint) -> El {
-    let input = TextInput::new(&ui.meetings.radar_terms.edit)
+    let input = TextInput::new(ui.meetings.radar_terms.edit())
         .label(tr("Watch terms"))
         .placeholder(tr("Alex, Phoenix"))
         .width(Some(TERMS_INPUT_WIDTH))
-        .on_edit(|ui: &mut Ui| {
-            ui.meetings.radar_terms.synced = true;
-            &mut ui.meetings.radar_terms.edit
-        })
+        .on_edit(|ui: &mut Ui| ui.meetings.radar_terms.on_edit())
         .build(p.k)
         .key("meeting-radar-terms");
     icon_row(
@@ -81,11 +83,11 @@ mod tests {
     fn radar_terms_draft_syncs_projects_and_rebases_cleanly() {
         let saved = vec!["Alex".to_owned(), "Phoenix".to_owned()];
         let mut draft = RadarTermsDraft::new(&saved);
-        assert_eq!(draft.edit.text, "Alex, Phoenix");
+        assert_eq!(draft.edit().text, "Alex, Phoenix");
         assert!(!draft.dirty(&saved));
         assert_eq!(draft.project(), Some(saved.clone()));
 
-        draft.edit = TextEdit::new("Sam,  Phoenix , sam");
+        *draft.on_edit() = TextEdit::new("Sam,  Phoenix , sam");
         assert!(draft.dirty(&saved));
         assert_eq!(
             draft.project(),
@@ -95,12 +97,12 @@ mod tests {
         // External save while dirty preserves user's unsaved typing.
         let external = vec!["Jordan".to_owned()];
         draft.rebase(&saved, &external);
-        assert_eq!(draft.edit.text, "Sam,  Phoenix , sam");
+        assert_eq!(draft.edit().text, "Sam,  Phoenix , sam");
 
         // Once committed, rebase normalizes the field.
         let committed = vec!["Sam".to_owned(), "Phoenix".to_owned()];
         draft.rebase(&committed, &committed);
-        assert_eq!(draft.edit.text, "Sam, Phoenix");
+        assert_eq!(draft.edit().text, "Sam, Phoenix");
         assert!(!draft.dirty(&committed));
     }
 

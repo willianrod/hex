@@ -1982,6 +1982,102 @@ mod tests {
     }
 
     #[test]
+    fn meeting_research_trigger_settings_validate_phrase_and_hotkey_in_cli() {
+        let settings = AppSettings {
+            meetings: crate::app_settings::MeetingSettings {
+                enabled: true,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        assert_eq!(
+            get(&settings, "meetings.research_phrase").unwrap()[0].value,
+            Value::String(crate::meeting::research::DEFAULT_PHRASE.into())
+        );
+        let phrase = apply(
+            &settings,
+            "meetings.research_phrase",
+            "  check the docs ",
+            &rules(),
+        )
+        .unwrap()
+        .settings;
+        assert_eq!(phrase.meetings.research_phrase, "check the docs");
+        assert_eq!(
+            get(&phrase, "meetings.research_phrase").unwrap()[0].value,
+            Value::String("check the docs".into())
+        );
+        for (raw, reason) in [
+            ("rewrite", "two words"),
+            ("a b c", "six letters"),
+            ("", "two words"),
+        ] {
+            let error = apply(&phrase, "meetings.research_phrase", raw, &rules()).unwrap_err();
+            assert_eq!(error.code, "invalid-value", "{raw}");
+            assert!(error.message.contains(reason), "{raw}: {}", error.message);
+        }
+        assert_eq!(
+            phrase.meetings.research_phrase, "check the docs",
+            "a refused draft leaves the saved phrase"
+        );
+
+        let enabled = apply(&phrase, "labs.meeting_research", "on", &rules())
+            .unwrap()
+            .settings;
+        assert!(enabled.labs.meeting_research);
+        assert_eq!(
+            get(&enabled, "meetings.research_hotkey").unwrap()[0].value,
+            Value::Null
+        );
+        let bound = apply(
+            &enabled,
+            "meetings.research_hotkey",
+            "ctrl+shift+r",
+            &rules(),
+        )
+        .unwrap()
+        .settings;
+        assert_eq!(
+            get(&bound, "meetings.research_hotkey").unwrap()[0].value,
+            Value::String("control+shift+r".into())
+        );
+        assert!(
+            bound
+                .meetings
+                .research_hotkey
+                .as_ref()
+                .is_some_and(|binding| binding.key.is_some())
+        );
+        let cleared = apply(&bound, "meetings.research_hotkey", "none", &rules())
+            .unwrap()
+            .settings;
+        assert_eq!(cleared.meetings.research_hotkey, None);
+
+        let taken = apply(&enabled, "paste_last_hotkey", "ctrl+shift+r", &rules())
+            .unwrap()
+            .settings;
+        let conflict =
+            apply(&taken, "meetings.research_hotkey", "ctrl+shift+r", &rules()).unwrap_err();
+        assert_eq!(conflict.code, "shortcut-in-use");
+        let host_rules = ShortcutRules {
+            rule: crate::rune_ui::shortcut_rules().rule,
+            ..rules()
+        };
+        assert_eq!(
+            apply(
+                &enabled,
+                "meetings.research_hotkey",
+                "ctrl+shift",
+                &host_rules
+            )
+            .unwrap_err()
+            .code,
+            "invalid-value",
+            "modifier-only research shortcut is refused"
+        );
+    }
+
+    #[test]
     fn settings_read_by_key_and_prefix() {
         let settings = AppSettings::default();
         let all = list(&settings);

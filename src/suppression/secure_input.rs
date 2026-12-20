@@ -108,6 +108,8 @@ enum Target {
     ModelSwitch,
     /// Labs › Meeting shortcut.
     Meeting,
+    /// Labs › Meeting research shortcut.
+    MeetingResearch,
     /// Labs › Translate's hold shortcut.
     Translate,
     #[cfg_attr(not(hex_capture), allow(dead_code))]
@@ -133,6 +135,7 @@ impl Target {
             Self::PasteLast => "paste-last",
             Self::ModelSwitch => "model-switch",
             Self::Meeting => "meeting",
+            Self::MeetingResearch => "meeting-research",
             Self::Translate => "translate",
             Self::Screenshot => "screenshot",
             Self::ScreenshotArea => "screenshot-area",
@@ -199,6 +202,7 @@ fn chords(hotkeys: RuntimeHotkeys, screenshots: ScreenshotHotkeys) -> Vec<Chord>
         (Target::PasteLast, hotkeys.paste_last),
         (Target::ModelSwitch, hotkeys.model_switch),
         (Target::Meeting, hotkeys.meeting),
+        (Target::MeetingResearch, hotkeys.meeting_research),
         (Target::Translate, hotkeys.translate),
         (Target::Screenshot, screenshots.shot),
         (Target::ScreenshotArea, screenshots.area),

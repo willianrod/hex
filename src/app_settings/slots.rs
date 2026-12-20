@@ -26,6 +26,8 @@ pub enum HotkeySlot {
     ModelSwitch,
     /// Labs › Meeting shortcut.
     Meeting,
+    /// Labs › Meeting research's global trigger shortcut (macOS).
+    MeetingResearch,
     /// Labs › More dictation shortcuts (macOS): row `index`'s binding.
     ExtraDictation(usize),
     /// Labs › Terminal paste shortcut (Windows, Linux).
@@ -151,6 +153,15 @@ impl HotkeySlot {
                     && crate::labs::Feature::MeetingShortcut.saved_on(s)
                     && s.meetings.hotkey.as_ref().is_some_and(|b| b.key.is_some())
             },
+        },
+        SlotDescriptor {
+            slot: Self::MeetingResearch,
+            key: "meetings.research_hotkey",
+            get: |s| s.meetings.research_hotkey.as_ref(),
+            set: |s, b| s.meetings.research_hotkey = Some(b),
+            reset: |s| s.meetings.research_hotkey = None,
+            clear: Some(|s| s.meetings.research_hotkey = None),
+            reserved_against: |s, _| s.meeting_research_shortcut_reserved(),
         },
         SlotDescriptor {
             slot: Self::TypedText,
@@ -413,6 +424,9 @@ impl AppSettings {
                 .active_model_switch_hotkey()
                 .map(HotkeyBinding::runtime),
             meeting: self.active_meeting_hotkey().map(HotkeyBinding::runtime),
+            meeting_research: self
+                .active_meeting_research_hotkey()
+                .map(HotkeyBinding::runtime),
             translate: self.active_translate_hotkey().map(HotkeyBinding::runtime),
             extra_dictation: std::array::from_fn(|index| {
                 self.active_extra_dictation_hotkey(index)

@@ -631,20 +631,28 @@ fn meetings(ui: &Ui, c: &mut Catalog) {
             .about(tr("Start or stop recording a meeting"))
             .keywords("meeting shortcut hotkey keybind record");
     }
-    if caps.os == platform::Os::Macos || !platform_settings::opencode_managed() {
-        c.add(m, "meeting-summaries", after, tr_both("Summaries"))
-            .about(tr("After a meeting"))
-            .keywords("summary notes ai opencode apple intelligence titles");
-    }
-    if on
-        && ui.settings.meetings.summaries == MeetingSummaries::OpenCode
-        && !platform_settings::opencode_managed()
-    {
-        c.add(m, "meeting-summary-model", after, tr_both("Model"))
-            .keywords("summary model opencode ai llm");
-    }
-    if on && Feature::MeetingResearch.on(&ui.settings) && !platform_settings::opencode_managed() {
+    if on && super::super::feature_shown(ui, Feature::MeetingResearch) {
         let research = Some(tr("Research"));
+        c.add(
+            m,
+            "meeting-research-phrase-row",
+            research,
+            tr_both("Research phrase"),
+        )
+        .about(tr(
+            "Say this on your microphone during a meeting to start research",
+        ))
+        .keywords("meeting research trigger phrase spoken opencode");
+        if ui.records_shortcuts() {
+            c.add(
+                m,
+                "meeting-research-shortcut",
+                research,
+                tr_both("Shortcut"),
+            )
+            .about(tr("Start research during a recording"))
+            .keywords("meeting research shortcut hotkey keybind trigger");
+        }
         c.add(
             m,
             "meeting-research-workspace",
@@ -663,6 +671,18 @@ fn meetings(ui: &Ui, c: &mut Catalog) {
         )
         .about(tr("OpenCode's default model"))
         .keywords("research model opencode ai llm");
+    }
+    if caps.os == platform::Os::Macos || !platform_settings::opencode_managed() {
+        c.add(m, "meeting-summaries", after, tr_both("Summaries"))
+            .about(tr("After a meeting"))
+            .keywords("summary notes ai opencode apple intelligence titles");
+    }
+    if on
+        && ui.settings.meetings.summaries == MeetingSummaries::OpenCode
+        && !platform_settings::opencode_managed()
+    {
+        c.add(m, "meeting-summary-model", after, tr_both("Model"))
+            .keywords("summary model opencode ai llm");
     }
     c.add(m, "meeting-retention", after, tr_both("Keep meetings"))
         .about(tr("Retention"))

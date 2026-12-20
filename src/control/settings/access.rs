@@ -70,6 +70,14 @@ fn recording_setting_on_os(name: &str, env: &Environment<'_>) -> bool {
         && (env.feature_on_os)(Feature::ScreenRecording)
 }
 
+/// Settings keys that follow their Labs feature's OS availability: the
+/// feature's own switch (`labs.*`) and its companion keys, except Screenshots'
+/// still-image keys, which the shared recording-folder check below handles.
+fn follows_feature_os(feature: Feature, name: &str) -> bool {
+    name.starts_with("labs.")
+        || (feature != Feature::Screenshots && feature.extra_settings_keys().contains(&name))
+}
+
 fn unsupported(key: &Key, env: &Environment<'_>) -> Option<ControlError> {
     let name = key.key;
     let feature = Feature::for_settings_key(name);
@@ -78,18 +86,7 @@ fn unsupported(key: &Key, env: &Environment<'_>) -> Option<ControlError> {
     {
         "belongs to a Labs feature that only dev builds have".to_owned()
     } else if let Some(feature) = feature
-        && (name.starts_with("labs.")
-            || matches!(
-                name,
-                "capture.replay_hotkey"
-                    | "meetings.hotkey"
-                    | "meetings.research_workspace"
-                    | "meetings.research_model"
-                    | "translate_hotkey"
-                    | "translate_target"
-                    | "translate_speak"
-            )
-            || feature == Feature::ScreenRecording)
+        && follows_feature_os(feature, name)
         && !(env.feature_on_os)(feature)
     {
         "belongs to a Labs feature this OS doesn't have".to_owned()
@@ -273,15 +270,8 @@ mod tests {
                             );
                         }
                         for key in keys().filter(|key| {
-                            key.key.starts_with("labs.")
-                                || matches!(
-                                    key.key,
-                                    "capture.replay_hotkey"
-                                        | "meetings.hotkey"
-                                        | "translate_hotkey"
-                                        | "translate_target"
-                                        | "translate_speak"
-                                )
+                            Feature::for_settings_key(key.key)
+                                .is_some_and(|feature| follows_feature_os(feature, key.key))
                         }) {
                             if let Some(feature) = Feature::for_settings_key(key.key)
                                 && (!features(feature) || !feature.audience().reaches(dev_build))

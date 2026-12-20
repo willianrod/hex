@@ -19,6 +19,7 @@ struct ProcessedTail {
 /// trigger in each observed batch.
 pub struct Detector {
     initialized: bool,
+    phrase: Option<String>,
     tail: Option<ProcessedTail>,
     last_fired: Option<(String, Instant)>,
 }
@@ -33,6 +34,7 @@ impl Detector {
     pub fn new() -> Self {
         Self {
             initialized: false,
+            phrase: None,
             tail: None,
             last_fired: None,
         }
@@ -58,10 +60,24 @@ impl Detector {
         phrase: &str,
         now: Instant,
     ) -> Option<Trigger> {
+        let accepted =
+            crate::dictation::voice_prompt::accepted_phrase_or(phrase, super::DEFAULT_PHRASE);
         if !self.initialized {
             self.prime(entries);
+            self.phrase = Some(accepted);
             return None;
         }
+        if self.phrase.as_deref().is_none() {
+            self.phrase = Some(accepted.clone());
+        } else if self.phrase.as_deref() != Some(accepted.as_str()) {
+            // A changed phrase starts from the current transcript edge, so
+            // speech from before the edit is never matched with the new words.
+            self.phrase = Some(accepted);
+            self.tail = capture_tail(entries);
+            self.last_fired = None;
+            return None;
+        }
+        let phrase = self.phrase.as_deref().unwrap_or(&accepted);
         let microphone: Vec<&TranscriptEntry> = entries
             .iter()
             .filter(|entry| entry.source == MeetingSource::Microphone)

@@ -449,6 +449,7 @@ pub(super) fn validate_hotkey(
         ShortcutTarget::PasteLast
             | ShortcutTarget::ModelSwitch
             | ShortcutTarget::Meeting
+            | ShortcutTarget::MeetingResearch
             | ShortcutTarget::Cancel
             | ShortcutTarget::Screenshot
             | ShortcutTarget::ScreenshotArea

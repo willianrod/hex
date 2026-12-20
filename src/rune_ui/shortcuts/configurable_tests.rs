@@ -552,6 +552,38 @@ fn wayland_portal_grants_override_saved_keys_and_hide_cancel() {
 }
 
 #[test]
+fn meeting_research_shortcut_row_follows_lab_meetings_and_platform() {
+    let mut settings = keyed_settings();
+    settings.meetings.enabled = true;
+    settings.labs.meeting_research = true;
+    settings.meetings.research_hotkey = Some(binding("r"));
+    let rows = catalogue(&mac(settings.clone()));
+    assert_eq!(
+        get(&rows, "Start research during a recording").keys,
+        binding("r").keycaps()
+    );
+    for caps in [Capabilities::LINUX, Capabilities::WINDOWS] {
+        let rows = catalogue(&ui_for(
+            caps,
+            DesktopShortcuts::Registered,
+            settings.clone(),
+        ));
+        assert!(find(&rows, "Start research during a recording").is_none());
+    }
+    settings.meetings.enabled = false;
+    let rows = catalogue(&mac(settings.clone()));
+    assert!(find(&rows, "Start research during a recording").is_none());
+    settings.meetings.enabled = true;
+    settings.labs.meeting_research = false;
+    let rows = catalogue(&mac(settings.clone()));
+    assert!(find(&rows, "Start research during a recording").is_none());
+    settings.labs.meeting_research = true;
+    let _stable = crate::dev_build::pretend_stable();
+    let rows = catalogue(&mac(settings));
+    assert!(find(&rows, "Start research during a recording").is_none());
+}
+
+#[test]
 fn commands_mode_has_no_configurable_shortcuts() {
     let settings = keyed_settings();
     let ui = ui_for(Capabilities::LINUX, DesktopShortcuts::Commands, settings);

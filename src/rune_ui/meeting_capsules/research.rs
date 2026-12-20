@@ -293,6 +293,7 @@ pub(super) struct ResearchWiring {
     controller: Option<Controller>,
     installed: bool,
     lab_on: bool,
+    prepared: bool,
 }
 
 impl ResearchWiring {
@@ -301,58 +302,83 @@ impl ResearchWiring {
     /// controller once on the on-to-off transition.
     pub(super) fn sync(&mut self, pill: &Pill, lab_on: bool, stopping: bool) {
         if stopping {
-            if let Some(current) = self.controller.take() {
-                current.halt();
-            }
-        } else if self.lab_on
+            self.stop(pill);
+            return;
+        }
+        if self.lab_on
             && !lab_on
             && let Some(current) = &self.controller
         {
             current.lab_off();
+            self.prepared = false;
         }
         self.lab_on = lab_on;
-        if !lab_on || stopping {
+        if !lab_on {
             self.uninstall(pill);
         }
     }
 
+    /// Creates the controller and makes it the shortcut target as the
+    /// recording starts, before the first transcript read, so the research
+    /// shortcut works immediately rather than after a tick or read.
+    pub(super) fn prepare(&mut self, pill: &Pill, meeting_id: &str) {
+        self.ensure_installed(pill, meeting_id);
+        if !self.prepared
+            && let Some(current) = &self.controller
+        {
+            let metadata = load_metadata(meeting_id, &pill.title());
+            current.prepare(meeting_id, &metadata);
+            self.prepared = true;
+        }
+        if let Some(current) = &self.controller {
+            current.activate_shortcut();
+        }
+    }
+
     /// Feeds one transcript observation while the lab is on and the
-    /// recording is live.
+    /// recording is live. The first transcript baselines the detector without
+    /// evaluating old speech, as a newly attached observation always has.
     pub(super) fn observe(
         &mut self,
         pill: &Pill,
         meeting_id: &str,
-        entries: &[crate::meeting::TranscriptEntry],
+        entries: &Arc<[crate::meeting::TranscriptEntry]>,
     ) {
-        let mut fresh = false;
+        if !self.prepared {
+            self.prepare(pill, meeting_id);
+        }
+        self.ensure_installed(pill, meeting_id);
+        if let Some(current) = &self.controller {
+            let metadata = load_metadata(meeting_id, &pill.title());
+            current.observe_shared(meeting_id, Arc::clone(entries), &metadata, Instant::now());
+            current.activate_shortcut();
+        }
+    }
+
+    fn ensure_installed(&mut self, pill: &Pill, meeting_id: &str) {
         if self.controller.is_none() {
             let current = Controller::new(
                 Arc::new(OpenCodeAgent::new()),
                 card_callback(pill.handle.clone(), pill.panel.clone()),
             );
-            current.prime(meeting_id, entries);
             pill.research
                 .install(current.clone(), meeting_id, current.generation());
             self.controller = Some(current);
             self.installed = true;
-            fresh = true;
-        }
-        if !self.installed
+            self.prepared = false;
+        } else if !self.installed
             && let Some(current) = &self.controller
         {
             pill.research
                 .install(current.clone(), meeting_id, current.generation());
             self.installed = true;
-        }
-        if !fresh && let Some(current) = &self.controller {
-            let metadata = load_metadata(meeting_id, &pill.title());
-            current.observe(meeting_id, entries, &metadata, Instant::now());
         }
     }
 
     /// Tears down the controller and card when the recording loop exits.
     pub(super) fn stop(&mut self, pill: &Pill) {
         self.uninstall(pill);
+        self.prepared = false;
         if let Some(controller) = self.controller.take() {
             controller.halt();
         }
@@ -381,6 +407,8 @@ fn reads_live_transcript(lab_on: bool, indicator: bool) -> bool {
 /// indicator setting, reads the in-call transcript off the main thread when
 /// the indicator or research lab needs it, drives Radar and research only
 /// while their labs are on, and tears research down when the recording stops.
+/// The first tick runs immediately so recording research and its shortcut are
+/// ready as soon as the recording starts.
 pub(super) fn spawn_tick(pill: Pill, id: String) {
     std::thread::spawn(move || {
         let mut reader = crate::meeting::TranscriptReader::default();
@@ -388,71 +416,95 @@ pub(super) fn spawn_tick(pill: Pill, id: String) {
         let mut research = ResearchWiring::default();
         let mut fitted_labs = WindowLabs::current();
         while pill.records(&id) {
+            tick(
+                &pill,
+                &id,
+                &mut reader,
+                &mut radar_session,
+                &mut research,
+                &mut fitted_labs,
+            );
+            if !pill.records(&id) {
+                break;
+            }
             std::thread::sleep(Duration::from_secs(1));
-            let labs = WindowLabs::current();
-            if labs != fitted_labs {
-                pill.fit_research_windows();
-                fitted_labs = labs;
-            }
-            let mut visible = pill.reconcile().as_ref() == Some(&id);
-            let lab_on = lab_enabled();
-            let indicator = crate::app_settings::meeting_indicator_enabled();
-            let stopping = pill.lock().stopping(&id);
-            research.sync(&pill, lab_on, stopping);
-            if !reads_live_transcript(lab_on, indicator) {
-                continue;
-            }
-            let (entries, changed) = match reader.read_shared(&id) {
-                Ok(read) => read,
-                Err(error) => {
-                    tracing::debug!(%error, "could not read the in-call transcript");
-                    continue;
-                }
-            };
-            if lab_on && !stopping {
-                research.observe(&pill, &id, &entries);
-                if !visible
-                    && pill.research.shows_card()
-                    && !pill.lock().call_ended
-                    && pill.reconcile().as_ref() == Some(&id)
-                {
-                    visible = true;
-                }
-            }
-            let radar_update = radar_session.observe(&id, &entries, changed);
-            if !visible || (!changed && radar_update.is_none()) {
-                continue;
-            }
-            let id = id.clone();
-            pill.handle.update(move |capsule, tx| {
-                if matches!(&capsule.state, CapsuleState::Recording { recording: Recording { id: shown, .. }, .. } if *shown == id)
-                {
-                    if changed {
-                        capsule.live.entries = entries;
-                    }
-                    match radar_update {
-                        Some(crate::meeting::radar::RadarUpdate::Triggered(alert)) => {
-                            capsule.radar.show(alert);
-                            capsule.stir(tx);
-                        }
-                        Some(crate::meeting::radar::RadarUpdate::PreviewUpdated {
-                            term,
-                            speaker,
-                            context,
-                        }) => {
-                            if capsule.radar.update_preview(&term, speaker, context) {
-                                capsule.stir(tx);
-                            }
-                        }
-                        None => {}
-                    }
-                    // The call's first words make the open panel's foot taller.
-                    #[cfg(target_os = "windows")]
-                    capsule.fit_recording_window();
-                }
-            });
         }
         research.stop(&pill);
+    });
+}
+
+fn tick(
+    pill: &Pill,
+    id: &str,
+    reader: &mut crate::meeting::TranscriptReader,
+    radar_session: &mut crate::meeting::radar::RadarSession,
+    research: &mut ResearchWiring,
+    fitted_labs: &mut WindowLabs,
+) {
+    let labs = WindowLabs::current();
+    if labs != *fitted_labs {
+        pill.fit_research_windows();
+        *fitted_labs = labs;
+    }
+    let mut visible = pill.reconcile().as_deref() == Some(id);
+    let lab_on = lab_enabled();
+    let indicator = crate::app_settings::meeting_indicator_enabled();
+    let stopping = pill.lock().stopping(id);
+    research.sync(pill, lab_on, stopping);
+    if lab_on && !stopping {
+        research.prepare(pill, id);
+    }
+    if !reads_live_transcript(lab_on, indicator) {
+        return;
+    }
+    let (entries, changed) = match reader.read_shared(id) {
+        Ok(read) => read,
+        Err(error) => {
+            tracing::debug!(%error, "could not read the in-call transcript");
+            return;
+        }
+    };
+    if lab_on && !stopping {
+        research.observe(pill, id, &entries);
+        if !visible
+            && pill.research.shows_card()
+            && !pill.lock().call_ended
+            && pill.reconcile().as_deref() == Some(id)
+        {
+            visible = true;
+        }
+    }
+    let radar_update = radar_session.observe(id, &entries, changed);
+    if !visible || (!changed && radar_update.is_none()) {
+        return;
+    }
+    let id = id.to_owned();
+    pill.handle.update(move |capsule, tx| {
+        if matches!(&capsule.state, CapsuleState::Recording { recording: Recording { id: shown, .. }, .. } if *shown == id)
+        {
+            if changed {
+                capsule.live.entries = entries;
+            }
+            match radar_update {
+                Some(crate::meeting::radar::RadarUpdate::Triggered(alert)) => {
+                    capsule.radar.show(alert);
+                    capsule.stir(tx);
+                }
+                Some(crate::meeting::radar::RadarUpdate::PreviewUpdated {
+                    term,
+                    speaker,
+                    context,
+                }) => {
+                    if capsule.radar.update_preview(&term, speaker, context) {
+                        capsule.stir(tx);
+                    }
+                }
+                None => {}
+            }
+            // The call's first words make the open panel's foot taller.
+            #[cfg(target_os = "windows")]
+            capsule.fit_recording_window();
+        }
     });
 }
 

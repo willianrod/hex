@@ -15,6 +15,9 @@ pub(super) const TRANSLATIONS: &[(&str, [&str; 6])] = &[
     ("Choose folder…", ["Wybierz folder…", "选择文件夹…", "フォルダを選択…", "Ordner wählen…", "Elegir carpeta…", "Вибрати папку…"]),
     ("Research models show once Hex connects to OpenCode.", ["Modele badania pojawią się, gdy Hex połączy się z OpenCode.", "Hex 连接到 OpenCode 后将显示研究模型。", "Hex が OpenCode に接続するとリサーチモデルが表示されます。", "Recherchemodelle zeigen sich, sobald Hex sich mit OpenCode verbindet.", "Los modelos de investigación aparecen cuando Hex se conecta a OpenCode.", "Моделі дослідження з'являться, коли Hex підключиться до OpenCode."]),
     ("Start OpenCode to choose a research model. Hex keeps the saved one.", ["Uruchom OpenCode, aby wybrać model badania. Hex zachowa zapisany.", "启动 OpenCode 以选择研究模型。Hex 会保留已保存的模型。", "OpenCode を起動してリサーチモデルを選択してください。保存済みのモデルは保持されます。", "Starte OpenCode, um ein Recherchemodell zu wählen. Hex behält das gespeicherte.", "Inicia OpenCode para elegir un modelo de investigación. Hex conserva el guardado.", "Запустіть OpenCode, щоб вибрати модель дослідження. Hex збереже вибрану."]),
+    ("Research phrase", ["Fraza badania", "研究短语", "リサーチフレーズ", "Recherche-Phrase", "Frase de investigación", "Фраза дослідження"]),
+    ("Say this on your microphone during a meeting to start research", ["Powiedz to do mikrofonu podczas spotkania, aby rozpocząć badanie", "在会议期间对着麦克风说出此短语即可开始研究", "会議中にマイクに向かってこのフレーズを言うとリサーチが始まります", "Sprich dies während eines Meetings ins Mikrofon, um eine Recherche zu starten", "Di esto por el micrófono durante una reunión para iniciar una investigación", "Вимовте це в мікрофон під час зустрічі, щоб почати дослідження"]),
+    ("Start research during a recording", ["Rozpocznij badanie podczas nagrywania", "在录制期间开始研究", "録音中にリサーチを開始", "Während einer Aufnahme eine Recherche starten", "Iniciar una investigación durante una grabación", "Почати дослідження під час запису"]),
     ("Checking the meeting and workspace…", ["Sprawdzanie spotkania i obszaru roboczego…", "正在检查会议和工作区…", "会議とワークスペースを確認中…", "Meeting und Arbeitsbereich werden geprüft…", "Revisando la reunión y el espacio de trabajo…", "Перевіряю зустріч і робочий простір…"]),
     ("Reading the workspace…", ["Czytanie obszaru roboczego…", "正在读取工作区…", "ワークスペースを読んでいます…", "Arbeitsbereich wird gelesen…", "Leyendo el espacio de trabajo…", "Читаю робочий простір…"]),
     ("Searching the workspace…", ["Przeszukiwanie obszaru roboczego…", "正在搜索工作区…", "ワークスペースを検索しています…", "Arbeitsbereich wird durchsucht…", "Buscando en el espacio de trabajo…", "Шукаю в робочому просторі…"]),
@@ -58,6 +61,15 @@ pub(super) const FRENCH: &[(&str, &str)] = &[
     (
         "Start OpenCode to choose a research model. Hex keeps the saved one.",
         "Lance OpenCode pour choisir un modèle de recherche. Hex conserve celui enregistré.",
+    ),
+    ("Research phrase", "Phrase de recherche"),
+    (
+        "Say this on your microphone during a meeting to start research",
+        "Dis cette phrase dans le micro pendant une réunion pour lancer une recherche",
+    ),
+    (
+        "Start research during a recording",
+        "Lancer une recherche pendant un enregistrement",
     ),
     (
         "Checking the meeting and workspace…",
@@ -142,6 +154,15 @@ pub(super) const PORTUGUESE: &[(&str, &str)] = &[
         "Start OpenCode to choose a research model. Hex keeps the saved one.",
         "Inicie o OpenCode para escolher um modelo de pesquisa. O Hex mantém o modelo salvo.",
     ),
+    ("Research phrase", "Frase de pesquisa"),
+    (
+        "Say this on your microphone during a meeting to start research",
+        "Diga isto no microfone durante uma reunião para iniciar uma pesquisa",
+    ),
+    (
+        "Start research during a recording",
+        "Iniciar uma pesquisa durante uma gravação",
+    ),
     (
         "Checking the meeting and workspace…",
         "Verificando a reunião e a área de trabalho…",
@@ -225,6 +246,15 @@ pub(super) const RUSSIAN: &[(&str, &str)] = &[
         "Start OpenCode to choose a research model. Hex keeps the saved one.",
         "Запустите OpenCode, чтобы выбрать модель исследования. Hex сохранит выбранную.",
     ),
+    ("Research phrase", "Фраза исследования"),
+    (
+        "Say this on your microphone during a meeting to start research",
+        "Скажите это в микрофон во время встречи, чтобы начать исследование",
+    ),
+    (
+        "Start research during a recording",
+        "Начать исследование во время записи",
+    ),
     (
         "Checking the meeting and workspace…",
         "Проверяю встречу и рабочую область…",
@@ -305,6 +335,15 @@ pub(super) const HUNGARIAN: &[(&str, &str)] = &[
         "Start OpenCode to choose a research model. Hex keeps the saved one.",
         "Indítsd el az OpenCode-ot a kutatási modell kiválasztásához. A Hex megőrzi a mentettet.",
     ),
+    ("Research phrase", "Kutatási kifejezés"),
+    (
+        "Say this on your microphone during a meeting to start research",
+        "Mondd ezt a mikrofonba egy megbeszélés alatt egy kutatás indításához",
+    ),
+    (
+        "Start research during a recording",
+        "Kutatás indítása felvétel közben",
+    ),
     (
         "Checking the meeting and workspace…",
         "A megbeszélés és a munkaterület ellenőrzése…",
@@ -384,6 +423,15 @@ pub(super) const TURKISH: &[(&str, &str)] = &[
     (
         "Start OpenCode to choose a research model. Hex keeps the saved one.",
         "Araştırma modeli seçmek için OpenCode'u başlatın. Hex kaydedileni korur.",
+    ),
+    ("Research phrase", "Araştırma ifadesi"),
+    (
+        "Say this on your microphone during a meeting to start research",
+        "Bir toplantı sırasında araştırma başlatmak için bunu mikrofona söyleyin",
+    ),
+    (
+        "Start research during a recording",
+        "Kayıt sırasında araştırma başlat",
     ),
     (
         "Checking the meeting and workspace…",

@@ -146,9 +146,12 @@ impl Policy {
         {
             return Some(lock);
         }
-        // Meeting research sends prompts to OpenCode, so the OpenCode
-        // processing lock governs it alongside its Meetings-group lock.
-        if feature == crate::labs::Feature::MeetingResearch && self.locks(Lock::OpenCodeProcessing)
+        // Meeting research and voice prompts run through OpenCode even
+        // though their Labs switches are owned by other groups.
+        if matches!(
+            feature,
+            crate::labs::Feature::MeetingResearch | crate::labs::Feature::VoicePrompt
+        ) && self.locks(Lock::OpenCodeProcessing)
         {
             return Some(Lock::OpenCodeProcessing);
         }
@@ -494,7 +497,7 @@ mod tests {
     }
 
     #[test]
-    fn meeting_research_is_also_locked_by_opencode_processing() {
+    fn the_opencode_lock_also_holds_meeting_research_off_and_keeps_it_saved() {
         use crate::labs::Feature;
         let feature = Feature::MeetingResearch;
         let opencode = Policy::default().with(Lock::OpenCodeProcessing);
@@ -507,24 +510,13 @@ mod tests {
             opencode.setting_lock("labs.meeting_research"),
             Some(Lock::OpenCodeProcessing)
         );
-        assert_eq!(
-            opencode.setting_lock("meetings.research_workspace"),
-            Some(Lock::OpenCodeProcessing)
-        );
-        assert_eq!(
-            opencode.setting_lock("meetings.research_model"),
-            Some(Lock::OpenCodeProcessing)
-        );
-        let meetings = Policy::default().with(Lock::Meetings);
-        assert_eq!(
-            meetings.labs_lock(feature),
-            Some(Lock::Meetings),
-            "DisableMeetings still governs the Meetings-group lab"
-        );
-        assert_eq!(
-            meetings.setting_lock("meetings.research_workspace"),
-            Some(Lock::Meetings)
-        );
+        for key in feature.extra_settings_keys() {
+            assert_eq!(
+                opencode.setting_lock(key),
+                Some(Lock::OpenCodeProcessing),
+                "companion key {key}"
+            );
+        }
 
         let mut saved = AppSettings::default();
         saved.labs.meeting_research = true;
@@ -543,7 +535,30 @@ mod tests {
         );
         let mut written = loaded.clone();
         opencode.keep_saved(&mut written, &saved);
-        assert!(written.labs.meeting_research);
+        assert!(
+            written.labs.meeting_research,
+            "the saved switch is written back"
+        );
+
+        // DisableMeetings still reports its own lock and also holds it off.
+        let meetings = Policy::default().with(Lock::Meetings);
+        assert_eq!(
+            meetings.labs_lock(feature),
+            Some(Lock::Meetings),
+            "DisableMeetings still governs the Meetings-group lab"
+        );
+        assert_eq!(
+            meetings.setting_lock("labs.meeting_research"),
+            Some(Lock::Meetings)
+        );
+        assert_eq!(
+            meetings.setting_lock("meetings.research_workspace"),
+            Some(Lock::Meetings)
+        );
+        assert_eq!(
+            meetings.setting_lock("meetings.research_model"),
+            Some(Lock::Meetings)
+        );
     }
 
     #[test]

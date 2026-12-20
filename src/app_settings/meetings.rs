@@ -52,6 +52,16 @@ pub struct MeetingSettings {
     /// idle and stops the active one when recording. Unbound by default and
     /// ignored while Meetings or its Labs toggle is off.
     pub hotkey: Option<HotkeyBinding>,
+    /// Labs › Meeting research's spoken trigger phrase heard on the microphone
+    /// while a meeting records; at least two words and six letters, or the
+    /// default. Another value fails to load, so the field returns to its
+    /// default.
+    #[serde(deserialize_with = "super::phrase::deserialize_phrase")]
+    pub research_phrase: String,
+    /// Optional global shortcut for Labs › Meeting research: starts research
+    /// only while the lab and Meetings are on and a meeting records. Unbound
+    /// by default.
+    pub research_hotkey: Option<HotkeyBinding>,
     /// Folder for finished Markdown transcripts; `None` uses the default.
     pub output_folder: Option<PathBuf>,
     /// Who titles finished meetings and writes their two-sentence summary.
@@ -417,11 +427,21 @@ pub(super) const DEFAULT_SHOW_RECORDING_INDICATOR: bool = true;
 pub(super) const DEFAULT_SPEAKER_NAMES: bool = true;
 pub(super) const DEFAULT_LIVE_CHAPTERS: bool = true;
 
+/// Labs › Meeting research's validated trigger phrase, as last applied.
+static MEETING_RESEARCH_PHRASE: OnceLock<RwLock<String>> = OnceLock::new();
+
+fn research_phrase_lock() -> &'static RwLock<String> {
+    MEETING_RESEARCH_PHRASE
+        .get_or_init(|| RwLock::new(crate::meeting::research::DEFAULT_PHRASE.to_owned()))
+}
+
 impl Default for MeetingSettings {
     fn default() -> Self {
         Self {
             enabled: false,
             hotkey: None,
+            research_phrase: crate::meeting::research::DEFAULT_PHRASE.to_owned(),
+            research_hotkey: None,
             output_folder: None,
             summaries: MeetingSummaries::platform_default(),
             summarize_with_apple_intelligence: None,
@@ -485,6 +505,92 @@ impl MeetingSettings {
             .clone()
             .filter(|folder| !folder.as_os_str().is_empty())
             .unwrap_or_else(default_meeting_output_folder)
+    }
+
+    /// The saved research trigger phrase when it passes validation, else the
+    /// default.
+    pub fn accepted_research_phrase(&self) -> String {
+        crate::dictation::voice_prompt::accepted_phrase_or(
+            &self.research_phrase,
+            crate::meeting::research::DEFAULT_PHRASE,
+        )
+    }
+
+    /// Publishes the validated research trigger phrase for the meeting
+    /// research controller, so edits affect subsequent triggers live.
+    pub(crate) fn apply_runtime_phrase(&self) {
+        *research_phrase_lock()
+            .write()
+            .unwrap_or_else(|error| error.into_inner()) = self.accepted_research_phrase();
+    }
+}
+
+/// Runs `read` with Labs › Meeting research's validated spoken trigger
+/// phrase, as last applied, without cloning it on every observation.
+pub fn with_meeting_research_phrase<R>(read: impl FnOnce(&str) -> R) -> R {
+    let phrase = research_phrase_lock()
+        .read()
+        .unwrap_or_else(|error| error.into_inner());
+    read(&phrase)
+}
+
+/// Labs › Meeting research's validated spoken trigger phrase, as last applied.
+pub fn meeting_research_phrase() -> String {
+    with_meeting_research_phrase(str::to_owned)
+}
+
+/// Updates the cached research shortcut after a recording starts or stops,
+/// without touching any other shortcut.
+pub(crate) fn refresh_meeting_research_hotkey() {
+    let Some(applied) = super::HOTKEYS.get() else {
+        return;
+    };
+    let mut applied = applied.write().unwrap_or_else(|error| error.into_inner());
+    let Some(settings) = applied.settings.clone() else {
+        return;
+    };
+    applied.runtime.meeting_research = settings
+        .active_meeting_research_hotkey()
+        .map(super::HotkeyBinding::runtime);
+}
+
+impl AppSettings {
+    /// The platform and lab gate shared by the research shortcut's active
+    /// binding and its chord reservation: macOS, Meetings and the lab on, the
+    /// lab shipped in this build, and no managed lock holding it off.
+    fn meeting_research_shortcut_available(&self) -> bool {
+        cfg!(target_os = "macos")
+            && self.meetings.enabled
+            && crate::labs::Feature::MeetingResearch.on(self)
+            && crate::labs::Feature::MeetingResearch.shipped()
+            && crate::labs::Feature::MeetingResearch.managed().is_none()
+    }
+
+    /// Labs › Meeting research's shortcut while it takes effect: macOS, the
+    /// lab and Meetings on (and unlocked), a meeting actively recording, bound
+    /// with a key, and sharing no key with another active shortcut. Otherwise
+    /// nothing matches, suppresses, or registers it.
+    pub fn active_meeting_research_hotkey(&self) -> Option<&HotkeyBinding> {
+        if !self.meeting_research_shortcut_available() || !crate::meeting::active::recording() {
+            return None;
+        }
+        self.meetings
+            .research_hotkey
+            .as_ref()
+            .filter(|binding| binding.key.is_some())
+            .filter(|binding| !self.hotkey_in_use(HotkeySlot::MeetingResearch, binding))
+    }
+
+    /// Whether the research shortcut slot counts as an active shortcut that
+    /// reserves its chord against other bindings: macOS, the lab and Meetings
+    /// on (and unlocked), in a build that ships the lab.
+    pub(super) fn meeting_research_shortcut_reserved(&self) -> bool {
+        self.meeting_research_shortcut_available()
+            && self
+                .meetings
+                .research_hotkey
+                .as_ref()
+                .is_some_and(|binding| binding.key.is_some())
     }
 }
 
@@ -894,6 +1000,62 @@ mod tests {
             meetings.policy_for("com.microsoft.teams2"),
             MeetingPolicy::AlwaysRecord
         );
+    }
+
+    #[test]
+    fn research_trigger_settings_default_validate_and_round_trip() {
+        let defaults = MeetingSettings::default();
+        assert_eq!(
+            defaults.research_phrase,
+            crate::meeting::research::DEFAULT_PHRASE
+        );
+        assert_eq!(defaults.research_hotkey, None);
+        let older: MeetingSettings = serde_json::from_str(r#"{"enabled":true}"#).unwrap();
+        assert_eq!(
+            older.research_phrase,
+            crate::meeting::research::DEFAULT_PHRASE
+        );
+        assert_eq!(older.research_hotkey, None);
+
+        let trimmed: MeetingSettings =
+            serde_json::from_str(r#"{"research_phrase":"  check the docs  "}"#).unwrap();
+        assert_eq!(trimmed.research_phrase, "check the docs");
+        for invalid in [r#"{"research_phrase":""}"#, r#"{"research_phrase":"nope"}"#] {
+            assert!(
+                serde_json::from_str::<MeetingSettings>(invalid).is_err(),
+                "{invalid} was accepted"
+            );
+        }
+        let fallback = MeetingSettings::default();
+        assert_eq!(
+            fallback.accepted_research_phrase(),
+            crate::meeting::research::DEFAULT_PHRASE
+        );
+        let invalid = MeetingSettings {
+            research_phrase: "no".into(),
+            ..Default::default()
+        };
+        assert_eq!(
+            invalid.accepted_research_phrase(),
+            crate::meeting::research::DEFAULT_PHRASE
+        );
+
+        let chord = HotkeyBinding {
+            modifiers: HotkeyModifiers::control_option(),
+            key: Some(HotkeyKey {
+                code: 46,
+                label: "R".into(),
+            }),
+        };
+        let saved = MeetingSettings {
+            research_phrase: "check the docs".into(),
+            research_hotkey: Some(chord.clone()),
+            ..Default::default()
+        };
+        let read: MeetingSettings =
+            serde_json::from_value(serde_json::to_value(saved).unwrap()).unwrap();
+        assert_eq!(read.research_phrase, "check the docs");
+        assert_eq!(read.research_hotkey, Some(chord));
     }
 
     #[test]
