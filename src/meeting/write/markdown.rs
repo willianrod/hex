@@ -25,11 +25,13 @@ pub(in crate::meeting) enum RewriteOutcome {
     NotOwned,
 }
 
+/// Renders the updated document from the observed Markdown and whether Hex
+/// still owns it (the observed bytes match `written`, or the file is new).
 pub(in crate::meeting) fn rewrite(
     path: &Path,
     written: &mut Option<String>,
     policy: RewritePolicy,
-    render: impl FnOnce(&str) -> String,
+    render: impl FnOnce(&str, bool) -> String,
 ) -> Result<RewriteOutcome> {
     let observed = observe(path)?;
     let owned = observed
@@ -45,7 +47,7 @@ pub(in crate::meeting) fn rewrite(
         _ => {}
     }
     let original = std::str::from_utf8(observed.as_deref().unwrap_or_default())?;
-    let updated = render(original);
+    let updated = render(original, owned || observed.is_none());
     if observed.is_some() && updated == original {
         return Ok(RewriteOutcome::Unchanged);
     }

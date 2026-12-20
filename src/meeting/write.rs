@@ -113,6 +113,7 @@ pub(super) fn rename(
                 &mut manifest.export_sha256,
                 &previous,
                 &next,
+                &manifest.saved_research,
             )
         {
             tracing::warn!(%error, meeting = manifest.id, "could not retitle meeting Markdown");

@@ -906,6 +906,7 @@ pub(super) fn retitle_export(manifest: &mut MeetingManifest, previous: &str) {
             &mut manifest.export_sha256,
             previous,
             &title,
+            &manifest.saved_research,
         )
     {
         tracing::warn!(%error, meeting = manifest.id, "could not retitle meeting Markdown");

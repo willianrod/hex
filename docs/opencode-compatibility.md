@@ -154,7 +154,10 @@ authenticated HTTP transport above, never starting or probing anything:
   answer maps to no answer. The final assistant message's `model`
   `Model.Ref` is reported as the answering model reference; Save records it
   with the question, answer, sources, timestamp, and research session id in the
-  meeting manifest's additive `saved_research` list.
+  meeting manifest's additive `saved_research` list. Saved entries render under
+  `## Research` in exported meeting Markdown and `hex meetings show --md` in
+  trigger order, omitted when the list is empty, and never add a field to the
+  JSON or MCP response contracts.
 - The reply prompt asks for a `Question: <question>` first line and, when
   sources were used, a trailing `Sources:` list of `- <Service>: <Title> —
   <link>` lines. Hex parses that list into structured research sources

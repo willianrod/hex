@@ -206,6 +206,7 @@ fn merge_preserves_an_editor_save_during_temporary_write_and_its_ownership() {
             &mut manifest.export_sha256,
             "Old title",
             "User title",
+            &manifest.saved_research,
         )
         .is_err()
     );
@@ -258,7 +259,7 @@ fn a_save_during_render_preserves_the_external_bytes_and_hash() {
         &path,
         &mut written,
         markdown::RewritePolicy::WholeFileIfOwned,
-        |_| {
+        |_, _| {
             fs::write(&path, "Saved during rendering.\n").unwrap();
             "Replacement.\n".into()
         },

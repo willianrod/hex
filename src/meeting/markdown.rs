@@ -1,3 +1,6 @@
+use std::fmt::Write as _;
+
+use super::research::SavedResearch;
 use super::transcript::LocalTime;
 use super::{
     Chapter, Label, Labels, MeetingManifest, TranscriptEntry, coalesce_transcript, display_title,
@@ -71,9 +74,196 @@ pub(super) fn folder_line(labels: Labels<'_>, entry: &TranscriptEntry) -> String
     )
 }
 
-/// The full exported Markdown document for a meeting: title, metadata, and
-/// `## Transcript` with coalesced speaker turns, under YAML frontmatter with
-/// its tags while Labs › Meeting tags is on.
+/// The saved research section for Markdown outputs, or `None` when there are
+/// no saved entries. Entries stay in trigger order, each with its question,
+/// time, answer, and any research sources.
+pub(super) fn research_section(entries: &[SavedResearch]) -> Option<String> {
+    if entries.is_empty() {
+        return None;
+    }
+    let entries = entries
+        .iter()
+        .map(research_entry_markdown)
+        .collect::<Vec<_>>()
+        .join("\n\n");
+    Some(format!("## Research\n\n{entries}"))
+}
+
+/// Appends the saved research section to a Markdown body, separated by blank
+/// lines, and appends nothing when there are no saved entries.
+pub(super) fn write_research_section(markdown: &mut String, entries: &[SavedResearch]) {
+    if let Some(section) = research_section(entries) {
+        let _ = write!(markdown, "\n{section}\n");
+    }
+}
+
+fn research_entry_markdown(entry: &SavedResearch) -> String {
+    let question = entry
+        .question
+        .as_deref()
+        .map(single_line)
+        .filter(|question| !question.is_empty())
+        .unwrap_or_else(|| "Research".to_owned());
+    let mut markdown = format!("### {question}\n\n");
+    let _ = writeln!(
+        markdown,
+        "- **Time:** {}",
+        super::clock(entry.created_at_ms)
+    );
+    let answer = entry.answer.trim();
+    if !answer.is_empty() {
+        markdown.push('\n');
+        markdown.push_str(answer);
+        markdown.push('\n');
+    }
+    if !entry.sources.is_empty() {
+        markdown.push_str("\n**Sources:**\n\n");
+        for source in &entry.sources {
+            markdown.push_str("- ");
+            markdown.push_str(&research_source_markdown(source));
+            markdown.push('\n');
+        }
+    }
+    markdown.trim_end().to_owned()
+}
+
+fn research_source_markdown(source: &super::research::ResearchSource) -> String {
+    let label = single_line(&source.label());
+    let label = super::notes_file::escape_link_text(&label);
+    match source
+        .link
+        .as_deref()
+        .map(str::trim)
+        .filter(|link| !link.is_empty())
+    {
+        Some(link) => format!("[{label}]({})", escape_link_target(link)),
+        None => label,
+    }
+}
+
+fn single_line(text: &str) -> String {
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// Percent-encodes only what breaks a Markdown link destination.
+fn escape_link_target(link: &str) -> String {
+    let mut escaped = String::with_capacity(link.len());
+    for character in link.chars() {
+        match character {
+            '\\' | '(' | ')' | '<' | '>' => {
+                let _ = write!(escaped, "%{:02X}", character as u32);
+            }
+            character if character.is_whitespace() || character.is_control() => {
+                let mut buffer = [0; 4];
+                for byte in character.encode_utf8(&mut buffer).bytes() {
+                    let _ = write!(escaped, "%{byte:02X}");
+                }
+            }
+            character => escaped.push(character),
+        }
+    }
+    escaped
+}
+
+/// Updates the Hex-managed `## Research` section of a Hex-owned exported
+/// Markdown document in place: replaces it, inserts it above `## Transcript`,
+/// or removes it when there are no saved entries. Everything outside the
+/// section is kept as it is. A non-owned caller must leave the file alone,
+/// using [`apply_research_if_owned`].
+pub(super) fn apply_research(markdown: &str, entries: &[SavedResearch]) -> String {
+    let rendered = research_section(entries);
+    let mut research_at = None;
+    let mut after_research = None;
+    let mut transcript_at = None;
+    let mut offset = 0;
+    for raw_line in markdown.split_inclusive('\n') {
+        let line = raw_line.trim_end_matches(['\r', '\n']).trim_end();
+        if research_at.is_none() && line == "## Research" {
+            research_at = Some(offset);
+        } else if research_at.is_some() && after_research.is_none() && line.starts_with("## ") {
+            after_research = Some(offset);
+        }
+        // The transcript is always the final section of a Hex export, so its
+        // heading ends the Research section even when an answer itself has
+        // Markdown headings (including another `## Transcript` line).
+        if line == "## Transcript" {
+            transcript_at = Some(offset);
+        }
+        offset += raw_line.len();
+    }
+    if let Some(start) = research_at {
+        let end = transcript_at
+            .filter(|at| *at > start)
+            .or(after_research)
+            .unwrap_or(markdown.len());
+        let before = &markdown[..start];
+        let after = &markdown[end..];
+        let mut output = String::with_capacity(before.len() + after.len() + 128);
+        output.push_str(before);
+        if let Some(section) = rendered {
+            output.push_str(&section);
+            if after.is_empty() {
+                output.push('\n');
+            } else {
+                output.push_str("\n\n");
+                output.push_str(after);
+            }
+        } else {
+            output.push_str(after);
+            if after.is_empty() {
+                while output.ends_with("\n\n") {
+                    output.pop();
+                }
+                if !output.is_empty() && !output.ends_with('\n') {
+                    output.push('\n');
+                }
+            }
+        }
+        return output;
+    }
+    let Some(section) = rendered else {
+        return markdown.to_owned();
+    };
+    let at = transcript_at.unwrap_or(markdown.len());
+    let before = &markdown[..at];
+    let after = &markdown[at..];
+    let mut output = String::with_capacity(markdown.len() + section.len() + 4);
+    output.push_str(before);
+    if !before.is_empty() {
+        if before.ends_with("\n\n") {
+        } else if before.ends_with('\n') {
+            output.push('\n');
+        } else {
+            output.push_str("\n\n");
+        }
+    }
+    output.push_str(&section);
+    if after.is_empty() {
+        output.push('\n');
+    } else {
+        output.push_str("\n\n");
+        output.push_str(after);
+    }
+    output
+}
+
+/// Applies saved research only while Hex still owns the exported file, so a
+/// user-edited document keeps its own research section and bytes.
+pub(super) fn apply_research_if_owned(
+    markdown: &str,
+    owned: bool,
+    entries: &[SavedResearch],
+) -> String {
+    if owned {
+        apply_research(markdown, entries)
+    } else {
+        markdown.to_owned()
+    }
+}
+
+/// The full exported Markdown document for a meeting: title, metadata,
+/// saved research, and `## Transcript` with coalesced speaker turns, under
+/// YAML frontmatter with its tags while Labs › Meeting tags is on.
 pub(super) fn render_document(manifest: &MeetingManifest, entries: &[TranscriptEntry]) -> String {
     let started = LocalTime::from_ms(manifest.created_at_ms);
     let mut markdown = format!("# {}\n\n", display_title(manifest).trim());
@@ -102,7 +292,12 @@ pub(super) fn render_document(manifest: &MeetingManifest, entries: &[TranscriptE
             markdown.push_str(&format!("- **Attendees:** {}\n", attendees.join(", ")));
         }
     }
-    markdown.push_str("\n## Transcript\n\n");
+    markdown.push('\n');
+    if let Some(research) = research_section(&manifest.saved_research) {
+        markdown.push_str(&research);
+        markdown.push_str("\n\n");
+    }
+    markdown.push_str("## Transcript\n\n");
     let body = transcript_markdown(manifest, entries);
     if body.is_empty() {
         markdown.push_str("_No speech was transcribed._\n");
@@ -162,3 +357,7 @@ pub(super) fn entries_from_markdown(markdown: &str) -> Vec<TranscriptEntry> {
     }
     entries
 }
+
+#[cfg(test)]
+#[path = "markdown_tests.rs"]
+mod tests;

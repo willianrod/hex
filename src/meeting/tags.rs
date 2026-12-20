@@ -87,11 +87,15 @@ pub(crate) fn set_tags_in(
             return Ok(None);
         };
         let tags = manifest.tags.clone();
+        let research = manifest.saved_research.clone();
         let written = rewrite(
             &path,
             &mut manifest.export_sha256,
             RewritePolicy::MergeKnownSections,
-            |markdown| apply_frontmatter(markdown, &tags),
+            |markdown, owned| {
+                let markdown = apply_frontmatter(markdown, &tags);
+                super::markdown::apply_research_if_owned(&markdown, owned, &research)
+            },
         );
         Ok(written.err().inspect(|error| {
             tracing::warn!(%error, meeting = manifest.id, "could not tag meeting Markdown");

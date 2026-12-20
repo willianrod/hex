@@ -739,7 +739,7 @@ pub(super) fn apply_notes(
             inserted = true;
             continue;
         }
-        if !inserted && !has_markers && bare == "## Transcript" {
+        if !inserted && !has_markers && (bare == "## Transcript" || bare == "## Research") {
             output.push_str(block);
             output.push('\n');
             inserted = true;
@@ -780,9 +780,11 @@ pub(super) fn retitle_markdown_file(
     written: &mut Option<String>,
     previous_title: &str,
     title: &str,
+    research: &[super::research::SavedResearch],
 ) -> Result<()> {
-    rewrite_markdown_file(path, written, |markdown| {
-        apply_title(markdown, previous_title, title)
+    rewrite_markdown_file(path, written, |markdown, owned| {
+        let markdown = apply_title(markdown, previous_title, title);
+        super::markdown::apply_research_if_owned(&markdown, owned, research)
     })
 }
 
@@ -794,9 +796,11 @@ fn update_markdown_file(
     previous_title: &str,
     title: &str,
     block: &str,
+    research: &[super::research::SavedResearch],
 ) -> Result<()> {
-    rewrite_markdown_file(path, written, |markdown| {
-        apply_notes(markdown, previous_title, title, block)
+    rewrite_markdown_file(path, written, |markdown, owned| {
+        let markdown = apply_notes(markdown, previous_title, title, block);
+        super::markdown::apply_research_if_owned(&markdown, owned, research)
     })
 }
 
@@ -821,6 +825,7 @@ fn apply_notes_to_export(
         previous_title,
         title,
         &block,
+        &manifest.saved_research,
     )?;
     super::export_name::rename_to_title(manifest, title, descriptive_filenames);
     super::notes_file::write_after_notes(manifest, separate_notes);
@@ -844,7 +849,7 @@ pub(super) fn rewrite_export_transcript(
         &path,
         &mut written,
         super::write::markdown::RewritePolicy::WholeFileIfOwned,
-        |_| super::markdown::render_document(manifest, entries),
+        |_, _| super::markdown::render_document(manifest, entries),
     )?;
     manifest.export_sha256 = written;
     Ok(())
@@ -855,7 +860,7 @@ pub(super) fn rewrite_export_transcript(
 fn rewrite_markdown_file(
     path: &Path,
     written: &mut Option<String>,
-    rewrite: impl FnOnce(&str) -> String,
+    rewrite: impl FnOnce(&str, bool) -> String,
 ) -> Result<()> {
     super::write::markdown::rewrite(
         path,
@@ -1766,6 +1771,7 @@ mod tests {
             "Zoom call — 2:30 PM",
             "Launch plan review",
             &block,
+            &[],
         )
         .unwrap();
         let written = fs::read_to_string(&path).unwrap();

@@ -155,7 +155,7 @@ fn update(manifest: &mut MeetingManifest, transcript: &Path, create: bool) -> Re
         &path,
         &mut written,
         super::write::markdown::RewritePolicy::WholeFileIfOwned,
-        |_| render(manifest, transcript),
+        |_, _| render(manifest, transcript),
     )?;
     if outcome == super::write::markdown::RewriteOutcome::NotOwned {
         tracing::info!(
@@ -275,7 +275,7 @@ pub(super) fn render(manifest: &MeetingManifest, transcript: &Path) -> String {
 
 /// Escapes Markdown punctuation in link text, which is read rather than
 /// percent-decoded. The target beside it stays percent-encoded.
-fn escape_link_text(name: &str) -> String {
+pub(super) fn escape_link_text(name: &str) -> String {
     let mut escaped = String::with_capacity(name.len());
     for character in name.chars() {
         if matches!(character, '\\' | '[' | ']' | '*' | '_' | '`') {
