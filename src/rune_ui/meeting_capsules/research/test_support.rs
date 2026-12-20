@@ -10,6 +10,20 @@ use super::super::{Capsule, Kind, Recording};
 use crate::meeting::research::opencode::OpenCodeAgent;
 use crate::meeting::research::{CardStatus, Controller};
 
+/// Every interface language covered by `desktop/i18n`.
+pub(super) const LANGUAGES: [&str; 12] = [
+    "pl", "zh", "zh-Hant", "ja", "de", "es", "uk", "pt", "fr", "ru", "hu", "tr",
+];
+
+/// Restores English when a test switches the interface language.
+pub(super) struct English;
+
+impl Drop for English {
+    fn drop(&mut self) {
+        crate::desktop::i18n::apply(Some("en"));
+    }
+}
+
 pub(super) fn live_recording() -> Kind {
     Kind::Recording(Recording {
         id: "research-meeting".into(),

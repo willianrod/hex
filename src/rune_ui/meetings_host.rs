@@ -611,19 +611,12 @@ mod tests {
         let id = "1790009999000-4242";
         let directory = root.join(id);
         std::fs::create_dir_all(&directory).unwrap();
-        let manifest: crate::meeting::MeetingManifest = serde_json::from_value(serde_json::json!({
-            "schema_version": 1,
-            "id": id,
-            "title": "Live research",
-            "status": "recording",
-            "created_at_ms": crate::desktop::events::now_ms(),
-            "ended_at_ms": null,
-            "duration_ms": null,
-            "system": {"file": "system.wav", "samples": 0, "dropped_packets": 0},
-            "microphone": {"file": "microphone.wav", "samples": 0, "dropped_packets": 0},
-            "error": null
-        }))
-        .unwrap();
+        let manifest = crate::meeting::test_manifest(
+            id,
+            "Live research",
+            crate::meeting::MeetingStatus::Recording,
+            crate::desktop::events::now_ms(),
+        );
         std::fs::write(
             directory.join("manifest.json"),
             serde_json::to_vec_pretty(&manifest).unwrap(),
@@ -673,6 +666,7 @@ mod tests {
             after[0].saved_research[0].sources[0].link.as_deref(),
             Some("https://example.com/live")
         );
+        drop(lock);
         let _ = std::fs::remove_dir_all(root);
     }
 

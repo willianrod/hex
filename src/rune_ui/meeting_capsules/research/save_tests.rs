@@ -7,7 +7,7 @@ use super::super::Capsule;
 use super::super::metrics::{CARD_PAD, RESEARCH_CARD_MAX_HEIGHT};
 use super::super::tests::runtime;
 use super::card::{save_failure_copy, save_label};
-use super::test_support::{frame_n, live_recording, research_size, tap};
+use super::test_support::{English, LANGUAGES, frame_n, live_recording, research_size, tap};
 use crate::meeting::research::{
     Card, CardStatus, Controller, LabGuard, ResearchSource, SaveError, SaveState, SavedResearch,
     Saver, opencode::OpenCodeAgent,
@@ -255,6 +255,61 @@ fn failed_save_shows_a_clear_error_stays_unsaved_and_retries() {
 }
 
 #[test]
+fn a_save_worker_spawn_failure_shows_a_retryable_error_and_retries() {
+    let _lab = LabGuard::enable();
+    let calls = Arc::new(Mutex::new(0usize));
+    let saver_calls = Arc::clone(&calls);
+    let saver: Saver = Arc::new(move |_, _| {
+        *saver_calls.lock().unwrap() += 1;
+        Ok(())
+    });
+    let (mut rt, _, _) = runtime(live_recording(), false, true, research_size());
+    let card = completed(SaveState::Ready);
+    let controller = controller_for(&rt, card.clone(), saver);
+    let generation = controller.generation();
+    rt.update(move |capsule, _| {
+        capsule
+            .research
+            .install(controller.clone(), "research-meeting", generation);
+        capsule.research.set_card(Some(card.clone()));
+    });
+    frame_n(&mut rt, 8);
+    rt.update(|capsule, tx| {
+        // Any failure from the spawn call itself must flip the card to Failed.
+        let installed = capsule.research.savable_controller().unwrap();
+        capsule.spawn_research_save(installed, tx, |_| {
+            Err(std::io::Error::other("cannot spawn"))
+        });
+    });
+    let failed = wait_for_save(&mut rt, SaveState::Failed);
+    assert!(failed.can_save());
+    assert_eq!(
+        element(&rt, "research-save").accessible_name.as_deref(),
+        Some("Save")
+    );
+    assert!(!element(&rt, "research-save").disabled);
+    let error = element(&rt, "research-save-error");
+    assert_eq!(error.role, "status");
+    assert_eq!(
+        error.accessible_name.as_deref(),
+        Some(save_failure_copy().as_str())
+    );
+    assert_eq!(
+        element(&rt, "research-save-error-text").text.as_deref(),
+        Some(save_failure_copy().as_str())
+    );
+    assert_eq!(
+        *calls.lock().unwrap(),
+        0,
+        "no saver runs when the worker never starts"
+    );
+
+    tap(&mut rt, "research-save");
+    wait_for_save(&mut rt, SaveState::Saved);
+    assert_eq!(*calls.lock().unwrap(), 1, "retrying Save succeeds");
+}
+
+#[test]
 fn unsaved_cards_close_stop_and_lab_off_without_calling_the_saver() {
     let _lab = LabGuard::enable();
     let calls = Arc::new(Mutex::new(0usize));
@@ -325,15 +380,6 @@ fn saver_for_nothing() -> Saver {
 
 #[test]
 fn save_labels_and_failure_copy_render_in_every_language_and_every_corner() {
-    const LANGUAGES: [&str; 12] = [
-        "pl", "zh", "zh-Hant", "ja", "de", "es", "uk", "pt", "fr", "ru", "hu", "tr",
-    ];
-    struct English;
-    impl Drop for English {
-        fn drop(&mut self) {
-            crate::desktop::i18n::apply(Some("en"));
-        }
-    }
     crate::desktop::i18n::apply(Some("en"));
     let english_error = save_failure_copy();
     assert_eq!(
@@ -424,9 +470,6 @@ fn save_labels_and_failure_copy_render_in_every_language_and_every_corner() {
 
 #[test]
 fn long_answers_with_save_states_fit_every_language() {
-    const LANGUAGES: [&str; 12] = [
-        "pl", "zh", "zh-Hant", "ja", "de", "es", "uk", "pt", "fr", "ru", "hu", "tr",
-    ];
     let _lab = LabGuard::enable();
     let answer = (0..30)
         .map(|index| format!("Line {index}: the answer keeps streaming with details."))

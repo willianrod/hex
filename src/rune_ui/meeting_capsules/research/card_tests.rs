@@ -7,7 +7,7 @@ use super::super::metrics::{
     CARD_PAD, COPIED_FEEDBACK, RESEARCH_ANSWER_MAX_HEIGHT, RESEARCH_CARD_MAX_HEIGHT,
 };
 use super::super::tests::runtime;
-use super::test_support::{frame_n, live_recording, research_size, tap};
+use super::test_support::{English, LANGUAGES, frame_n, live_recording, research_size, tap};
 use crate::app_settings::MeetingIndicatorCorner;
 use crate::meeting::research::{Card, CardStatus, Failure, LabGuard, Progress, ResearchSource};
 
@@ -393,15 +393,6 @@ fn long_answers_and_sources_scroll_in_one_bounded_body_and_follow_newest_unless_
 
 #[test]
 fn progress_and_card_copy_have_every_language() {
-    const LANGUAGES: [&str; 12] = [
-        "pl", "zh", "zh-Hant", "ja", "de", "es", "uk", "pt", "fr", "ru", "hu", "tr",
-    ];
-    struct English;
-    impl Drop for English {
-        fn drop(&mut self) {
-            crate::desktop::i18n::apply(Some("en"));
-        }
-    }
     const PROGRESS: [Progress; 7] = [
         Progress::Checking,
         Progress::ReadingWorkspace,

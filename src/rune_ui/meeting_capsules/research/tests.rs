@@ -10,7 +10,9 @@ use super::super::metrics::{
 use super::super::recording_switches;
 use super::super::tests::runtime;
 use super::super::{Capsule, Kind, Recording, State};
-use super::test_support::{frame_n, live_recording, research_size, tap, test_controller, working};
+use super::test_support::{
+    English, LANGUAGES, frame_n, live_recording, research_size, tap, test_controller, working,
+};
 use crate::app_settings::MeetingIndicatorCorner;
 use crate::meeting::research::{Card, CardStatus, CardUpdate, Failure, LabGuard};
 
@@ -756,18 +758,6 @@ const FAILURES: [Failure; 11] = [
     Failure::ReadOnlyUnverified,
     Failure::Cancelled,
 ];
-
-const LANGUAGES: [&str; 12] = [
-    "pl", "zh", "zh-Hant", "ja", "de", "es", "uk", "pt", "fr", "ru", "hu", "tr",
-];
-
-struct English;
-
-impl Drop for English {
-    fn drop(&mut self) {
-        crate::desktop::i18n::apply(Some("en"));
-    }
-}
 
 #[test]
 fn long_question_and_answer_tokens_wrap_inside_the_card_in_every_corner() {

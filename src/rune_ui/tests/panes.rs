@@ -2395,7 +2395,9 @@ fn deleting_transcript_lines_needs_a_selection_and_a_confirmation() {
     assert!(rt.state.meetings.selection.active());
     assert!(texts(&rt).iter().any(|text| text == "0 lines selected"));
 
-    // One turn reads in the singular, however many lines it covers.
+    // One turn reads in the singular, however many lines it covers. The
+    // transcript sits below the saved research section, so scroll it in.
+    scroll_into_view(&mut rt, "select-turn0", "meeting-transcript-scroll-area");
     tap(&mut rt, "select-turn0");
     assert_eq!(rt.state.meetings.selection.len(), 1);
     assert!(texts(&rt).iter().any(|text| text == "1 line selected"));
@@ -2404,6 +2406,7 @@ fn deleting_transcript_lines_needs_a_selection_and_a_confirmation() {
     tap(&mut rt, "meeting-cancel-delete-lines");
 
     // A mixed pair: one Them turn and one You turn, each one published line.
+    scroll_into_view(&mut rt, "select-turn2", "meeting-transcript-scroll-area");
     tap(&mut rt, "select-turn2");
     assert_eq!(rt.state.meetings.selection.len(), 2);
     assert!(texts(&rt).iter().any(|text| text == "2 lines selected"));

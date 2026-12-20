@@ -262,6 +262,217 @@ fn save_requires_a_completed_answer_and_the_lab_gate() {
 }
 
 #[test]
+fn an_early_save_refusal_marks_the_card_failed_and_can_be_retried() {
+    let _lab = LabGuard::enable();
+    let calls = Arc::new(Mutex::new(Vec::new()));
+    let (controller, cards) = completed(
+        "Question: What next?\nShip it.",
+        None,
+        saver(Arc::clone(&calls)),
+    );
+    let session = controller.inner.lock().session.take();
+    assert!(session.is_some());
+    assert_eq!(controller.save(), Err(SaveError::Unavailable));
+    let failed = cards
+        .wait_for(Duration::from_secs(2), |card| {
+            matches!(
+                card,
+                Some(Card {
+                    save: SaveState::Failed,
+                    status: CardStatus::Complete { .. },
+                    ..
+                })
+            )
+        })
+        .expect("early refusal shows failure on the completed card")
+        .unwrap();
+    assert!(failed.can_save(), "the refused save stays retryable");
+    assert!(
+        calls.lock().unwrap().is_empty(),
+        "no saver runs for an early refusal"
+    );
+
+    controller.inner.lock().session = session;
+    assert_eq!(controller.save(), Ok(()));
+    cards
+        .wait_for(Duration::from_secs(2), |card| {
+            matches!(
+                card,
+                Some(Card {
+                    save: SaveState::Saved,
+                    ..
+                })
+            )
+        })
+        .expect("retry after restoring the session saves");
+    assert_eq!(calls.lock().unwrap().len(), 1);
+}
+
+#[test]
+fn a_worker_spawn_failure_can_be_surfaced_and_retried() {
+    let _lab = LabGuard::enable();
+    let calls = Arc::new(Mutex::new(Vec::new()));
+    let (controller, cards) = completed(
+        "Question: What next?\nShip it.",
+        None,
+        saver(Arc::clone(&calls)),
+    );
+    assert!(controller.fail_save());
+    let failed = cards
+        .wait_for(Duration::from_secs(2), |card| {
+            matches!(
+                card,
+                Some(Card {
+                    save: SaveState::Failed,
+                    status: CardStatus::Complete { .. },
+                    ..
+                })
+            )
+        })
+        .expect("spawn failure shows failure on the card")
+        .unwrap();
+    assert!(failed.can_save());
+    assert!(
+        !controller.fail_save(),
+        "an already failed card is not re-announced"
+    );
+
+    assert_eq!(controller.save(), Ok(()));
+    cards
+        .wait_for(Duration::from_secs(2), |card| {
+            matches!(
+                card,
+                Some(Card {
+                    save: SaveState::Saved,
+                    ..
+                })
+            )
+        })
+        .expect("retrying Save succeeds");
+    assert_eq!(calls.lock().unwrap().len(), 1);
+}
+
+#[test]
+fn a_delayed_earlier_save_keeps_trigger_order_in_the_manifest() {
+    let _lab = LabGuard::enable();
+    let root = std::env::temp_dir().join(format!(
+        "hex-research-save-order-{}-{}",
+        std::process::id(),
+        crate::desktop::events::now_ms()
+    ));
+    let id = format!(
+        "ordered-{}-{}",
+        std::process::id(),
+        crate::desktop::events::now_ms()
+    );
+    let directory = root.join(&id);
+    std::fs::create_dir_all(&directory).unwrap();
+    let manifest = crate::meeting::test_manifest(
+        &id,
+        "Order sync",
+        crate::meeting::MeetingStatus::Recording,
+        crate::desktop::events::now_ms(),
+    );
+    crate::meeting::write_manifest(&directory, &manifest).unwrap();
+
+    let first_gate = Arc::new(Gate::default());
+    let gate_for_saver = Arc::clone(&first_gate);
+    let root_for_saver = root.clone();
+    let calls = Arc::new(Mutex::new(0usize));
+    let calls_for_saver = Arc::clone(&calls);
+    let saver: Saver = Arc::new(move |meeting_id, entry| {
+        let attempt = {
+            let mut calls = calls_for_saver.lock().unwrap();
+            *calls += 1;
+            *calls
+        };
+        if attempt == 1 {
+            gate_for_saver.enter_and_wait();
+        }
+        save_research_in(&root_for_saver, meeting_id, entry)
+    });
+
+    let cards = Cards::default();
+    let sink = cards.clone();
+    let agent = Arc::new(FakeAgent::default().with_asks([
+        Ask::Reply("Question: First?\nFirst answer."),
+        Ask::Reply("Question: Second?\nSecond answer."),
+    ]));
+    let controller = Controller::with_saver(agent, Arc::new(move |card| sink.push(card)), saver);
+    let meta = metadata();
+    let t0 = Instant::now();
+    let mut entries = vec![mic(0, 1_000, "let me take a look")];
+    controller.prime(&id, &[]);
+    assert!(controller.observe(&id, &entries, &meta, t0));
+    cards
+        .wait_for(Duration::from_secs(2), |card| {
+            matches!(
+                card,
+                Some(Card {
+                    status: CardStatus::Complete { answer, .. },
+                    ..
+                }) if answer == "First answer."
+            )
+        })
+        .expect("first answer");
+
+    let saving = controller.clone();
+    let first_save = std::thread::spawn(move || saving.save());
+    assert!(
+        first_gate.wait_entered(),
+        "first save reached its manifest write"
+    );
+
+    entries.push(mic(2_000, 3_000, "let me take a look at second"));
+    assert!(controller.observe(
+        &id,
+        &entries,
+        &meta,
+        t0 + TRIGGER_COOLDOWN + Duration::from_secs(1)
+    ));
+    cards
+        .wait_for(Duration::from_secs(2), |card| {
+            matches!(
+                card,
+                Some(Card {
+                    status: CardStatus::Complete { answer, .. },
+                    ..
+                }) if answer == "Second answer."
+            )
+        })
+        .expect("second answer");
+    assert_eq!(controller.save(), Ok(()), "the second save lands first");
+    let stored = crate::meeting::read_manifest(&directory).unwrap();
+    assert_eq!(
+        stored
+            .saved_research
+            .iter()
+            .map(|entry| entry.answer.as_str())
+            .collect::<Vec<_>>(),
+        vec!["Second answer."],
+        "the later trigger saved while the earlier one was delayed"
+    );
+
+    first_gate.release();
+    assert_eq!(first_save.join().unwrap(), Ok(()));
+    let stored = crate::meeting::read_manifest(&directory).unwrap();
+    assert_eq!(
+        stored
+            .saved_research
+            .iter()
+            .map(|entry| entry.answer.as_str())
+            .collect::<Vec<_>>(),
+        vec!["First answer.", "Second answer."],
+        "the delayed earlier save lands before the later trigger"
+    );
+    assert!(
+        stored.saved_research[0].created_at_ms < stored.saved_research[1].created_at_ms,
+        "trigger timestamps are strictly ordered"
+    );
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[test]
 fn a_stale_save_completion_never_marks_a_dismissed_card_saved() {
     let _lab = LabGuard::enable();
     let cards = Cards::default();

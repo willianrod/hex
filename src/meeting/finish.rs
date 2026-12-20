@@ -8,13 +8,15 @@ use std::path::Path;
 use color_eyre::eyre::Result;
 
 use super::{
-    FINAL_PENDING_FILE, MeetingManifest, MeetingStatus, TranscriptEntry, transcribe, write_manifest,
+    FINAL_PENDING_FILE, MeetingManifest, MeetingStatus, TranscriptEntry, transcribe,
+    write_recording_manifest,
 };
 
 /// Moves a meeting whose final pass succeeded with no speech to the Trash,
 /// through the pane's delete path, with its exported Markdown. Returns
 /// whether it was discarded: a Failed, Interrupted, or unfinished meeting, or
-/// one with any transcript entry, is never touched.
+/// one with any transcript entry, saved research, echo-suppressed speech, or
+/// warning, is never touched.
 pub(crate) fn discard_if_empty(manifest: &MeetingManifest) -> Result<bool> {
     discard_if_empty_in(&super::root()?, manifest, super::os::move_to_trash)
 }
@@ -36,6 +38,11 @@ pub(super) fn discard_if_empty_in(
     // Echo suppression removed utterances from this meeting: its silence is
     // not proof that nobody spoke, so keep it even with no transcript entries.
     if manifest.echo_suppressed_utterances > 0 {
+        return Ok(false);
+    }
+    // Saved research is deliberate user content, so a speechless recording
+    // that carries it stays with the meeting record.
+    if !manifest.saved_research.is_empty() {
         return Ok(false);
     }
     let directory = root.join(&manifest.id);
@@ -84,12 +91,11 @@ pub(crate) fn finish_transcription(
     selection: &crate::transcription::models::TranscriptionSelection,
 ) -> Result<MeetingManifest> {
     let result = transcribe(directory, &mut manifest, selection, None);
-    super::adopt_external(directory, &mut manifest);
     match result {
         Ok(()) => {
             manifest.status = MeetingStatus::Complete;
             manifest.error = None;
-            write_manifest(directory, &manifest)?;
+            write_recording_manifest(directory, &mut manifest)?;
             Ok(manifest)
         }
         Err(error) if crate::desktop::process_exit::quitting() => {
@@ -98,7 +104,7 @@ pub(crate) fn finish_transcription(
             manifest.status = MeetingStatus::Interrupted;
             manifest.error = None;
             fs::write(directory.join(FINAL_PENDING_FILE), b"")?;
-            write_manifest(directory, &manifest)?;
+            write_recording_manifest(directory, &mut manifest)?;
             tracing::info!(
                 meeting = manifest.id,
                 %error,
@@ -109,7 +115,7 @@ pub(crate) fn finish_transcription(
         Err(error) => {
             manifest.status = MeetingStatus::Interrupted;
             manifest.error = Some(format!("{error:#}"));
-            write_manifest(directory, &manifest)?;
+            write_recording_manifest(directory, &mut manifest)?;
             let _ = fs::remove_file(directory.join(FINAL_PENDING_FILE));
             Err(error)
         }

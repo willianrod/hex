@@ -49,3 +49,13 @@ fn manifest_metadata(meeting_id: &str) -> Option<MeetingMetadata> {
     let manifest: MeetingManifest = serde_json::from_slice(&bytes).ok()?;
     Some(MeetingMetadata::from_manifest(&manifest))
 }
+
+/// The OpenCode session title for a meeting's research session.
+pub(super) fn research_title(meeting_title: &str) -> String {
+    let title = meeting_title.trim();
+    if title.is_empty() {
+        "Hex research".to_owned()
+    } else {
+        format!("Hex research · {title}")
+    }
+}

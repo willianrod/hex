@@ -1,7 +1,7 @@
 //! The research card's state: its interpreted question, friendly progress
-//! activity, streaming answer, structured sources, save status, and the
-//! readable Copy payload. The controller owns transitions; the card overlay
-//! renders them.
+//! activity, streaming answer, structured sources, and Save action states
+//! (Ready, Saving, Saved, Failed), plus the readable Copy payload. The
+//! controller owns transitions; the card overlay renders them.
 
 use super::reply::{SOURCE_BULLET, SOURCE_LINK_SEPARATOR, format_copy, parse_reply};
 use super::request::{Answer, Failure, ModelRef};
@@ -69,7 +69,8 @@ pub enum CardStatus {
 }
 
 /// The Save action's state on a completed research card. Only completed
-/// answers can be saved; a failed save returns to Ready so it can be retried.
+/// answers can be saved; a failed save marks the card Failed so the error
+/// shows and Save can retry.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub enum SaveState {
     #[default]
@@ -125,9 +126,45 @@ impl Card {
         matches!(self.status, CardStatus::Complete { .. })
     }
 
-    /// Whether Save can start a new save of this completed answer.
+    /// Whether Save can start a new save of this completed answer: unsaved
+    /// (Ready) or retryable after a failed save (Failed).
     pub fn can_save(&self) -> bool {
         self.is_complete() && matches!(self.save, SaveState::Ready | SaveState::Failed)
+    }
+
+    /// Transitions a savable completed card to Saving; false when it is
+    /// incomplete, already saving, or already saved.
+    pub(super) fn begin_save(&mut self) -> bool {
+        if !self.can_save() {
+            return false;
+        }
+        self.save = SaveState::Saving;
+        true
+    }
+
+    /// Resolves an in-flight save to Saved or Failed; false when the card is
+    /// no longer a completed, saving card (replaced, dismissed, or cleared).
+    pub(super) fn finish_save(&mut self, succeeded: bool) -> bool {
+        if !self.is_complete() || self.save != SaveState::Saving {
+            return false;
+        }
+        self.save = if succeeded {
+            SaveState::Saved
+        } else {
+            SaveState::Failed
+        };
+        true
+    }
+
+    /// Marks a completed card Failed when a save is refused before it starts,
+    /// so the card shows the retryable error. Leaving an already Failed,
+    /// Saving, Saved, or incomplete card unchanged returns false.
+    pub(super) fn fail_save(&mut self) -> bool {
+        if !self.can_save() || self.save == SaveState::Failed {
+            return false;
+        }
+        self.save = SaveState::Failed;
+        true
     }
 
     /// Marks the card failed, discarding any partial streamed answer.
@@ -193,6 +230,8 @@ impl Card {
     }
 
     /// A completed answer as saved research, with the meeting record fields.
+    /// `created_at_ms` is the card's trigger timestamp, so the manifest keeps
+    /// trigger order even when saves finish out of order.
     pub(super) fn saved_research(
         &self,
         session: &super::SessionId,

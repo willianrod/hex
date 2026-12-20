@@ -1,4 +1,5 @@
-//! Process-local read/edit/publish ownership for finished-meeting writers.
+//! Process-local write ownership and manifest-lock coordination for
+//! recording, finalization, and finished-meeting writers.
 
 use std::path::Path;
 use std::sync::{Mutex, MutexGuard};
@@ -10,8 +11,10 @@ use super::{MeetingManifest, read_manifest};
 
 pub(super) mod markdown;
 
-/// Serializes manifest read-modify-write transactions across the recorder
-/// and in-process meeting writers.
+/// Serializes manifest read-modify-write transactions that take this lock:
+/// recorder/final-pass adoption, [`MeetingWrite::update`], and
+/// [`update_manifest`]. Finished-meeting writers that edit through their
+/// process-local [`InProgress`] claim still take this lock for their writes.
 static MANIFEST_LOCK: Mutex<()> = Mutex::new(());
 
 pub(super) fn lock_manifest() -> MutexGuard<'static, ()> {

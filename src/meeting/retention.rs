@@ -240,7 +240,8 @@ pub(super) fn trash_audio_tracks(
         }
     }
     // Re-read under the manifest lock so concurrent manifest updates are not
-    // lost.
+    // lost. Keep the first removal timestamp if another writer stamped one
+    // while the tracks were moving.
     super::write::update_manifest(directory, |manifest| {
         manifest.audio_removed_at_ms.get_or_insert_with(now_ms);
         Ok(())

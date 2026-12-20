@@ -120,6 +120,26 @@ fn saving_appends_entries_in_trigger_order_and_keeps_all_fields() {
 }
 
 #[test]
+fn a_delayed_earlier_save_is_inserted_in_trigger_order() {
+    let _lab = LabGuard::enable();
+    let root = temp_root("delayed-order");
+    let id = "delayed-order-meeting";
+    write_meeting(&root, id, MeetingStatus::Recording);
+
+    let first = entry(Some("First?"), "First answer.", 1_760_000_010_000);
+    let second = entry(Some("Second?"), "Second answer.", 1_760_000_020_000);
+    let third = entry(Some("Third?"), "Third answer.", 1_760_000_030_000);
+    // The third save lands first while the first two are still delayed.
+    save_research_in(&root, id, third.clone()).unwrap();
+    save_research_in(&root, id, first.clone()).unwrap();
+    save_research_in(&root, id, second.clone()).unwrap();
+
+    let stored = read_manifest(&root.join(id)).unwrap();
+    assert_eq!(stored.saved_research, vec![first, second, third]);
+    let _ = fs::remove_dir_all(root);
+}
+
+#[test]
 fn saving_is_lab_gated_and_refuses_missing_or_claimed_meetings() {
     let root = temp_root("refusals");
     let id = "refused-meeting";

@@ -715,6 +715,30 @@ fn a_meeting_with_speech_or_a_failure_is_never_discarded() {
     fs::remove_dir_all(base).unwrap();
 }
 
+fn saved_research_entry(answer: &str) -> crate::meeting::research::SavedResearch {
+    crate::meeting::research::SavedResearch {
+        question: Some("What did we decide?".into()),
+        answer: answer.into(),
+        sources: Vec::new(),
+        created_at_ms: now_ms(),
+        model: None,
+        session_id: "ses_fixture".into(),
+    }
+}
+
+#[test]
+fn a_meeting_with_saved_research_is_kept_even_without_speech() {
+    let (base, directory) = finished_meeting("discard-saved-research", "Design sync");
+    write_final_transcript(&directory, &[]);
+    let mut manifest = read_manifest(&directory).unwrap();
+    manifest
+        .saved_research
+        .push(saved_research_entry("We kept the annual plan."));
+    write_manifest(&directory, &manifest).unwrap();
+    assert_kept(&base, &manifest);
+    fs::remove_dir_all(base).unwrap();
+}
+
 #[test]
 fn a_meeting_that_dropped_echo_is_kept_even_with_no_entries() {
     let (base, directory) = finished_meeting("discard-echo", "Design sync");
@@ -1002,6 +1026,40 @@ fn audio_expiry_keeps_a_rename_that_lands_while_the_wavs_move() {
     assert_eq!(
         file_sha256(manifest.export_path.as_ref().unwrap()),
         manifest.export_sha256
+    );
+    fs::remove_dir_all(base).unwrap();
+}
+
+#[test]
+fn audio_expiry_preserves_a_timestamp_written_while_the_wavs_move() {
+    let (base, directory) = finished_meeting("audio-expiry-timestamp", "Design sync");
+    fs::write(directory.join("system.wav"), b"system").unwrap();
+    fs::write(directory.join("microphone.wav"), b"microphone").unwrap();
+    fs::write(directory.join("transcript.ndjson"), b"{}\n").unwrap();
+    fs::write(directory.join("transcript.md"), b"# Design sync\n").unwrap();
+    let stamped = 1_700_000_000_000_u64;
+    trash_audio_tracks(
+        &directory,
+        |_| false,
+        |path| {
+            if path
+                .file_name()
+                .is_some_and(|name| name == std::ffi::OsStr::new("system.wav"))
+            {
+                let mut stored = read_manifest(&directory).unwrap();
+                stored.audio_removed_at_ms = Some(stamped);
+                write_manifest(&directory, &stored).unwrap();
+            }
+            fs::remove_file(path)?;
+            Ok(())
+        },
+    )
+    .unwrap();
+    let manifest = read_manifest(&directory).unwrap();
+    assert_eq!(
+        manifest.audio_removed_at_ms,
+        Some(stamped),
+        "the first removal timestamp is kept instead of overwritten"
     );
     fs::remove_dir_all(base).unwrap();
 }

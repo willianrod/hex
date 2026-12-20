@@ -36,6 +36,7 @@ pub(crate) use lifecycle::LabGuard;
 #[cfg(test)]
 pub(crate) use lifecycle::cancel_all;
 pub(crate) use lifecycle::{cancel_all_async, cancel_all_until, lab_enabled, reconcile_lab};
+use metadata::research_title;
 pub use metadata::{MeetingMetadata, load_metadata};
 pub use request::{Answer, Deadline, Failure, ModelRef, RequestContext, SessionId};
 #[cfg(test)]
@@ -142,6 +143,12 @@ struct State {
     session: Option<SessionId>,
     active: Option<Arc<ActiveRequest>>,
     card: Option<Card>,
+    /// Trigger time stamped on the current card, used as the saved entry's
+    /// created timestamp so trigger order survives out-of-order saves.
+    card_created_at_ms: u64,
+    /// Last trigger stamp issued, so two cards triggered in one millisecond
+    /// still get distinct increasing order.
+    last_card_created_at_ms: u64,
     generation: u64,
     /// A cancelled request may still be running remotely on this shared
     /// session; the next prompt interrupts it before posting its own.
@@ -164,6 +171,15 @@ struct ClearOutcome {
 }
 
 impl State {
+    /// Stamps a new card with a strictly increasing millisecond trigger time.
+    fn stamp_card_created_at(&mut self) -> u64 {
+        let now = crate::desktop::events::now_ms();
+        let stamp = now.max(self.last_card_created_at_ms.saturating_add(1));
+        self.last_card_created_at_ms = stamp;
+        self.card_created_at_ms = stamp;
+        stamp
+    }
+
     /// Advances the generation, cancels and forgets the active request, and
     /// records that its shared session needs an interrupt when it may have
     /// reached its prompt.
@@ -351,6 +367,9 @@ impl ControllerInner {
             }
             let explicit = state.explicit_question();
             state.active = None;
+            if state.card.is_none() {
+                state.stamp_card_created_at();
+            }
             let mut card = state
                 .card
                 .clone()
@@ -525,6 +544,7 @@ impl ControllerInner {
                     let explicit =
                         normalized_question(trigger.question.as_deref()).map(str::to_owned);
                     let card = Card::working(explicit.clone());
+                    state.stamp_card_created_at();
                     let prompt = build_prompt(metadata, entries, explicit.as_deref());
                     let title = research_title(&metadata.title);
                     let request = Arc::new(ActiveRequest {
@@ -700,15 +720,6 @@ impl Controller {
     /// the detector so re-enabling never replays old speech.
     pub fn lab_off(&self) {
         self.inner.lab_off_now();
-    }
-}
-
-fn research_title(meeting_title: &str) -> String {
-    let title = meeting_title.trim();
-    if title.is_empty() {
-        "Hex research".to_owned()
-    } else {
-        format!("Hex research · {title}")
     }
 }
 

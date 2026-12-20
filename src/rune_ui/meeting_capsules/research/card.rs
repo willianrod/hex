@@ -1,18 +1,18 @@
 //! Rendering the research card beside the recording capsule or call-ended
 //! notice: the interpreted question, live friendly progress, a streaming or
 //! final answer with structured sources in one bounded scroll body, Copy and
-//! copied feedback, a clear failure message, and Close.
+//! copied feedback, Save and its Saving/Saved/Failed states, a clear failure
+//! message, and the capsule's shared Close action.
 
-use rune::{Cursor, El, ScrollSpec, Tx, col, icon, row, text};
+use rune::{El, ScrollSpec, col, row, text};
 use rune_kit::ScrollBar as _;
-use rune_theme_opencode::icons;
 
 use super::super::super::controls::{CAPSULE, Paint};
 use super::super::Capsule;
 use super::super::metrics::{RESEARCH_ANSWER_MAX_HEIGHT, ROW_HEIGHT};
 use super::super::panel::copied_hint;
 use super::super::stack::{self, CardButtonState, CardEmphasis, HeaderWrap};
-use crate::desktop::i18n::{tr, tr_fill};
+use crate::desktop::i18n::tr;
 use crate::meeting::research::{
     CardStatus, Failure, Progress, ResearchSource, SaveState, lab_enabled, normalized_question,
 };
@@ -86,27 +86,13 @@ pub(super) fn save_label(state: SaveState) -> String {
 }
 
 fn close_button(p: Paint) -> El {
-    row()
-        .key("research-close")
-        .size(24.0, 24.0)
-        .center()
-        .radius(CAPSULE.inner(CAPSULE.button_inset))
-        .hover(p.k.c.hover)
-        .press(p.k.c.pressed)
-        .role("button")
-        .label(tr("Close"))
-        .focusable(true)
-        .focus_ring(2., -2., p.k.c.border_focus)
-        .cursor(Cursor::Pointer)
-        .no_window_drag()
-        .hit()
-        .on_press(|c: &mut Capsule, tx: &mut Tx| c.dismiss_research(tx))
-        .child(
-            icon(&icons::CLOSE_SMALL, 16.0)
-                .key("research-close-icon")
-                .color(p.muted())
-                .a11y_hidden(),
-        )
+    super::super::auto_started::close_button(
+        p,
+        CAPSULE.close,
+        "research-close",
+        "research-close-icon",
+        |c: &mut Capsule, tx: &mut rune::Tx| c.dismiss_research(tx),
+    )
 }
 
 fn copy_button(p: Paint, enabled: bool) -> El {
@@ -154,54 +140,17 @@ fn body_text(
 }
 
 fn source_row(p: Paint, index: usize, source: &ResearchSource) -> El {
-    let label = source.label();
-    let mut row = row()
-        .key(format!("research-source-{index}"))
-        .w_full()
-        .min_h(ROW_HEIGHT)
-        .gap(4.0)
-        .px(4.0)
-        .radius(p.k.radius.sm)
-        .center_y();
-    let linked = source.link.is_some();
-    let label_el = text(label.clone())
-        .key(format!("research-source-label-{index}"))
-        .font(p.description())
-        .color(p.text())
-        .wrap_anywhere()
-        .grow(1.0)
-        .shrink()
-        .min_w(0.0);
-    let label_el = if linked {
-        label_el.a11y_hidden()
-    } else {
-        label_el
-    };
-    if let Some(link) = source.link.clone() {
-        let name = tr_fill("Open {} in browser", &label);
-        row = row
-            .role("link")
-            .label(name)
-            .focusable(true)
-            .focus_ring(2., -2., p.k.c.border_focus)
-            .cursor(Cursor::Pointer)
-            .no_window_drag()
-            .hover(p.k.c.hover)
-            .press(p.k.c.pressed)
-            .on_press(move |_: &mut Capsule, tx: &mut Tx| {
-                let _ = tx.open_url(&link);
-            });
-    }
-    let mut row = row.child(label_el);
-    if linked {
-        row = row.child(
-            icon(&icons::OUTLINE_ARROW_UP_RIGHT, 12.0)
-                .key(format!("research-source-cue-{index}"))
-                .color(p.muted())
-                .a11y_hidden(),
-        );
-    }
-    row
+    crate::rune_ui::research_source::source_row(
+        p,
+        source,
+        crate::rune_ui::research_source::SourceRow {
+            key: format!("research-source-{index}"),
+            label_key: format!("research-source-label-{index}"),
+            cue_key: format!("research-source-cue-{index}"),
+            min_height: ROW_HEIGHT,
+            no_window_drag: true,
+        },
+    )
 }
 
 fn sources_section(p: Paint, sources: &[ResearchSource]) -> El {
@@ -242,10 +191,11 @@ pub(in crate::rune_ui::meeting_capsules) fn card(p: Paint, capsule: &Capsule) ->
     if !lab_enabled() {
         return None;
     }
-    let shown = capsule.research.card()?;
-    let copied = capsule.research.copied();
+    let view = capsule.research.view();
+    let shown = view.card?;
+    let copied = view.copied;
     let complete = shown.is_complete();
-    let has_meeting = capsule.research.has_meeting();
+    let has_meeting = view.has_meeting;
     let mut content = col().key("research-answer-content").w_full().gap(4.0);
     let (dot, scrolling) = match &shown.status {
         CardStatus::Working { progress, answer } => {
@@ -340,13 +290,12 @@ pub(in crate::rune_ui::meeting_capsules) fn card(p: Paint, capsule: &Capsule) ->
         .gap(8.0)
         .child(header)
         .child(body_content);
-    let (save_text, save_enabled) = match &shown.status {
-        CardStatus::Complete { .. } if has_meeting => (
-            save_label(shown.save),
-            matches!(shown.save, SaveState::Ready | SaveState::Failed),
-        ),
-        _ => (tr("Save").to_owned(), false),
+    let save_text = if complete && has_meeting {
+        save_label(shown.save)
+    } else {
+        tr("Save").to_owned()
     };
+    let save_enabled = has_meeting && shown.can_save();
     let actions = row()
         .key("research-actions")
         .w_full()
@@ -371,6 +320,7 @@ pub(in crate::rune_ui::meeting_capsules) fn card(p: Paint, capsule: &Capsule) ->
 
 #[cfg(test)]
 mod tests {
+    use super::super::test_support::{English, LANGUAGES};
     use super::*;
 
     const CASES: [(Failure, &str); 11] = [
@@ -419,18 +369,6 @@ mod tests {
             "Research was cancelled. Trigger research again to start over.",
         ),
     ];
-
-    const LANGUAGES: [&str; 12] = [
-        "pl", "zh", "zh-Hant", "ja", "de", "es", "uk", "pt", "fr", "ru", "hu", "tr",
-    ];
-
-    struct English;
-
-    impl Drop for English {
-        fn drop(&mut self) {
-            crate::desktop::i18n::apply(Some("en"));
-        }
-    }
 
     #[test]
     fn every_failure_has_actionable_copy_with_close_as_the_way_back() {

@@ -1,5 +1,6 @@
-//! A meeting's detail: its title, meta line and actions, the summary and
-//! chapters, the live or final transcript as turns, and the ⋯ menu.
+//! A meeting's detail: its title, meta line and actions, the summary,
+//! chapters, saved research, the live or final transcript as turns, and the
+//! ⋯ menu.
 
 use super::*;
 use crate::meeting::{Label, MeetingSource, Tracks};
@@ -396,56 +397,17 @@ fn research_sources(
                 .color(p.muted()),
         );
     for (source_index, source) in sources.iter().enumerate() {
-        let label = source.label();
-        let linked = source.link.is_some();
-        let mut row = row()
-            .key(format!("research-entry{entry_index}-source-{source_index}"))
-            .w_full()
-            .min_h(METRICS.row_h_compact)
-            .gap(4.0)
-            .px(4.0)
-            .radius(p.k.radius.sm)
-            .center_y();
-        let label_el = text(label.clone())
-            .key(format!(
-                "research-entry{entry_index}-source-label-{source_index}"
-            ))
-            .font(p.description())
-            .color(p.text())
-            .wrap_anywhere()
-            .grow(1.0)
-            .shrink()
-            .min_w(0.0);
-        let label_el = if linked {
-            label_el.a11y_hidden()
-        } else {
-            label_el
-        };
-        if let Some(link) = source.link.clone() {
-            row = row
-                .role("link")
-                .label(tr_fill("Open {} in browser", &label))
-                .focusable(true)
-                .focus_ring(2., -2., p.k.c.border_focus)
-                .cursor(rune::Cursor::Pointer)
-                .hover(p.k.c.hover)
-                .press(p.k.c.pressed)
-                .on_press(move |_ui: &mut Ui, tx: &mut Tx| {
-                    let _ = tx.open_url(&link);
-                });
-        }
-        row = row.child(label_el);
-        if linked {
-            row = row.child(
-                rune::icon(&rune_theme_opencode::icons::OUTLINE_ARROW_UP_RIGHT, 12.0)
-                    .key(format!(
-                        "research-entry{entry_index}-source-cue-{source_index}"
-                    ))
-                    .color(p.muted())
-                    .a11y_hidden(),
-            );
-        }
-        list = list.child(row);
+        list = list.child(crate::rune_ui::research_source::source_row(
+            p,
+            source,
+            crate::rune_ui::research_source::SourceRow {
+                key: format!("research-entry{entry_index}-source-{source_index}"),
+                label_key: format!("research-entry{entry_index}-source-label-{source_index}"),
+                cue_key: format!("research-entry{entry_index}-source-cue-{source_index}"),
+                min_height: METRICS.row_h_compact,
+                no_window_drag: false,
+            },
+        ));
     }
     list
 }

@@ -46,6 +46,15 @@ impl Shared {
     }
 }
 
+/// One locked read of the visible card, its copied feedback, and whether a
+/// meeting record is known, for rendering the card.
+#[derive(Clone, Debug)]
+pub(super) struct CardView {
+    pub card: Option<Card>,
+    pub copied: bool,
+    pub has_meeting: bool,
+}
+
 impl State {
     fn lock(&self) -> MutexGuard<'_, Shared> {
         self.shared
@@ -57,30 +66,41 @@ impl State {
         self.lock().card.clone()
     }
 
+    pub(super) fn view(&self) -> CardView {
+        let shared = self.lock();
+        CardView {
+            card: shared.card.clone(),
+            copied: shared
+                .copied
+                .is_some_and(|at| at.elapsed() < COPIED_FEEDBACK),
+            has_meeting: shared.meeting_id.is_some(),
+        }
+    }
+
     pub(super) fn shows_card(&self) -> bool {
         lab_enabled() && self.card().is_some()
     }
 
-    /// Whether the card belongs to a known meeting record, so Save can write.
-    pub(super) fn has_meeting(&self) -> bool {
-        self.lock().meeting_id.is_some()
-    }
-
-    /// Whether the visible card is complete, unsaved, and tied to a meeting.
-    pub(super) fn savable(&self) -> bool {
+    /// The controller when the visible card can start a save: lab on, meeting
+    /// known, card complete, and not saving or saved.
+    pub(super) fn savable_controller(&self) -> Option<Controller> {
+        if !lab_enabled() {
+            return None;
+        }
         let shared = self.lock();
-        shared.meeting_id.is_some()
-            && shared
+        if shared.meeting_id.is_none()
+            || !shared
                 .card
                 .as_ref()
                 .is_some_and(crate::meeting::research::Card::can_save)
-    }
-
-    pub(super) fn controller(&self) -> Option<Controller> {
-        self.lock().controller.clone()
+        {
+            return None;
+        }
+        shared.controller.clone()
     }
 
     /// Whether the card's Copy action just showed its feedback.
+    #[cfg(test)]
     pub(super) fn copied(&self) -> bool {
         self.lock()
             .copied
@@ -232,22 +252,26 @@ impl Capsule {
 
     /// Saves the completed card into its meeting record off the UI thread.
     /// Inert while the lab is off, the card is incomplete or already saved,
-    /// or no meeting is known.
+    /// or no meeting is known. A spawn failure surfaces the card's retryable
+    /// save error instead of leaving it Ready.
     pub(super) fn save_research(&mut self, tx: &mut Tx) {
-        if !lab_enabled() || !self.research.savable() {
-            return;
-        }
-        let Some(controller) = self.research.controller() else {
+        let Some(controller) = self.research.savable_controller() else {
             return;
         };
-        let spawned = std::thread::Builder::new()
-            .name("hex-meeting-research-save".into())
-            .spawn(move || {
-                let _ = controller.save();
-            });
-        if spawned.is_ok() {
+        self.spawn_research_save(controller, tx, spawn_save_worker);
+    }
+
+    fn spawn_research_save(
+        &mut self,
+        controller: Controller,
+        tx: &mut Tx,
+        spawn: impl FnOnce(Controller) -> std::io::Result<()>,
+    ) {
+        if spawn(controller.clone()).is_ok() {
             self.stir(tx);
         } else {
+            controller.fail_save();
+            self.stir(tx);
             tracing::warn!("could not start research save worker");
         }
     }
@@ -307,6 +331,15 @@ impl Capsule {
             resize(self.window_size());
         }
     }
+}
+
+fn spawn_save_worker(controller: Controller) -> std::io::Result<()> {
+    std::thread::Builder::new()
+        .name("hex-meeting-research-save".into())
+        .spawn(move || {
+            let _ = controller.save();
+        })
+        .map(|_| ())
 }
 
 impl Pill {
