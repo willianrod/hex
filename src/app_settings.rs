@@ -934,6 +934,7 @@ impl AppSettings {
             self.experimental.hex_microphone_comfort_noise,
             self.experimental.hex_microphone_strength,
         );
+        self.meetings.apply_runtime_phrase();
         MEETING_SUMMARIES.store(self.meetings.summaries as u8, Ordering::Release);
         crate::meeting::generator::set_summary_model(self.meetings.opencode_model.as_deref());
         MEETING_INDICATOR_ENABLED.store(self.meetings.show_recording_indicator, Ordering::Release);
@@ -2695,6 +2696,128 @@ mod tests {
             serde_json::from_str(&serde_json::to_string(&settings).unwrap()).unwrap();
         assert_eq!(decoded.meetings.hotkey, Some(chord));
         assert!(decoded.labs.meeting_shortcut);
+    }
+
+    #[test]
+    fn meeting_research_phrase_persists_falls_back_and_applies_live() {
+        let dir = TestSettingsDir::new("research-phrase");
+        let valid = r#"{"meetings":{"enabled":true,"research_phrase":"check the docs"}}"#;
+        fs::write(&dir.path, valid).unwrap();
+        let settings = AppSettings::load_from(&dir.path).unwrap();
+        assert_eq!(settings.meetings.research_phrase, "check the docs");
+        assert!(settings.meetings.enabled);
+        settings.apply_runtime();
+        assert_eq!(
+            crate::app_settings::meeting_research_phrase(),
+            "check the docs"
+        );
+        AppSettings::default().apply_runtime();
+
+        for (index, invalid) in ["", "nope", "   "].into_iter().enumerate() {
+            let path = dir.directory.join(format!("invalid-{index}.json"));
+            let file = format!(
+                r#"{{"sound_effects":false,"meetings":{{"enabled":true,"research_phrase":"{invalid}"}}}}"#
+            );
+            fs::write(&path, &file).unwrap();
+            let settings = AppSettings::load_from(&path).unwrap();
+            assert_eq!(
+                settings.meetings.research_phrase,
+                crate::meeting::research::DEFAULT_PHRASE,
+                "{invalid:?} fell back to the default"
+            );
+            assert!(settings.meetings.enabled, "{invalid:?}: other fields load");
+            assert!(!settings.sound_effects);
+            assert_eq!(
+                fs::read_to_string(&path).unwrap(),
+                file,
+                "an invalid phrase never rewrites the file"
+            );
+        }
+        let fallback = AppSettings {
+            meetings: MeetingSettings {
+                research_phrase: String::new(),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        fallback.apply_runtime();
+        assert_eq!(
+            crate::app_settings::meeting_research_phrase(),
+            crate::meeting::research::DEFAULT_PHRASE
+        );
+        AppSettings::default().apply_runtime();
+    }
+
+    #[test]
+    fn meeting_research_hotkey_conflicts_and_gates_on_platform_lab_and_meetings() {
+        let chord = HotkeyBinding {
+            modifiers: HotkeyModifiers::control_option(),
+            key: Some(HotkeyKey {
+                code: 46,
+                label: "R".into(),
+            }),
+        };
+        let modifier_only = HotkeyBinding {
+            modifiers: HotkeyModifiers::control_option(),
+            key: None,
+        };
+        let mut settings = AppSettings::default();
+        assert_eq!(settings.meetings.research_hotkey, None);
+        assert_eq!(settings.active_meeting_research_hotkey(), None);
+        settings.meetings.enabled = true;
+        settings.labs.meeting_research = true;
+        settings.meetings.research_hotkey = Some(chord.clone());
+        assert!(
+            settings.hotkey_in_use(HotkeySlot::PasteLast, &chord),
+            "the bound research shortcut reserves its chord while the lab and Meetings are on"
+        );
+        if cfg!(target_os = "macos") {
+            assert_eq!(settings.active_meeting_research_hotkey(), Some(&chord));
+            assert_eq!(
+                settings.runtime_hotkeys().meeting_research,
+                Some(chord.runtime())
+            );
+        } else {
+            assert_eq!(
+                settings.active_meeting_research_hotkey(),
+                None,
+                "other platforms never activate the macOS research shortcut"
+            );
+            assert_eq!(settings.runtime_hotkeys().meeting_research, None);
+        }
+
+        // Another active shortcut holding the chord wins and deactivates it.
+        settings.dictation_hotkey = chord.clone();
+        assert!(settings.hotkey_in_use(HotkeySlot::MeetingResearch, &chord));
+        assert_eq!(settings.active_meeting_research_hotkey(), None);
+        settings.dictation_hotkey = AppSettings::default().dictation_hotkey;
+
+        settings.meetings.research_hotkey = Some(modifier_only);
+        assert_eq!(
+            settings.active_meeting_research_hotkey(),
+            None,
+            "a modifier-only binding never activates"
+        );
+        assert!(!settings.hotkey_in_use(HotkeySlot::PasteLast, &chord));
+
+        settings.meetings.research_hotkey = Some(chord.clone());
+        settings.meetings.enabled = false;
+        assert_eq!(settings.active_meeting_research_hotkey(), None);
+        assert!(!settings.hotkey_in_use(HotkeySlot::PasteLast, &chord));
+        settings.meetings.enabled = true;
+        settings.labs.meeting_research = false;
+        assert_eq!(settings.active_meeting_research_hotkey(), None);
+        assert!(!settings.hotkey_in_use(HotkeySlot::PasteLast, &chord));
+        settings.labs.meeting_research = true;
+
+        let _stable = crate::dev_build::pretend_stable();
+        assert_eq!(settings.active_meeting_research_hotkey(), None);
+        assert!(!settings.hotkey_in_use(HotkeySlot::PasteLast, &chord));
+        drop(_stable);
+
+        let decoded: AppSettings =
+            serde_json::from_str(&serde_json::to_string(&settings).unwrap()).unwrap();
+        assert_eq!(decoded.meetings.research_hotkey, Some(chord));
     }
 
     #[test]

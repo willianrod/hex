@@ -87,6 +87,39 @@ impl<T> LiveSet<T> {
 
 static CONTROLLERS: LiveSet<ControllerInner> = LiveSet::new();
 static ACTIVE: LiveSet<ActiveRequest> = LiveSet::new();
+/// The controller of the recording currently owning the global research
+/// shortcut, if one has started and its wiring has activated it.
+static SHORTCUT_TARGET: Mutex<Option<Weak<ControllerInner>>> = Mutex::new(None);
+
+pub(super) fn set_shortcut_target(inner: &Arc<ControllerInner>) {
+    *SHORTCUT_TARGET
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(Arc::downgrade(inner));
+}
+
+pub(super) fn clear_shortcut_target(inner: &Arc<ControllerInner>) {
+    let mut target = SHORTCUT_TARGET
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    if target
+        .as_ref()
+        .and_then(Weak::upgrade)
+        .is_some_and(|current| Arc::ptr_eq(&current, inner))
+    {
+        *target = None;
+    }
+}
+
+pub(super) fn active_shortcut_controller() -> Option<Arc<ControllerInner>> {
+    let mut target = SHORTCUT_TARGET
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let current = target.as_ref().and_then(Weak::upgrade);
+    if current.is_none() {
+        *target = None;
+    }
+    current
+}
 
 pub(super) fn register_controller(inner: &Arc<ControllerInner>) {
     CONTROLLERS.register(inner);

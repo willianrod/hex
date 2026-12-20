@@ -848,6 +848,25 @@ pub(super) const SCENES: &[Scene] = &[
         ui.pane = Pane::Meetings;
         calls_fixture(ui, false);
     }),
+    // Labs › Meeting research on: the trigger phrase row and bound global
+    // research shortcut in Meetings › Settings.
+    ("meetings-research-settings", |ui| {
+        *ui = mac_fixture();
+        ui.settings.labs.meeting_research = true;
+        ui.settings.meetings.research_hotkey = Some(HotkeyBinding {
+            modifiers: HotkeyModifiers::option_command(),
+            key: Some(HotkeyKey {
+                code: 15,
+                label: "R".into(),
+            }),
+        });
+        ui.meetings
+            .research_phrase
+            .sync(&ui.settings.meetings.research_phrase);
+        ui.meetings.view = meetings::View::Settings;
+        ui.pane = Pane::Meetings;
+        calls_fixture(ui, false);
+    }),
     // The Calls sheet: Ask each time for every call, Slack huddles
     // recording automatically, a website not offered, and the calls Hex
     // has seen, newest first.

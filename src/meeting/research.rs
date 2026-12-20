@@ -23,7 +23,8 @@ mod metadata;
 pub mod opencode;
 mod request;
 
-use context::{DEFAULT_PHRASE, build_prompt};
+use context::build_prompt;
+pub use context::{DEFAULT_PHRASE, accepted_phrase};
 use detector::Detector;
 #[cfg(test)]
 pub(crate) use lifecycle::LabGuard;
@@ -177,6 +178,11 @@ struct State {
     /// A cancelled request may still be running remotely on this shared
     /// session; the next prompt interrupts it before posting its own.
     pending_interrupt: Option<SessionId>,
+    /// The newest transcript slice and meeting metadata observed for this
+    /// recording, so a shortcut trigger between transcript ticks shares the
+    /// same context and per-meeting session as the spoken trigger.
+    latest_entries: Arc<[TranscriptEntry]>,
+    latest_metadata: MeetingMetadata,
 }
 
 struct InterruptTarget {
@@ -279,7 +285,11 @@ impl ControllerInner {
 
     fn prime(&self, meeting_id: &str, entries: &[TranscriptEntry]) {
         let mut state = self.lock();
+        if state.meeting_id.as_deref() != Some(meeting_id) {
+            state.latest_metadata = MeetingMetadata::default();
+        }
         state.meeting_id = Some(meeting_id.to_owned());
+        state.latest_entries = Arc::from(entries);
         state.detector.prime(entries);
     }
 
@@ -490,18 +500,66 @@ impl ControllerInner {
         generation
     }
 
-    fn observe(
-        self: &Arc<Self>,
+    fn start_locked(
+        &self,
+        state: &mut State,
         meeting_id: &str,
         entries: &[TranscriptEntry],
         metadata: &MeetingMetadata,
+        question: Option<&str>,
+    ) -> (RequestPlan, CardUpdate) {
+        let _ = state.cancel_active();
+        let generation = state.generation;
+        let explicit = normalized_question(question).map(str::to_owned);
+        let card = Card::working(explicit.clone());
+        let prompt = build_prompt(metadata, entries, explicit.as_deref());
+        let title = research_title(&metadata.title);
+        let request = Arc::new(ActiveRequest {
+            agent: Arc::clone(&self.agent),
+            cancel: AtomicBool::new(false),
+            session: Mutex::new(state.session.clone()),
+            prompted: AtomicBool::new(false),
+        });
+        state.active = Some(Arc::clone(&request));
+        state.card = Some(card.clone());
+        (
+            RequestPlan {
+                identity: RequestIdentity {
+                    generation,
+                    meeting_id: meeting_id.to_owned(),
+                },
+                request,
+                deadline: Deadline::after(REQUEST_TIMEOUT),
+                prompt,
+                title,
+            },
+            CardUpdate {
+                generation,
+                card: Some(card),
+            },
+        )
+    }
+
+    fn launch(self: &Arc<Self>, plan: RequestPlan) {
+        lifecycle::register_active(&plan.request);
+        let inner = Arc::clone(self);
+        let _ = std::thread::Builder::new()
+            .name("hex-meeting-research".into())
+            .spawn(move || run_request(inner, plan));
+    }
+
+    fn observe(
+        self: &Arc<Self>,
+        meeting_id: &str,
+        entries: Arc<[TranscriptEntry]>,
+        metadata: &MeetingMetadata,
+        phrase: &str,
         now: Instant,
     ) -> bool {
         if self.halted.load(Ordering::Acquire) {
             return false;
         }
         let mut terminal = None;
-        let mut working_update = None;
         let plan = {
             let mut state = self.lock();
             if !lab_enabled() {
@@ -514,54 +572,52 @@ impl ControllerInner {
                     state.session = None;
                     state.pending_interrupt = None;
                 }
-                let trigger = state.detector.observe(entries, DEFAULT_PHRASE, now);
+                state.latest_entries = Arc::clone(&entries);
+                state.latest_metadata = metadata.clone();
+                let trigger = state.detector.observe(&entries, phrase, now);
                 trigger.map(|trigger| {
-                    let _ = state.cancel_active();
-                    let generation = state.generation;
-                    let explicit =
-                        normalized_question(trigger.question.as_deref()).map(str::to_owned);
-                    let card = Card::working(explicit.clone());
-                    let prompt = build_prompt(metadata, entries, explicit.as_deref());
-                    let title = research_title(&metadata.title);
-                    let request = Arc::new(ActiveRequest {
-                        agent: Arc::clone(&self.agent),
-                        cancel: AtomicBool::new(false),
-                        session: Mutex::new(state.session.clone()),
-                        prompted: AtomicBool::new(false),
-                    });
-                    state.active = Some(Arc::clone(&request));
-                    state.card = Some(card.clone());
-                    working_update = Some(CardUpdate {
-                        generation,
-                        card: Some(card.clone()),
-                    });
-                    RequestPlan {
-                        identity: RequestIdentity {
-                            generation,
-                            meeting_id: meeting_id.to_owned(),
-                        },
-                        request,
-                        deadline: Deadline::after(REQUEST_TIMEOUT),
-                        prompt,
-                        title,
-                    }
+                    self.start_locked(
+                        &mut state,
+                        meeting_id,
+                        &entries,
+                        metadata,
+                        trigger.question.as_deref(),
+                    )
                 })
             }
         };
         if let Some(outcome) = terminal {
             self.finish_terminal(outcome, true);
         }
-        let Some(plan) = plan else {
+        let Some((plan, update)) = plan else {
             return false;
         };
-        if let Some(update) = working_update {
-            self.notify(update.generation, update.card);
+        self.notify(update.generation, update.card);
+        self.launch(plan);
+        true
+    }
+
+    /// Starts an inferred-question request from a global shortcut against the
+    /// latest observed transcript and metadata, sharing this recording's
+    /// session and superseding any in-flight request.
+    fn trigger_from_shortcut(self: &Arc<Self>) -> bool {
+        if self.halted.load(Ordering::Acquire) || !lab_enabled() {
+            return false;
         }
-        lifecycle::register_active(&plan.request);
-        let inner = Arc::clone(self);
-        let _ = std::thread::Builder::new()
-            .name("hex-meeting-research".into())
-            .spawn(move || run_request(inner, plan));
+        let started = {
+            let mut state = self.lock();
+            let Some(meeting_id) = state.meeting_id.clone() else {
+                return false;
+            };
+            let entries = Arc::clone(&state.latest_entries);
+            let metadata = state.latest_metadata.clone();
+            Some(self.start_locked(&mut state, &meeting_id, &entries, &metadata, None))
+        };
+        let Some((plan, update)) = started else {
+            return false;
+        };
+        self.notify(update.generation, update.card);
+        self.launch(plan);
         true
     }
 
@@ -648,7 +704,54 @@ impl Controller {
         metadata: &MeetingMetadata,
         now: Instant,
     ) -> bool {
-        self.inner.observe(meeting_id, entries, metadata, now)
+        let phrase = crate::app_settings::meeting_research_phrase();
+        self.observe_with_phrase(meeting_id, entries, metadata, &phrase, now)
+    }
+
+    /// Observes with `phrase` in place of the saved setting; invalid or empty
+    /// phrases fall back to [`DEFAULT_PHRASE`].
+    fn observe_with_phrase(
+        &self,
+        meeting_id: &str,
+        entries: &[TranscriptEntry],
+        metadata: &MeetingMetadata,
+        phrase: &str,
+        now: Instant,
+    ) -> bool {
+        self.inner
+            .observe(meeting_id, Arc::from(entries), metadata, phrase, now)
+    }
+
+    /// Observes a transcript slice already shared with the recording capsule's
+    /// reader, avoiding a copy of the live transcript on every tick.
+    pub(crate) fn observe_shared(
+        &self,
+        meeting_id: &str,
+        entries: Arc<[TranscriptEntry]>,
+        metadata: &MeetingMetadata,
+        now: Instant,
+    ) -> bool {
+        let phrase = crate::app_settings::meeting_research_phrase();
+        self.inner
+            .observe(meeting_id, entries, metadata, &phrase, now)
+    }
+
+    /// Starts an inferred-question request from the global research shortcut,
+    /// reusing this meeting's research session and superseding any in-flight
+    /// request. No-op until the controller has observed this recording.
+    pub fn trigger_from_shortcut(&self) -> bool {
+        self.inner.trigger_from_shortcut()
+    }
+
+    /// Makes this recording's controller the target of the global research
+    /// shortcut while it is recording with the lab on.
+    pub(crate) fn activate_shortcut(&self) {
+        lifecycle::set_shortcut_target(&self.inner);
+    }
+
+    /// Clears this controller as the shortcut target if it still is.
+    pub(crate) fn deactivate_shortcut(&self) {
+        lifecycle::clear_shortcut_target(&self.inner);
     }
 
     /// Closes the card from the capsule's Close button: cancels any in-flight
@@ -669,6 +772,7 @@ impl Controller {
     /// Stops this recording's controller for good: no later observation can
     /// trigger again, even if a tick races the stop event.
     pub fn halt(&self) {
+        lifecycle::clear_shortcut_target(&self.inner);
         self.inner.halt();
     }
 
@@ -676,8 +780,22 @@ impl Controller {
     /// in-flight work, invalidates late results, clears the card, and resets
     /// the detector so re-enabling never replays old speech.
     pub fn lab_off(&self) {
+        lifecycle::clear_shortcut_target(&self.inner);
         self.inner.lab_off_now();
     }
+}
+
+/// Handles the global research shortcut: only an active recording whose lab
+/// is on and whose controller has observed the meeting can be triggered, and
+/// nothing here touches Hex's window or focus.
+pub fn trigger_from_shortcut() -> bool {
+    if !lab_enabled() {
+        return false;
+    }
+    let Some(inner) = lifecycle::active_shortcut_controller() else {
+        return false;
+    };
+    inner.trigger_from_shortcut()
 }
 
 fn research_title(meeting_title: &str) -> String {

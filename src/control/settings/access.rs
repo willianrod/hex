@@ -87,7 +87,7 @@ fn unsupported(key: &Key, env: &Environment<'_>) -> Option<ControlError> {
                     | "translate_target"
                     | "translate_speak"
             )
-            || feature == Feature::ScreenRecording)
+            || matches!(feature, Feature::MeetingResearch | Feature::ScreenRecording))
         && !(env.feature_on_os)(feature)
     {
         "belongs to a Labs feature this OS doesn't have".to_owned()
@@ -276,6 +276,8 @@ mod tests {
                                     key.key,
                                     "capture.replay_hotkey"
                                         | "meetings.hotkey"
+                                        | "meetings.research_phrase"
+                                        | "meetings.research_hotkey"
                                         | "translate_hotkey"
                                         | "translate_target"
                                         | "translate_speak"

@@ -1137,6 +1137,16 @@ pub(super) const KEYS: &[Key] = &[
         "Labs: shortcut to start or stop recording a meeting (with meetings.enabled and labs.meeting_shortcut); none (the default) leaves it unbound",
     ),
     optional(
+        "meetings.research_hotkey",
+        Kind::Shortcut(HotkeySlot::MeetingResearch),
+        "Labs: global shortcut to start meeting research while a meeting records (macOS, developer builds, with meetings.enabled and labs.meeting_research); none (the default) leaves it unbound",
+    ),
+    key(
+        "meetings.research_phrase",
+        Kind::Text,
+        "Labs: the spoken phrase that starts meeting research when heard on the microphone during a recording, at least two words and six letters; \"let me take a look\" by default (macOS, developer builds)",
+    ),
+    optional(
         "meetings.output_folder",
         Kind::Path,
         "Folder for meeting Markdown; none uses ~/Documents/Hex Meetings",

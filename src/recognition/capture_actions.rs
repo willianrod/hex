@@ -146,6 +146,16 @@ pub(super) fn handle_hotkey_action(
             crate::meeting::toggle_from_shortcut();
             emit_engine_state(events, false, worker, device)
         }
+        HotkeyAction::MeetingResearch => {
+            // Like the meeting chord, withdraw any provisional capture from
+            // its modifier press; research runs in the capsule without
+            // activating Hex or taking focus from the call app.
+            context.cancel();
+            feedback::retract_start();
+            dictation.cancel()?;
+            crate::meeting::research::trigger_from_shortcut();
+            emit_engine_state(events, false, worker, device)
+        }
         HotkeyAction::PasteLast => {
             // The paste chord's modifier press started a provisional capture.
             context.cancel();

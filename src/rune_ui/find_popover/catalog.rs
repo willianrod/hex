@@ -631,6 +631,32 @@ fn meetings(ui: &Ui, c: &mut Catalog) {
             .about(tr("Start or stop recording a meeting"))
             .keywords("meeting shortcut hotkey keybind record");
     }
+    if Feature::MeetingResearch.on(&ui.settings)
+        && Feature::MeetingResearch.shipped()
+        && caps.os == platform::Os::Macos
+    {
+        let research = Some(tr("Research"));
+        c.add(
+            m,
+            "meeting-research-phrase-row",
+            research,
+            tr_both("Research phrase"),
+        )
+        .about(tr(
+            "Say this on your microphone during a meeting to start research",
+        ))
+        .keywords("meeting research trigger phrase spoken opencode");
+        if ui.records_shortcuts() {
+            c.add(
+                m,
+                "meeting-research-shortcut",
+                research,
+                tr_both("Shortcut"),
+            )
+            .about(tr("Start research during a recording"))
+            .keywords("meeting research shortcut hotkey keybind trigger");
+        }
+    }
     if caps.os == platform::Os::Macos || !platform_settings::opencode_managed() {
         c.add(m, "meeting-summaries", after, tr_both("Summaries"))
             .about(tr("After a meeting"))

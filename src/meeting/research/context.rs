@@ -9,6 +9,13 @@ use crate::meeting::TranscriptEntry;
 /// The default spoken research trigger phrase.
 pub const DEFAULT_PHRASE: &str = "let me take a look";
 
+/// `phrase` as spoken trigger matching uses it: trimmed when it passes the
+/// shared spoken-phrase rules, else [`DEFAULT_PHRASE`], so an empty or
+/// invalid saved value never turns matching off.
+pub fn accepted_phrase(phrase: &str) -> String {
+    crate::dictation::voice_prompt::accepted_phrase_or(phrase, DEFAULT_PHRASE)
+}
+
 /// How far back a research request includes transcript lines.
 pub const CONTEXT_WINDOW_MS: u64 = 15 * 60 * 1000;
 

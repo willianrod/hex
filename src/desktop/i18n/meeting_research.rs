@@ -7,6 +7,9 @@ pub(super) const TRANSLATIONS: &[(&str, [&str; 6])] = &[
     ("Meeting research", ["Badanie spotkań", "会议研究", "会議リサーチ", "Meeting-Recherche", "Investigación de reuniones", "Дослідження зустрічей"]),
     ("Ask your running OpenCode agent a question during a meeting with a spoken phrase, and read a read-only answer card beside the recording capsule", ["Zadaj uruchomionemu agentowi OpenCode pytanie podczas spotkania wypowiedzianą frazą i czytaj kartę odpowiedzi tylko do odczytu obok kapsuły nagrywania", "在会议中用一句语音短语向正在运行的 OpenCode 智能体提问，并在录制胶囊旁查看只读回答卡片", "会議中に音声フレーズで実行中の OpenCode エージェントに質問し、録音カプセルの横に読み取り専用の回答カードを表示します", "Stelle deinem laufenden OpenCode-Agenten während eines Meetings per gesprochener Phrase eine Frage und lies die schreibgeschützte Antwortkarte neben der Aufnahme-Kapsel", "Haz una pregunta a tu agente OpenCode en ejecución durante una reunión con una frase hablada y lee una tarjeta de respuesta de solo lectura junto a la cápsula de grabación", "Задайте запитання запущеному агенту OpenCode під час зустрічі голосовою фразою й читайте картку відповіді лише для читання поруч із капсулою запису"]),
     ("Research", ["Badanie", "研究", "リサーチ", "Recherche", "Investigación", "Дослідження"]),
+    ("Research phrase", ["Fraza badania", "研究短语", "リサーチフレーズ", "Recherche-Phrase", "Frase de investigación", "Фраза дослідження"]),
+    ("Say this on your microphone during a meeting to start research", ["Powiedz to do mikrofonu podczas spotkania, aby rozpocząć badanie", "在会议期间对着麦克风说出此短语即可开始研究", "会議中にマイクに向かってこのフレーズを言うとリサーチが始まります", "Sprich dies während eines Meetings ins Mikrofon, um eine Recherche zu starten", "Di esto por el micrófono durante una reunión para iniciar una investigación", "Вимовте це в мікрофон під час зустрічі, щоб почати дослідження"]),
+    ("Start research during a recording", ["Rozpocznij badanie podczas nagrywania", "在录制期间开始研究", "録音中にリサーチを開始", "Während einer Aufnahme eine Recherche starten", "Iniciar una investigación durante una grabación", "Почати дослідження під час запису"]),
     ("Checking the meeting and workspace…", ["Sprawdzanie spotkania i obszaru roboczego…", "正在检查会议和工作区…", "会議とワークスペースを確認中…", "Meeting und Arbeitsbereich werden geprüft…", "Revisando la reunión y el espacio de trabajo…", "Перевіряю зустріч і робочий простір…"]),
     ("OpenCode isn't running. Open it, then trigger research again.", ["OpenCode nie jest uruchomiony. Otwórz go, a następnie ponownie wywołaj badanie.", "OpenCode 未运行。请打开它，然后再次触发研究。", "OpenCode が実行されていません。OpenCode を開いてから、再度リサーチを実行してください。", "OpenCode läuft nicht. Öffne es und löse die Recherche dann erneut aus.", "OpenCode no se está ejecutando. Ábrelo y vuelve a activar la investigación.", "OpenCode не запущено. Відкрийте його, а потім знову запустіть дослідження."]),
     ("OpenCode 2 is out of date. Update it, then trigger research again.", ["OpenCode 2 jest nieaktualny. Zaktualizuj go, a następnie ponownie wywołaj badanie.", "OpenCode 2 已过时。请更新它，然后再次触发研究。", "OpenCode 2 が古くなっています。更新してから、再度リサーチを実行してください。", "OpenCode 2 ist veraltet. Aktualisiere es und löse die Recherche dann erneut aus.", "OpenCode 2 está desactualizado. Actualízalo y vuelve a activar la investigación.", "OpenCode 2 застарів. Оновіть його, а потім знову запустіть дослідження."]),
@@ -28,6 +31,15 @@ pub(super) const FRENCH: &[(&str, &str)] = &[
         "Pose ta question à ton agent OpenCode en cours d’exécution pendant une réunion avec une phrase parlée et lis une carte de réponse en lecture seule à côté de la capsule d’enregistrement",
     ),
     ("Research", "Recherche"),
+    ("Research phrase", "Phrase de recherche"),
+    (
+        "Say this on your microphone during a meeting to start research",
+        "Dis cette phrase dans le micro pendant une réunion pour lancer une recherche",
+    ),
+    (
+        "Start research during a recording",
+        "Lancer une recherche pendant un enregistrement",
+    ),
     (
         "Checking the meeting and workspace…",
         "Vérification de la réunion et de l’espace de travail…",
@@ -85,6 +97,15 @@ pub(super) const PORTUGUESE: &[(&str, &str)] = &[
         "Faça uma pergunta ao seu agente OpenCode em execução durante uma reunião com uma frase falada e leia um cartão de resposta somente leitura ao lado da cápsula de gravação",
     ),
     ("Research", "Pesquisa"),
+    ("Research phrase", "Frase de pesquisa"),
+    (
+        "Say this on your microphone during a meeting to start research",
+        "Diga isto no microfone durante uma reunião para iniciar uma pesquisa",
+    ),
+    (
+        "Start research during a recording",
+        "Iniciar uma pesquisa durante uma gravação",
+    ),
     (
         "Checking the meeting and workspace…",
         "Verificando a reunião e a área de trabalho…",
@@ -142,6 +163,15 @@ pub(super) const RUSSIAN: &[(&str, &str)] = &[
         "Задайте вопрос запущенному агенту OpenCode во время встречи голосовой фразой и читайте карточку ответа только для чтения рядом с капсулой записи",
     ),
     ("Research", "Исследование"),
+    ("Research phrase", "Фраза исследования"),
+    (
+        "Say this on your microphone during a meeting to start research",
+        "Скажите это в микрофон во время встречи, чтобы начать исследование",
+    ),
+    (
+        "Start research during a recording",
+        "Начать исследование во время записи",
+    ),
     (
         "Checking the meeting and workspace…",
         "Проверяю встречу и рабочую область…",
@@ -199,6 +229,15 @@ pub(super) const HUNGARIAN: &[(&str, &str)] = &[
         "Tegyél fel kérdést a futó OpenCode-ügynöknek egy megbeszélés alatt kimondott kifejezéssel, és olvasd a csak olvasható válaszkártyát a felvétel-kapszula mellett",
     ),
     ("Research", "Kutatás"),
+    ("Research phrase", "Kutatási kifejezés"),
+    (
+        "Say this on your microphone during a meeting to start research",
+        "Mondd ezt a mikrofonba egy megbeszélés alatt egy kutatás indításához",
+    ),
+    (
+        "Start research during a recording",
+        "Kutatás indítása felvétel közben",
+    ),
     (
         "Checking the meeting and workspace…",
         "A megbeszélés és a munkaterület ellenőrzése…",
@@ -256,6 +295,15 @@ pub(super) const TURKISH: &[(&str, &str)] = &[
         "Bir toplantı sırasında konuşulan bir ifadeyle çalışan OpenCode ajanınıza soru sorun ve kayıt kapsülünün yanındaki salt okunur yanıt kartını okuyun",
     ),
     ("Research", "Araştırma"),
+    ("Research phrase", "Araştırma ifadesi"),
+    (
+        "Say this on your microphone during a meeting to start research",
+        "Bir toplantı sırasında araştırma başlatmak için bunu mikrofona söyleyin",
+    ),
+    (
+        "Start research during a recording",
+        "Kayıt sırasında araştırma başlat",
+    ),
     (
         "Checking the meeting and workspace…",
         "Toplantı ve çalışma alanı denetleniyor…",

@@ -31,6 +31,7 @@ pub(in crate::rune_ui) mod audio_source;
 mod detail;
 mod fixture;
 pub(in crate::rune_ui) mod radar_terms;
+pub(in crate::rune_ui) mod research_settings;
 mod selection;
 mod setup;
 mod tags;
@@ -308,6 +309,7 @@ pub(super) struct MeetingsPane {
     pub(super) start_pending: bool,
     pub(super) stop_pending: bool,
     pub(in crate::rune_ui) radar_terms: radar_terms::RadarTermsDraft,
+    pub(in crate::rune_ui) research_phrase: research_settings::ResearchPhraseDraft,
     /// Where Linux and Windows perform meeting requests.
     #[cfg(not(target_os = "macos"))]
     pub(super) local: super::meetings_host::LocalMeetings,

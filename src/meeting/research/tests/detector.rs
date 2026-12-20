@@ -193,6 +193,77 @@ fn detector_returns_the_newest_trigger_in_one_poll_batch_without_dropping_or_rep
 }
 
 #[test]
+fn configured_phrase_matches_word_aligned_and_invalid_falls_back() {
+    let t0 = Instant::now();
+    let mut detector = Detector::new();
+    let seed = vec![mic(0, 1_000, "prime")];
+    assert_eq!(detector.observe(&seed, "check the docs", t0), None);
+
+    let mut entries = vec![
+        mic(0, 1_000, "prime"),
+        mic(2_000, 3_000, "Check, the docs! At billing"),
+    ];
+    let trigger = detector
+        .observe(&entries, "check the docs", t0 + Duration::from_secs(1))
+        .expect("the saved phrase matches case and punctuation insensitively");
+    assert_eq!(trigger.question.as_deref(), Some("At billing"));
+
+    entries.push(mic(3_000, 4_000, "recheck the docs at shipping"));
+    assert_eq!(
+        detector.observe(&entries, "check the docs", t0 + Duration::from_secs(5)),
+        None,
+        "partial and embedded words never match"
+    );
+    entries.push(mic(4_000, 5_000, "the docs say check the docs at renewal"));
+    let trigger = detector
+        .observe(&entries, "check the docs", t0 + Duration::from_secs(6))
+        .expect("whole words match");
+    assert_eq!(trigger.question.as_deref(), Some("at renewal"));
+
+    // An empty or invalid phrase falls back to the default instead of
+    // turning matching off.
+    let mut fallback = Detector::new();
+    assert_eq!(fallback.observe(&seed, "", t0), None);
+    let entries = vec![
+        mic(0, 1_000, "prime"),
+        mic(2_000, 3_000, "Let me take a look at the plan"),
+    ];
+    let trigger = fallback
+        .observe(&entries, "nope", t0 + Duration::from_secs(1))
+        .expect("invalid saved phrase uses the default");
+    assert_eq!(trigger.question.as_deref(), Some("at the plan"));
+}
+
+#[test]
+fn changing_the_saved_phrase_does_not_replay_old_speech() {
+    let t0 = Instant::now();
+    let mut detector = Detector::new();
+    let seed = vec![mic(0, 1_000, "prime")];
+    assert_eq!(detector.observe(&seed, "let me take a look", t0), None);
+    let old = vec![
+        mic(0, 1_000, "prime"),
+        mic(1_000, 2_000, "check the docs at billing"),
+    ];
+    assert_eq!(
+        detector.observe(&old, "let me take a look", t0 + Duration::from_secs(1)),
+        None,
+        "the old phrase does not match"
+    );
+    // Changing the phrase baselines the lines already heard: the matching old
+    // line is not replayed with the new words.
+    assert_eq!(
+        detector.observe(&old, "check the docs", t0 + Duration::from_secs(2)),
+        None
+    );
+    let mut fresh = old.clone();
+    fresh.push(mic(2_000, 3_000, "check the docs at renewal"));
+    let trigger = detector
+        .observe(&fresh, "check the docs", t0 + Duration::from_secs(3))
+        .expect("new speech after the phrase edit triggers");
+    assert_eq!(trigger.question.as_deref(), Some("at renewal"));
+}
+
+#[test]
 fn controller_takes_the_newest_trigger_from_one_batch() {
     let _lab = LabGuard::enable();
     let cards = Cards::default();

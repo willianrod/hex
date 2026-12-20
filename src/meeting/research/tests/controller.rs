@@ -4,6 +4,201 @@ use super::super::*;
 use super::support::*;
 
 #[test]
+fn configured_phrase_changes_apply_to_subsequent_controller_triggers() {
+    let _lab = LabGuard::enable();
+    let cards = Cards::default();
+    let sink = cards.clone();
+    let agent = Arc::new(FakeAgent::default().with_asks([
+        Ask::Reply("Question: pricing\nPricing answer."),
+        Ask::Reply("Question: renewal\nRenewal answer."),
+    ]));
+    let controller = Controller::new(agent.clone(), Arc::new(move |card| sink.push(card)));
+    let meta = metadata();
+    let t0 = Instant::now();
+    let mut entries = vec![mic(0, 1_000, "check the docs at pricing")];
+    controller.prime("m", &[]);
+    assert!(controller.observe_with_phrase("m", &entries, &meta, "check the docs", t0));
+    cards
+        .wait_for(Duration::from_secs(2), |card| {
+            matches!(
+                card,
+                Some(Card {
+                    question: Some(question),
+                    status: CardStatus::Complete { .. },
+                }) if question == "at pricing"
+            )
+        })
+        .expect("first configured phrase answer");
+    assert!(agent.asks()[0].1.contains("at pricing"));
+
+    entries.push(mic(2_000, 3_000, "Check the docs at renewal"));
+    assert!(controller.observe_with_phrase(
+        "m",
+        &entries,
+        &meta,
+        "check the docs",
+        t0 + TRIGGER_COOLDOWN + Duration::from_secs(1)
+    ));
+    cards
+        .wait_for(Duration::from_secs(2), |card| {
+            matches!(
+                card,
+                Some(Card {
+                    question: Some(question),
+                    status: CardStatus::Complete { .. },
+                }) if question == "at renewal"
+            )
+        })
+        .expect("second configured phrase answer");
+    assert_eq!(agent.asks().len(), 2);
+    assert_eq!(agent.asks()[0].0, agent.asks()[1].0, "session reused");
+}
+
+#[test]
+fn shortcut_trigger_shares_the_session_drives_inferred_question_and_supersedes_inflight() {
+    let _lab = LabGuard::enable();
+    let cards = Cards::default();
+    let sink = cards.clone();
+    let agent = Arc::new(
+        FakeAgent::default()
+            .with_asks([
+                Ask::WaitCancel,
+                Ask::Reply("Question: What is the billing decision?\nSecond answer."),
+                Ask::Reply("Question: renewal\nThird answer."),
+            ])
+            .with_creates([Ok("ses_shared".into())]),
+    );
+    let controller = Controller::new(agent.clone(), Arc::new(move |card| sink.push(card)));
+    let meta = metadata();
+    let t0 = Instant::now();
+    let entries = vec![mic(0, 1_000, "let me take a look at old trailing words")];
+    controller.prime("m", &[]);
+    assert!(controller.observe("m", &entries, &meta, t0));
+    let started = Instant::now();
+    while agent.asks().is_empty() && started.elapsed() < Duration::from_secs(1) {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+
+    // The shortcut has no trailing query: it infers the question from the
+    // latest transcript and cancels the spoken trigger's in-flight request.
+    assert!(controller.trigger_from_shortcut());
+    let completed = cards
+        .wait_for(Duration::from_secs(2), |card| {
+            matches!(
+                card,
+                Some(Card {
+                    status: CardStatus::Complete { answer },
+                    ..
+                }) if answer == "Second answer."
+            )
+        })
+        .expect("shortcut answer");
+    let card = completed.unwrap();
+    assert_eq!(
+        card.question.as_deref(),
+        Some("What is the billing decision?")
+    );
+    let asks = agent.asks();
+    assert_eq!(asks.len(), 2, "second request superseded the first");
+    assert_eq!(asks[0].0, asks[1].0, "both triggers reach one session");
+    assert_eq!(asks[1].0, "ses_shared");
+    assert!(
+        asks[1].1.contains("No question was stated."),
+        "shortcut infers the question instead of taking trailing words: {}",
+        asks[1].1
+    );
+    assert!(!asks[1].1.contains("Question from the user:"));
+    assert_eq!(agent.created().len(), 1);
+    assert!(agent.interrupted().contains(&"ses_shared".to_owned()));
+
+    // A spoken trigger after the shortcut still lands in the same session.
+    let mut later = entries.clone();
+    later.push(mic(2_000, 3_000, "let me take a look at renewal"));
+    assert!(controller.observe(
+        "m",
+        &later,
+        &meta,
+        t0 + TRIGGER_COOLDOWN + Duration::from_secs(1)
+    ));
+    let completed = cards
+        .wait_for(Duration::from_secs(2), |card| {
+            matches!(
+                card,
+                Some(Card {
+                    status: CardStatus::Complete { answer },
+                    ..
+                }) if answer == "Third answer."
+            )
+        })
+        .expect("spoken trigger after shortcut");
+    assert_eq!(completed.unwrap().question.as_deref(), Some("at renewal"));
+    assert_eq!(agent.asks().len(), 3);
+    assert_eq!(agent.asks()[2].0, "ses_shared");
+    assert!(agent.asks()[2].1.contains("at renewal"));
+    assert_eq!(agent.created().len(), 1);
+}
+
+#[test]
+fn shortcut_trigger_is_inert_when_idle_lab_off_or_halted() {
+    let _lab = LabGuard::enable();
+    let cards = Cards::default();
+    let sink = cards.clone();
+    let agent = Arc::new(FakeAgent::default());
+    let controller = Controller::new(agent.clone(), Arc::new(move |card| sink.push(card)));
+    let entries = vec![mic(0, 1_000, "let me take a look at pricing")];
+
+    assert!(
+        !controller.trigger_from_shortcut(),
+        "idle controller before any recording observation does nothing"
+    );
+    assert!(agent.asks().is_empty());
+    controller.prime("m", &entries);
+    assert!(!crate::meeting::research::trigger_from_shortcut());
+    assert!(
+        agent.asks().is_empty(),
+        "the global shortcut does nothing without an active recording target"
+    );
+
+    controller.activate_shortcut();
+    assert!(
+        crate::meeting::research::trigger_from_shortcut(),
+        "the active recording's shortcut triggers"
+    );
+    let completed = cards
+        .wait_for(Duration::from_secs(2), |card| {
+            matches!(
+                card,
+                Some(Card {
+                    status: CardStatus::Complete { .. },
+                    ..
+                })
+            )
+        })
+        .expect("active recording request");
+    assert!(completed.is_some());
+    let asks_before = agent.asks().len();
+    controller.deactivate_shortcut();
+    assert!(
+        !crate::meeting::research::trigger_from_shortcut(),
+        "stopping the recording clears the shortcut target"
+    );
+    assert_eq!(agent.asks().len(), asks_before);
+
+    controller.halt();
+    assert!(!controller.trigger_from_shortcut(), "halted is inert");
+    assert_eq!(agent.asks().len(), asks_before);
+
+    drop(_lab);
+    let controller = Controller::new(agent.clone(), Arc::new(move |_| {}));
+    controller.prime("m", &entries);
+    assert!(
+        !controller.trigger_from_shortcut(),
+        "the shortcut is inert while the lab is off"
+    );
+    assert_eq!(agent.asks().len(), asks_before);
+}
+
+#[test]
 fn controller_creates_one_session_reuses_it_and_shows_answers() {
     let _lab = LabGuard::enable();
     let cards = Cards::default();

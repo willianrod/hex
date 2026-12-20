@@ -266,6 +266,7 @@ impl ResearchWiring {
     pub(super) fn sync(&mut self, pill: &Pill, lab_on: bool, stopping: bool) {
         if stopping {
             if let Some(current) = self.controller.take() {
+                current.deactivate_shortcut();
                 current.halt();
             }
         } else if self.lab_on
@@ -286,31 +287,30 @@ impl ResearchWiring {
         &mut self,
         pill: &Pill,
         meeting_id: &str,
-        entries: &[crate::meeting::TranscriptEntry],
+        entries: &Arc<[crate::meeting::TranscriptEntry]>,
     ) {
-        let mut fresh = false;
         if self.controller.is_none() {
             let current = Controller::new(
                 Arc::new(OpenCodeAgent::new()),
                 card_callback(pill.handle.clone(), pill.panel.clone()),
             );
-            current.prime(meeting_id, entries);
             pill.research
                 .install(current.clone(), meeting_id, current.generation());
+            current.activate_shortcut();
             self.controller = Some(current);
             self.installed = true;
-            fresh = true;
         }
         if !self.installed
             && let Some(current) = &self.controller
         {
             pill.research
                 .install(current.clone(), meeting_id, current.generation());
+            current.activate_shortcut();
             self.installed = true;
         }
-        if !fresh && let Some(current) = &self.controller {
+        if let Some(current) = &self.controller {
             let metadata = load_metadata(meeting_id, &pill.title());
-            current.observe(meeting_id, entries, &metadata, Instant::now());
+            current.observe_shared(meeting_id, Arc::clone(entries), &metadata, Instant::now());
         }
     }
 
@@ -318,6 +318,7 @@ impl ResearchWiring {
     pub(super) fn stop(&mut self, pill: &Pill) {
         self.uninstall(pill);
         if let Some(controller) = self.controller.take() {
+            controller.deactivate_shortcut();
             controller.halt();
         }
     }
@@ -327,6 +328,9 @@ impl ResearchWiring {
             return;
         }
         self.installed = false;
+        if let Some(controller) = &self.controller {
+            controller.deactivate_shortcut();
+        }
         if pill.research.uninstall() {
             pill.stir_research_views();
         }

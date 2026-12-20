@@ -1426,6 +1426,23 @@ fn meeting_action(input: InputEvent, hotkeys: RuntimeHotkeys) -> Option<HotkeyAc
         .map(|_| HotkeyAction::Meeting)
 }
 
+/// Labs › Meeting research shortcut, matched like Paste Last: its press is
+/// Hex's and starts research while a meeting records.
+fn meeting_research_action(input: InputEvent, hotkeys: RuntimeHotkeys) -> Option<HotkeyAction> {
+    let InputEvent::Key {
+        code,
+        down: true,
+        flags,
+    } = input
+    else {
+        return None;
+    };
+    hotkeys
+        .meeting_research
+        .filter(|binding| binding.matches_key_press(code, flags))
+        .map(|_| HotkeyAction::MeetingResearch)
+}
+
 #[cfg(test)]
 fn paste_action_on(input: InputEvent, paste_key_code: u16) -> Option<HotkeyAction> {
     let mut hotkeys = RuntimeHotkeys::default();

@@ -19,6 +19,7 @@ struct ProcessedTail {
 /// trigger in each observed batch.
 pub struct Detector {
     initialized: bool,
+    phrase: Option<String>,
     tail: Option<ProcessedTail>,
     last_fired: Option<(String, Instant)>,
 }
@@ -33,6 +34,7 @@ impl Detector {
     pub fn new() -> Self {
         Self {
             initialized: false,
+            phrase: None,
             tail: None,
             last_fired: None,
         }
@@ -58,10 +60,26 @@ impl Detector {
         phrase: &str,
         now: Instant,
     ) -> Option<Trigger> {
+        let phrase = super::accepted_phrase(phrase);
         if !self.initialized {
             self.prime(entries);
+            self.phrase = Some(phrase);
             return None;
         }
+        if let Some(previous) = &self.phrase
+            && previous != &phrase
+        {
+            // A changed phrase starts from the current transcript edge, so
+            // speech from before the edit is never matched with the new words.
+            self.tail = capture_tail(entries);
+            self.phrase = Some(phrase);
+            self.last_fired = None;
+            return None;
+        }
+        if self.phrase.is_none() {
+            self.phrase = Some(phrase);
+        }
+        let phrase = self.phrase.as_deref().unwrap_or_default();
         let microphone: Vec<&TranscriptEntry> = entries
             .iter()
             .filter(|entry| entry.source == MeetingSource::Microphone)

@@ -310,6 +310,23 @@ pub(super) fn append(ui: &Ui, rows: &mut Vec<Entry>) {
             "meeting record",
         ));
     }
+    if ui.platform.caps.meetings
+        && settings.meetings.enabled
+        && enabled(ui, Feature::MeetingResearch)
+    {
+        rows.push(Entry::new(
+            "shortcuts-meeting-research",
+            MEETINGS,
+            "Start research during a recording",
+            "",
+            keys_for(
+                ui,
+                Some("Research shortcut"),
+                settings.meetings.research_hotkey.as_ref(),
+            ),
+            "meeting research trigger",
+        ));
+    }
 
     // Screenshots
     if enabled(ui, Feature::Screenshots) {
@@ -476,6 +493,7 @@ fn enabled(ui: &Ui, feature: Feature) -> bool {
                 is_mac(ui)
             }
             Feature::Translate | Feature::AnnotateReplay => is_mac(ui) && feature.on_this_os(),
+            Feature::MeetingResearch => is_mac(ui),
             Feature::TypedText => ui.platform.caps.os == Os::Linux,
             Feature::TerminalPasteShortcut => {
                 matches!(ui.platform.caps.os, Os::Linux | Os::Windows)

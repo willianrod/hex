@@ -2691,6 +2691,7 @@ fn platform_goldens() {
         check_golden("meetings-calendar", dark, (980.0, 1800.0));
         check_golden("meetings-summary-model", dark, (980.0, 1800.0));
         check_golden("meetings-summary-model-not-running", dark, (980.0, 1800.0));
+        check_golden("meetings-research-settings", dark, (980.0, 1800.0));
         for scene in [
             "mac-settings",
             "mac-input-source-models",

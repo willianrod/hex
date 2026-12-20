@@ -979,6 +979,12 @@ support this lab.
   transcript, notes, summary, and Markdown stay; a meeting whose final
   transcript is missing keeps its WAVs. `none` follows
   `meetings.retention`.
+- `meetings.research_phrase` is the spoken phrase that starts Labs › Meeting
+  research during a recording (at least two words and six letters, default
+  `"let me take a look"`; empty or invalid saved values fall back to the
+  default). `meetings.research_hotkey` is the optional global research
+  shortcut (macOS developer builds, unbound by default), active only while
+  the lab and Meetings are on and a meeting records.
 - `transcription.model` and `transcription.language` are read-only here: use
   `hex model use`. `transcription_recents` and `meetings.calendar.connected`
   are read-only (connecting a calendar asks macOS for access from Settings).
@@ -1001,7 +1007,7 @@ Writable keys: `release_microphone_while_idle`,
 `history_retention`, `meetings.enabled`,
 `meetings.output_folder`, `meetings.summaries`, `meetings.opencode_model`,
 `meetings.show_recording_indicator`, `meetings.recording_indicator_corner`,
-`meetings.retention`, `meetings.audio_retention`, `meetings.default_policy`, `meetings.providers`, `meetings.calendar.excluded_calendars`,
+`meetings.retention`, `meetings.audio_retention`, `meetings.default_policy`, `meetings.providers`, `meetings.research_phrase`, `meetings.research_hotkey`, `meetings.calendar.excluded_calendars`,
 `meetings.calendar.remind`, `meetings.calendar.lead_minutes`,
 `experimental.hex_microphone`, `experimental.hex_microphone_mode`,
 `experimental.hex_microphone_comfort_noise`,
