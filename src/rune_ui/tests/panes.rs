@@ -2124,6 +2124,96 @@ fn meetings_select_search_and_copy_a_transcript() {
 }
 
 #[test]
+fn meetings_detail_lists_saved_research_in_order_with_clickable_sources() {
+    let mut rt = runtime("meetings", true, PANE_SIZE);
+    assert!(rt.find("research").is_some());
+    let entry = |rt: &Runtime<Ui>, index: usize| {
+        rt.elements()
+            .into_iter()
+            .find(|element| {
+                element.key.as_deref() == Some(format!("research-entry{index}").as_str())
+            })
+            .unwrap_or_else(|| panic!("missing research entry {index}"))
+    };
+    let first = entry(&rt, 0);
+    let second = entry(&rt, 1);
+    assert!(
+        first.rect[1] < second.rect[1],
+        "saved research renders in trigger order"
+    );
+    let first_copy = texts_under(&rt, "research-entry0");
+    assert!(
+        first_copy
+            .iter()
+            .any(|text| text == "Which launch plan did we choose?"),
+        "{first_copy:?}"
+    );
+    assert!(
+        first_copy
+            .iter()
+            .any(|text| text.starts_with("The annual plan for Anomaly Arcade")),
+        "{first_copy:?}"
+    );
+    assert!(
+        first_copy
+            .iter()
+            .any(|text| text == &crate::desktop::i18n::clock_time(11, 20)),
+        "{first_copy:?}"
+    );
+    let second_copy = texts_under(&rt, "research-entry1");
+    assert!(
+        second_copy
+            .iter()
+            .any(|text| text == "Who owns the billing handoff?"),
+        "{second_copy:?}"
+    );
+
+    let link = crate::rune_ui::accessibility_tests::node(&rt, "research-entry0-source-0");
+    assert_eq!(link["role"].as_str(), Some("link"));
+    assert_eq!(
+        link["name"].as_str(),
+        Some("Open Confluence: Launch plan in browser")
+    );
+    let static_row = crate::rune_ui::accessibility_tests::node(&rt, "research-entry0-source-1");
+    assert_ne!(static_row["role"].as_str(), Some("link"));
+    assert!(
+        texts_under(&rt, "research-entry0-sources")
+            .iter()
+            .any(|text| text == "Workspace: docs/launch.md"),
+        "non-link sources stay readable"
+    );
+    assert!(
+        rt.take_url_requests().is_empty(),
+        "rendering saved research never opens sources"
+    );
+    tap(&mut rt, "research-entry0-source-0");
+    assert_eq!(rt.take_url_requests(), vec!["https://example.com/launch"]);
+    tap(&mut rt, "research-entry0-source-1");
+    assert!(rt.take_url_requests().is_empty());
+
+    // A meeting still recording shows its saved research in the pane too.
+    let live = runtime("meetings-recording", true, PANE_SIZE);
+    let live_copy = texts_under(&live, "research-entry0");
+    assert!(
+        live_copy
+            .iter()
+            .any(|text| text == "What did we decide about pricing?"),
+        "{live_copy:?}"
+    );
+    assert!(
+        live_copy
+            .iter()
+            .any(|text| text.starts_with("We chose the annual plan")),
+        "{live_copy:?}"
+    );
+
+    // A meeting with no saved research omits the section.
+    let mut rt = runtime("meetings", true, PANE_SIZE);
+    tap(&mut rt, "meeting-preview-design");
+    assert!(rt.find("research").is_none());
+}
+
+#[test]
 fn recording_starts_and_stops_from_the_header() {
     let mut rt = runtime("meetings", true, PANE_SIZE);
     tap(&mut rt, "stop-meeting");
@@ -2305,7 +2395,9 @@ fn deleting_transcript_lines_needs_a_selection_and_a_confirmation() {
     assert!(rt.state.meetings.selection.active());
     assert!(texts(&rt).iter().any(|text| text == "0 lines selected"));
 
-    // One turn reads in the singular, however many lines it covers.
+    // One turn reads in the singular, however many lines it covers. The
+    // transcript sits below the saved research section, so scroll it in.
+    scroll_into_view(&mut rt, "select-turn0", "meeting-transcript-scroll-area");
     tap(&mut rt, "select-turn0");
     assert_eq!(rt.state.meetings.selection.len(), 1);
     assert!(texts(&rt).iter().any(|text| text == "1 line selected"));
@@ -2314,6 +2406,7 @@ fn deleting_transcript_lines_needs_a_selection_and_a_confirmation() {
     tap(&mut rt, "meeting-cancel-delete-lines");
 
     // A mixed pair: one Them turn and one You turn, each one published line.
+    scroll_into_view(&mut rt, "select-turn2", "meeting-transcript-scroll-area");
     tap(&mut rt, "select-turn2");
     assert_eq!(rt.state.meetings.selection.len(), 2);
     assert!(texts(&rt).iter().any(|text| text == "2 lines selected"));

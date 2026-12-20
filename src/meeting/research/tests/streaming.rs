@@ -107,6 +107,7 @@ fn streamed_progress_and_answer_snapshots_settle_into_complete_sources() {
 #[test]
 fn copy_payload_requires_completion_and_omits_absent_parts() {
     let complete = Card {
+        save: crate::meeting::research::SaveState::Ready,
         question: Some("What is next?".into()),
         status: CardStatus::Complete {
             answer: "Ship it.".into(),
@@ -125,6 +126,7 @@ fn copy_payload_requires_completion_and_omits_absent_parts() {
         )
     );
     let answer_only = Card {
+        save: crate::meeting::research::SaveState::Ready,
         question: None,
         status: CardStatus::Complete {
             answer: "Just the answer.".into(),
@@ -142,6 +144,7 @@ fn copy_payload_requires_completion_and_omits_absent_parts() {
     ] {
         assert_eq!(
             Card {
+                save: crate::meeting::research::SaveState::Ready,
                 question: Some("Question?".into()),
                 status,
             }
@@ -337,6 +340,7 @@ fn streamed_interpreted_question_replaces_a_partial_snapshot_with_the_full_quest
         Some(Card {
             question: Some(question),
             status: CardStatus::Working { answer, .. },
+            save: _,
         }) if question == "What did" && answer == "We chose"
     )));
     assert!(
@@ -345,6 +349,7 @@ fn streamed_interpreted_question_replaces_a_partial_snapshot_with_the_full_quest
             Some(Card {
                 question: Some(question),
                 status: CardStatus::Working { answer, .. },
+                save: _,
             }) if question == "What did we decide?" && answer == "We chose the annual plan."
         )),
         "the second snapshot updates both the question and answer"
@@ -355,6 +360,7 @@ fn streamed_interpreted_question_replaces_a_partial_snapshot_with_the_full_quest
             Some(Card {
                 question: Some(question),
                 status: CardStatus::Working { answer, .. },
+                save: _,
             }) if question == "What did" && answer == "We chose the annual plan."
         )),
         "the first truncated question must not freeze the header"

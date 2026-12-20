@@ -96,6 +96,7 @@ mod picker;
 mod platform;
 mod platform_settings;
 mod practice;
+mod research_source;
 mod scenes;
 #[cfg(hex_capture)]
 mod scrawl;

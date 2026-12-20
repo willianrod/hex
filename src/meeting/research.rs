@@ -6,9 +6,10 @@
 //! speech, matches the phrase on word boundaries ignoring case and
 //! punctuation, applies a cooldown, and treats trailing words in the same
 //! utterance as the explicit question. The controller owns the per-meeting
-//! session, cancels any in-flight request when a new trigger replaces it, and
-//! clears the card on close, meeting stop, lab off, and quit. Nothing here
-//! logs transcript text, questions, answers, or source links.
+//! session, cancels any in-flight request when a new trigger replaces it,
+//! saves a completed card only when the user presses Save, and clears the card
+//! on close, meeting stop, lab off, and quit. Nothing here logs transcript
+//! text, questions, answers, or source links.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -24,10 +25,11 @@ mod metadata;
 pub mod opencode;
 mod reply;
 mod request;
+mod saved;
 mod shortcut;
 
 pub(crate) use card::normalized_question;
-pub use card::{Card, CardStatus, Progress, ResearchSource};
+pub use card::{Card, CardStatus, Progress, ResearchSource, SaveState};
 pub use context::DEFAULT_PHRASE;
 use context::build_prompt;
 use detector::Detector;
@@ -36,9 +38,16 @@ pub(crate) use lifecycle::LabGuard;
 #[cfg(test)]
 pub(crate) use lifecycle::cancel_all;
 pub(crate) use lifecycle::{cancel_all_async, cancel_all_until, lab_enabled, reconcile_lab};
+use metadata::research_title;
 pub use metadata::{MeetingMetadata, load_metadata};
 use request::run_request;
 pub use request::{Answer, Deadline, Failure, ModelRef, RequestContext, SessionId};
+#[cfg(test)]
+pub(crate) use saved::save_research_in;
+pub use saved::{SaveError, SavedResearch, save_research};
+
+/// Persists one completed research entry into a meeting; injected for tests.
+pub(crate) type Saver = Arc<dyn Fn(&str, SavedResearch) -> Result<(), SaveError> + Send + Sync>;
 
 /// Whether a global research shortcut may act now: the lab is on and a
 /// meeting is actively recording (not starting, stopping, or transcribing).
@@ -150,6 +159,12 @@ struct State {
     session: Option<SessionId>,
     active: Option<Arc<ActiveRequest>>,
     card: Option<Card>,
+    /// Trigger time stamped on the current card, used as the saved entry's
+    /// created timestamp so trigger order survives out-of-order saves.
+    card_created_at_ms: u64,
+    /// Last trigger stamp issued, so two cards triggered in one millisecond
+    /// still get distinct increasing order.
+    last_card_created_at_ms: u64,
     generation: u64,
     /// A cancelled request may still be running remotely on this shared
     /// session; the next prompt interrupts it before posting its own.
@@ -177,6 +192,15 @@ struct ClearOutcome {
 }
 
 impl State {
+    /// Stamps a new card with a strictly increasing millisecond trigger time.
+    fn stamp_card_created_at(&mut self) -> u64 {
+        let now = crate::desktop::events::now_ms();
+        let stamp = now.max(self.last_card_created_at_ms.saturating_add(1));
+        self.last_card_created_at_ms = stamp;
+        self.card_created_at_ms = stamp;
+        stamp
+    }
+
     /// Advances the generation, cancels and forgets the active request, and
     /// records that its shared session needs an interrupt when it may have
     /// reached its prompt.
@@ -241,6 +265,7 @@ struct TerminalOutcome {
 struct ControllerInner {
     agent: Arc<dyn Agent>,
     on_card: Arc<dyn Fn(CardUpdate) + Send + Sync>,
+    saver: Saver,
     state: Mutex<State>,
     /// Set when the owning recording begins stopping, so no later tick of the
     /// same controller can prime or trigger again.
@@ -382,6 +407,9 @@ impl ControllerInner {
             }
             let explicit = state.explicit_question();
             state.active = None;
+            if state.card.is_none() {
+                state.stamp_card_created_at();
+            }
             let mut card = state
                 .card
                 .clone()
@@ -537,6 +565,7 @@ impl ControllerInner {
         let generation = state.generation;
         let explicit = normalized_question(question).map(str::to_owned);
         let card = Card::working(explicit.clone());
+        state.stamp_card_created_at();
         let prompt = build_prompt(metadata, entries, explicit.as_deref());
         let title = research_title(&metadata.title);
         let request = Arc::new(ActiveRequest {
@@ -677,9 +706,27 @@ pub struct Controller {
 
 impl Controller {
     pub fn new(agent: Arc<dyn Agent>, on_card: Arc<dyn Fn(CardUpdate) + Send + Sync>) -> Self {
+        Self::with_saver_inner(agent, on_card, Arc::new(save_research))
+    }
+
+    #[cfg(test)]
+    pub(crate) fn with_saver(
+        agent: Arc<dyn Agent>,
+        on_card: Arc<dyn Fn(CardUpdate) + Send + Sync>,
+        saver: Saver,
+    ) -> Self {
+        Self::with_saver_inner(agent, on_card, saver)
+    }
+
+    fn with_saver_inner(
+        agent: Arc<dyn Agent>,
+        on_card: Arc<dyn Fn(CardUpdate) + Send + Sync>,
+        saver: Saver,
+    ) -> Self {
         let inner = Arc::new(ControllerInner {
             agent,
             on_card,
+            saver,
             state: Mutex::new(State::default()),
             halted: AtomicBool::new(false),
             session_create: Mutex::new(()),
@@ -779,15 +826,6 @@ impl Controller {
     pub fn lab_off(&self) {
         lifecycle::clear_shortcut_target(&self.inner);
         self.inner.lab_off_now();
-    }
-}
-
-fn research_title(meeting_title: &str) -> String {
-    let title = meeting_title.trim();
-    if title.is_empty() {
-        "Hex research".to_owned()
-    } else {
-        format!("Hex research · {title}")
     }
 }
 

@@ -97,7 +97,7 @@ pub(super) const RECORDING_WINDOW: (f32, f32) = (
 /// The longest a research answer scrolls inside its card.
 pub(super) const RESEARCH_ANSWER_MAX_HEIGHT: f32 = 160.0;
 /// Room reserved in the recording window for the research card and its gap.
-pub(super) const RESEARCH_CARD_MAX_HEIGHT: f32 = 262.0;
+pub(super) const RESEARCH_CARD_MAX_HEIGHT: f32 = 266.0;
 pub(super) const RESEARCH_WINDOW_EXTRA: f32 = RESEARCH_CARD_MAX_HEIGHT + 8.0;
 
 /// The labs that stack a card beside the recording pill, and the window room

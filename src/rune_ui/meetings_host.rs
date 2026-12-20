@@ -7,7 +7,7 @@ use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use super::Ui;
-use super::meetings::{Chapter, Meeting, Status, Transcript, Turn};
+use super::meetings::{Chapter, Meeting, SavedResearch, Status, Transcript, Turn};
 #[cfg(not(target_os = "macos"))]
 use super::platform::MeetingRequest;
 #[cfg(not(target_os = "macos"))]
@@ -359,6 +359,16 @@ fn pane_meeting_with(
     let again = crate::meeting::retranscribe::progress(&meeting.id);
     let start_ms = meeting.start_ms();
     Meeting {
+        saved_research: manifest
+            .saved_research
+            .iter()
+            .map(|entry| SavedResearch {
+                question: entry.question.clone(),
+                answer: entry.answer.clone(),
+                sources: entry.sources.clone(),
+                time: crate::meeting::clock(entry.created_at_ms),
+            })
+            .collect(),
         id: meeting.id.clone(),
         title: meeting.title(),
         title_source: manifest.title_source(),
@@ -588,6 +598,76 @@ mod tests {
             wait_for_poll(&mut feed).is_none(),
             "an unchanged listing is not sent again"
         );
+    }
+
+    #[test]
+    fn saved_research_appears_and_refreshes_after_a_live_save() {
+        let _lab = crate::meeting::research::LabGuard::enable();
+        let root = std::env::temp_dir().join(format!(
+            "hex-live-research-refresh-{}-{}",
+            std::process::id(),
+            crate::desktop::events::now_ms()
+        ));
+        let id = "1790009999000-4242";
+        let directory = root.join(id);
+        std::fs::create_dir_all(&directory).unwrap();
+        let manifest = crate::meeting::test_manifest(
+            id,
+            "Live research",
+            crate::meeting::MeetingStatus::Recording,
+            crate::desktop::events::now_ms(),
+        );
+        std::fs::write(
+            directory.join("manifest.json"),
+            serde_json::to_vec_pretty(&manifest).unwrap(),
+        )
+        .unwrap();
+        let lock = std::fs::OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .read(true)
+            .write(true)
+            .open(directory.join("active.lock"))
+            .unwrap();
+        fs2::FileExt::lock_exclusive(&lock).unwrap();
+        let mut scanner = MeetingScanner {
+            library: Some(crate::meeting::query::Library::new(&root)),
+            cached: std::collections::HashMap::new(),
+        };
+        let before = scanner.scan().unwrap();
+        assert!(before[0].saved_research.is_empty());
+
+        crate::meeting::research::save_research_in(
+            &root,
+            id,
+            crate::meeting::research::SavedResearch {
+                question: Some("What is live?".into()),
+                answer: "This was saved mid-recording.".into(),
+                sources: vec![crate::meeting::research::ResearchSource {
+                    service: "Workspace".into(),
+                    title: "docs/live.md".into(),
+                    link: Some("https://example.com/live".into()),
+                }],
+                created_at_ms: crate::desktop::events::now_ms(),
+                model: Some("anthropic/claude-sonnet-4-5".into()),
+                session_id: "ses_live".into(),
+            },
+        )
+        .unwrap();
+        let after = scanner.scan().unwrap();
+        assert_eq!(after.len(), 1);
+        assert_eq!(after[0].status, Status::Recording);
+        assert_eq!(after[0].saved_research.len(), 1);
+        assert_eq!(
+            after[0].saved_research[0].question.as_deref(),
+            Some("What is live?")
+        );
+        assert_eq!(
+            after[0].saved_research[0].sources[0].link.as_deref(),
+            Some("https://example.com/live")
+        );
+        drop(lock);
+        let _ = std::fs::remove_dir_all(root);
     }
 
     #[test]

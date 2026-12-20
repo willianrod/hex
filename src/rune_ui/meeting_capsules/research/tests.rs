@@ -10,7 +10,9 @@ use super::super::metrics::{
 use super::super::recording_switches;
 use super::super::tests::runtime;
 use super::super::{Capsule, Kind, Recording, State};
-use super::test_support::{frame_n, live_recording, research_size, tap, test_controller, working};
+use super::test_support::{
+    English, LANGUAGES, frame_n, live_recording, research_size, tap, test_controller, working,
+};
 use crate::app_settings::MeetingIndicatorCorner;
 use crate::meeting::research::{Card, CardStatus, CardUpdate, Failure, LabGuard};
 
@@ -50,6 +52,7 @@ fn a_research_card_shows_question_working_state_and_named_close_control() {
     let (mut rt, _, _) = runtime(live_recording(), false, true, research_size());
     rt.update(|capsule, _| {
         capsule.research.set_card(Some(Card {
+            save: crate::meeting::research::SaveState::Ready,
             question: Some("What did we decide about pricing?".into()),
             status: working(),
         }));
@@ -99,6 +102,13 @@ fn a_research_card_shows_question_working_state_and_named_close_control() {
     assert_eq!(copy.role, "button");
     assert_eq!(copy.accessible_name.as_deref(), Some("Copy"));
     assert!(copy.disabled, "Copy waits until the answer completes");
+    let save = elements
+        .iter()
+        .find(|element| element.key.as_deref() == Some("research-save"))
+        .unwrap();
+    assert_eq!(save.role, "button");
+    assert_eq!(save.accessible_name.as_deref(), Some("Save"));
+    assert!(save.disabled, "Save waits until the answer completes");
 
     tap(&mut rt, "research-close");
     assert!(rt.state.research.card().is_none());
@@ -123,6 +133,7 @@ fn a_long_answer_scrolls_inside_a_bounded_card_in_every_corner() {
         rt.update(|capsule, _| {
             capsule.corner = corner;
             capsule.research.set_card(Some(Card {
+                save: crate::meeting::research::SaveState::Ready,
                 question: Some("What is the full plan?".into()),
                 status: CardStatus::Complete {
                     answer: answer.clone(),
@@ -175,6 +186,7 @@ fn failure_card_shows_clear_message_and_nothing_renders_when_lab_is_off() {
     let (mut rt, _, _) = runtime(live_recording(), false, true, research_size());
     rt.update(|capsule, _| {
         capsule.research.set_card(Some(Card {
+            save: crate::meeting::research::SaveState::Ready,
             question: Some("Why is it down?".into()),
             status: CardStatus::Failed(Failure::NotRunning),
         }));
@@ -208,16 +220,18 @@ fn failure_card_shows_clear_message_and_nothing_renders_when_lab_is_off() {
         .collect();
     assert_eq!(
         buttons,
-        vec!["research-close", "research-copy"],
-        "Close and disabled Copy are the actions"
+        vec!["research-close", "research-copy", "research-save"],
+        "Close and disabled Copy and Save are the actions"
     );
     assert!(rt.find("research-copy").is_some());
+    assert!(rt.find("research-save").is_some());
 
     // The same card state draws nothing while the lab gate is off.
     drop(_lab);
     let (mut rt_off, _, _) = runtime(live_recording(), false, true, research_size());
     rt_off.update(|capsule, _| {
         capsule.research.set_card(Some(Card {
+            save: crate::meeting::research::SaveState::Ready,
             question: Some("Should stay hidden".into()),
             status: working(),
         }));
@@ -245,6 +259,7 @@ fn card_header_falls_back_to_neutral_research_for_every_state() {
     };
     rt.update(|capsule, _| {
         capsule.research.set_card(Some(Card {
+            save: crate::meeting::research::SaveState::Ready,
             question: None,
             status: working(),
         }));
@@ -259,6 +274,7 @@ fn card_header_falls_back_to_neutral_research_for_every_state() {
 
     rt.update(|capsule, _| {
         capsule.research.set_card(Some(Card {
+            save: crate::meeting::research::SaveState::Ready,
             question: None,
             status: CardStatus::Complete {
                 answer: "The answer.".into(),
@@ -281,6 +297,7 @@ fn card_header_falls_back_to_neutral_research_for_every_state() {
 
     rt.update(|capsule, _| {
         capsule.research.set_card(Some(Card {
+            save: crate::meeting::research::SaveState::Ready,
             question: None,
             status: CardStatus::Failed(Failure::NotRunning),
         }));
@@ -294,6 +311,7 @@ fn card_header_falls_back_to_neutral_research_for_every_state() {
 
     rt.update(|capsule, _| {
         capsule.research.set_card(Some(Card {
+            save: crate::meeting::research::SaveState::Ready,
             question: Some("What is the plan?".into()),
             status: CardStatus::Complete {
                 answer: "The answer.".into(),
@@ -318,6 +336,7 @@ fn old_card_callbacks_are_ignored_after_stopping_or_leaving_recording() {
             .research
             .install(controller.clone(), "research-meeting", generation);
         capsule.research.set_card(Some(Card {
+            save: crate::meeting::research::SaveState::Ready,
             question: Some("Old".into()),
             status: working(),
         }));
@@ -328,6 +347,7 @@ fn old_card_callbacks_are_ignored_after_stopping_or_leaving_recording() {
         assert!(capsule.apply_research_card(&CardUpdate {
             generation: generation + 1,
             card: Some(Card {
+                save: crate::meeting::research::SaveState::Ready,
                 question: Some("Live".into()),
                 status: working(),
             }),
@@ -340,6 +360,7 @@ fn old_card_callbacks_are_ignored_after_stopping_or_leaving_recording() {
         assert!(!capsule.apply_research_card(&CardUpdate {
             generation: generation + 2,
             card: Some(Card {
+                save: crate::meeting::research::SaveState::Ready,
                 question: Some("Late".into()),
                 status: CardStatus::Complete {
                     answer: "Stale answer".into(),
@@ -353,6 +374,7 @@ fn old_card_callbacks_are_ignored_after_stopping_or_leaving_recording() {
         assert!(!capsule.apply_research_card(&CardUpdate {
             generation: generation + 3,
             card: Some(Card {
+                save: crate::meeting::research::SaveState::Ready,
                 question: Some("Later".into()),
                 status: working(),
             }),
@@ -378,6 +400,7 @@ fn research_card_and_work_survive_call_ended_hide_and_keep_recording() {
         assert!(capsule.apply_research_card(&CardUpdate {
             generation,
             card: Some(Card {
+                save: crate::meeting::research::SaveState::Ready,
                 question: Some("Still recording?".into()),
                 status: working(),
             }),
@@ -399,6 +422,7 @@ fn research_card_and_work_survive_call_ended_hide_and_keep_recording() {
         assert!(capsule.apply_research_card(&CardUpdate {
             generation: generation + 1,
             card: Some(Card {
+                save: crate::meeting::research::SaveState::Ready,
                 question: Some("Still recording?".into()),
                 status: CardStatus::Complete {
                     answer: "Yes, still here.".into(),
@@ -447,6 +471,7 @@ fn close_and_new_trigger_reject_stale_completion_updates() {
             .research
             .install(controller.clone(), "research-meeting", generation);
         capsule.research.set_card(Some(Card {
+            save: crate::meeting::research::SaveState::Ready,
             question: Some("Old".into()),
             status: working(),
         }));
@@ -461,6 +486,7 @@ fn close_and_new_trigger_reject_stale_completion_updates() {
         assert!(!capsule.apply_research_card(&CardUpdate {
             generation,
             card: Some(Card {
+                save: crate::meeting::research::SaveState::Ready,
                 question: Some("Old".into()),
                 status: CardStatus::Complete {
                     answer: "Too late".into(),
@@ -478,6 +504,7 @@ fn close_and_new_trigger_reject_stale_completion_updates() {
         assert!(capsule.apply_research_card(&CardUpdate {
             generation: new_generation,
             card: Some(Card {
+                save: crate::meeting::research::SaveState::Ready,
                 question: Some("New".into()),
                 status: working(),
             }),
@@ -485,6 +512,7 @@ fn close_and_new_trigger_reject_stale_completion_updates() {
         assert!(!capsule.apply_research_card(&CardUpdate {
             generation: closed_generation + 1,
             card: Some(Card {
+                save: crate::meeting::research::SaveState::Ready,
                 question: Some("Old".into()),
                 status: CardStatus::Complete {
                     answer: "Stale".into(),
@@ -508,6 +536,7 @@ fn escape_closes_the_focused_research_card_without_closing_the_recording() {
     rt.on_key = Some(super::overlay_key);
     rt.update(|capsule, _| {
         capsule.research.set_card(Some(Card {
+            save: crate::meeting::research::SaveState::Ready,
             question: Some("Close me?".into()),
             status: working(),
         }));
@@ -560,6 +589,7 @@ fn research_card_inherits_capsule_capture_exclusion_and_overlays_opt_in() {
     let (mut rt, _, _) = runtime(live_recording(), false, true, size);
     rt.update(|capsule, _| {
         capsule.research.set_card(Some(Card {
+            save: crate::meeting::research::SaveState::Ready,
             question: Some("Private?".into()),
             status: working(),
         }));
@@ -583,6 +613,7 @@ fn stopping_the_recording_clears_the_card_and_the_window_has_room_for_it() {
     let (mut rt, _, _) = runtime(live_recording(), false, true, with_research);
     rt.update(|capsule, _| {
         capsule.research.set_card(Some(Card {
+            save: crate::meeting::research::SaveState::Ready,
             question: Some("Temporary".into()),
             status: working(),
         }));
@@ -610,6 +641,7 @@ fn research_card_stays_visible_during_the_call_ended_notice() {
         assert!(capsule.apply_research_card(&CardUpdate {
             generation,
             card: Some(Card {
+                save: crate::meeting::research::SaveState::Ready,
                 question: Some("Still here?".into()),
                 status: working(),
             }),
@@ -680,6 +712,7 @@ fn research_card_appearing_mid_recording_grows_the_window() {
         assert!(capsule.apply_research_card(&CardUpdate {
             generation,
             card: Some(Card {
+                save: crate::meeting::research::SaveState::Ready,
                 question: Some("Mid-recording?".into()),
                 status: working(),
             }),
@@ -726,18 +759,6 @@ const FAILURES: [Failure; 11] = [
     Failure::Cancelled,
 ];
 
-const LANGUAGES: [&str; 12] = [
-    "pl", "zh", "zh-Hant", "ja", "de", "es", "uk", "pt", "fr", "ru", "hu", "tr",
-];
-
-struct English;
-
-impl Drop for English {
-    fn drop(&mut self) {
-        crate::desktop::i18n::apply(Some("en"));
-    }
-}
-
 #[test]
 fn long_question_and_answer_tokens_wrap_inside_the_card_in_every_corner() {
     let _lab = LabGuard::enable();
@@ -758,6 +779,7 @@ fn long_question_and_answer_tokens_wrap_inside_the_card_in_every_corner() {
         rt.update(|capsule, _| {
             capsule.corner = corner;
             capsule.research.set_card(Some(Card {
+                save: crate::meeting::research::SaveState::Ready,
                 question: Some(question.into()),
                 status: CardStatus::Complete {
                     answer: answer.clone(),
@@ -823,6 +845,7 @@ fn failure_cards_fit_and_keep_close_as_the_only_action_in_every_language() {
         for failure in FAILURES {
             rt.update(move |capsule, _| {
                 capsule.research.set_card(Some(Card {
+                    save: crate::meeting::research::SaveState::Ready,
                     question: Some("Why is it down?".into()),
                     status: CardStatus::Failed(failure),
                 }));
@@ -864,14 +887,19 @@ fn failure_cards_fit_and_keep_close_as_the_only_action_in_every_language() {
                 .collect();
             assert_eq!(
                 buttons,
-                vec!["research-close", "research-copy"],
-                "{language} {failure:?}: Close and disabled Copy are the actions"
+                vec!["research-close", "research-copy", "research-save"],
+                "{language} {failure:?}: Close and disabled Copy and Save are the actions"
             );
             let copy = elements
                 .iter()
                 .find(|element| element.key.as_deref() == Some("research-copy"))
                 .unwrap();
             assert!(copy.disabled, "{language} {failure:?}");
+            let save = elements
+                .iter()
+                .find(|element| element.key.as_deref() == Some("research-save"))
+                .unwrap();
+            assert!(save.disabled, "{language} {failure:?}");
         }
     }
 }
@@ -912,6 +940,7 @@ fn every_lab_window_fits_a_768_point_work_area_in_every_corner() {
         rt.update(|capsule, _| {
             capsule.corner = corner;
             capsule.research.set_card(Some(Card {
+                save: crate::meeting::research::SaveState::Ready,
                 question: Some("What is the full plan?".into()),
                 status: CardStatus::Complete {
                     answer: answer.clone(),

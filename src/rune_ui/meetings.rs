@@ -1,10 +1,10 @@
 //! The Meetings pane: recorded calls by day with their status, search, a
-//! detail with notes, the live or final transcript as turns, Copy transcript,
-//! Rename, an overflow menu (copy summary, reveal, summarize, delete), and the
-//! two-step trash confirmation. Recording is started and stopped from the
-//! header, whose `Recordings | Settings` switch also shows the feature's
-//! settings (When a call starts, After a meeting, Export, Advanced). With
-//! Meetings off, the pane shows its one-screen setup.
+//! detail with notes, chapters, saved research, the live or final transcript
+//! as turns, Copy transcript, Rename, an overflow menu (copy summary, reveal,
+//! summarize, delete), and the two-step trash confirmation. Recording is
+//! started and stopped from the header, whose `Recordings | Settings` switch
+//! also shows the feature's settings (When a call starts, After a meeting,
+//! Export, Advanced). With Meetings off, the pane shows its one-screen setup.
 //!
 //! The pane reads [`Meeting`] values the host or window loads (formatted with
 //! `meeting::day_label`, `meeting::clock`, and the coalesced transcript) and
@@ -61,6 +61,16 @@ impl Status {
     pub(super) fn is_active(self) -> bool {
         matches!(self, Self::Starting | Self::Recording | Self::Transcribing)
     }
+}
+
+/// One saved research entry shown in a meeting's Research section.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct SavedResearch {
+    pub(super) question: Option<String>,
+    pub(super) answer: String,
+    pub(super) sources: Vec<crate::meeting::research::ResearchSource>,
+    /// The local trigger display time of the saved entry, already formatted.
+    pub(super) time: String,
 }
 
 /// One speaker turn. `mine` is the microphone side ("You").
@@ -178,6 +188,9 @@ pub(super) struct Meeting {
     pub(super) microphone_warning: Option<crate::meeting::TrackWarning>,
     pub(super) transcript: Transcript,
     pub(super) chapters: std::sync::Arc<[Chapter]>,
+    /// Completed research the user saved from the card while the meeting was
+    /// recording (including its call-ended notice), in trigger order.
+    pub(super) saved_research: Vec<SavedResearch>,
     /// Imported from an audio file (Labs › Import audio): its one track is
     /// labelled Speaker.
     pub(super) imported: bool,

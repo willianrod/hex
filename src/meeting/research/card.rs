@@ -1,9 +1,11 @@
 //! The research card's state: its interpreted question, friendly progress
-//! activity, streaming answer, structured sources, and the readable Copy
-//! payload. The controller owns transitions; the card overlay renders them.
+//! activity, streaming answer, structured sources, and Save action states
+//! (Ready, Saving, Saved, Failed), plus the readable Copy payload. The
+//! controller owns transitions; the card overlay renders them.
 
 use super::reply::{SOURCE_BULLET, SOURCE_LINK_SEPARATOR, format_copy, parse_reply};
 use super::request::{Answer, Failure, ModelRef};
+use serde::{Deserialize, Serialize};
 
 /// A friendly research activity, mapped to localized progress copy by the
 /// card without exposing tool names, inputs, or logs.
@@ -20,7 +22,7 @@ pub enum Progress {
 }
 
 /// One structured **research source** from the trailing `Sources:` list.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct ResearchSource {
     pub service: String,
     pub title: String,
@@ -66,11 +68,24 @@ pub enum CardStatus {
     Failed(Failure),
 }
 
+/// The Save action's state on a completed research card. Only completed
+/// answers can be saved; a failed save marks the card Failed so the error
+/// shows and Save can retry.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum SaveState {
+    #[default]
+    Ready,
+    Saving,
+    Saved,
+    Failed,
+}
+
 /// The visible research card's content.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Card {
     pub question: Option<String>,
     pub status: CardStatus,
+    pub save: SaveState,
 }
 
 /// A stated research question, trimmed, or `None` when absent or blank.
@@ -102,12 +117,54 @@ impl Card {
                 progress: Progress::Checking,
                 answer: String::new(),
             },
+            save: SaveState::Ready,
         }
     }
 
     /// Whether the answer has completed and Copy is available.
     pub fn is_complete(&self) -> bool {
         matches!(self.status, CardStatus::Complete { .. })
+    }
+
+    /// Whether Save can start a new save of this completed answer: unsaved
+    /// (Ready) or retryable after a failed save (Failed).
+    pub fn can_save(&self) -> bool {
+        self.is_complete() && matches!(self.save, SaveState::Ready | SaveState::Failed)
+    }
+
+    /// Transitions a savable completed card to Saving; false when it is
+    /// incomplete, already saving, or already saved.
+    pub(super) fn begin_save(&mut self) -> bool {
+        if !self.can_save() {
+            return false;
+        }
+        self.save = SaveState::Saving;
+        true
+    }
+
+    /// Resolves an in-flight save to Saved or Failed; false when the card is
+    /// no longer a completed, saving card (replaced, dismissed, or cleared).
+    pub(super) fn finish_save(&mut self, succeeded: bool) -> bool {
+        if !self.is_complete() || self.save != SaveState::Saving {
+            return false;
+        }
+        self.save = if succeeded {
+            SaveState::Saved
+        } else {
+            SaveState::Failed
+        };
+        true
+    }
+
+    /// Marks a completed card Failed when a save is refused before it starts,
+    /// so the card shows the retryable error. Leaving an already Failed,
+    /// Saving, Saved, or incomplete card unchanged returns false.
+    pub(super) fn fail_save(&mut self) -> bool {
+        if !self.can_save() || self.save == SaveState::Failed {
+            return false;
+        }
+        self.save = SaveState::Failed;
+        true
     }
 
     /// Marks the card failed, discarding any partial streamed answer.
@@ -168,7 +225,38 @@ impl Card {
             model: reply.model,
             sources: parsed.sources,
         };
+        self.save = SaveState::Ready;
         Ok(())
+    }
+
+    /// A completed answer as saved research, with the meeting record fields.
+    /// `created_at_ms` is the card's trigger timestamp, so the manifest keeps
+    /// trigger order even when saves finish out of order.
+    pub(super) fn saved_research(
+        &self,
+        session: &super::SessionId,
+        created_at_ms: u64,
+    ) -> Option<super::SavedResearch> {
+        let CardStatus::Complete {
+            answer,
+            model,
+            sources,
+        } = &self.status
+        else {
+            return None;
+        };
+        let answer = answer.trim();
+        if answer.is_empty() {
+            return None;
+        }
+        Some(super::SavedResearch {
+            question: normalized_question(self.question.as_deref()).map(str::to_owned),
+            answer: answer.to_owned(),
+            sources: sources.clone(),
+            created_at_ms,
+            model: model.as_ref().map(ToString::to_string),
+            session_id: session.as_str().to_owned(),
+        })
     }
 
     /// The plain text Copy writes once the answer has completed: the
