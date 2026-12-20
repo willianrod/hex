@@ -643,6 +643,27 @@ fn meetings(ui: &Ui, c: &mut Catalog) {
         c.add(m, "meeting-summary-model", after, tr_both("Model"))
             .keywords("summary model opencode ai llm");
     }
+    if on && Feature::MeetingResearch.on(&ui.settings) {
+        let research = Some(tr("Research"));
+        c.add(
+            m,
+            "meeting-research-workspace",
+            research,
+            tr_both("Research workspace"),
+        )
+        .about(tr(
+            "Follows your most recently active OpenCode workspace when unset",
+        ))
+        .keywords("research workspace folder directory repository opencode");
+        c.add(
+            m,
+            "meeting-research-model",
+            research,
+            tr_both("Research model"),
+        )
+        .about(tr("OpenCode's default model"))
+        .keywords("research model opencode ai llm");
+    }
     c.add(m, "meeting-retention", after, tr_both("Keep meetings"))
         .about(tr("Retention"))
         .keywords("retention delete days trash how long");

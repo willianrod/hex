@@ -758,6 +758,7 @@ mod tests {
         include_str!("../rune_ui/list_detail.rs"),
         include_str!("../rune_ui/lists.rs"),
         include_str!("../rune_ui/macos_host.rs"),
+        include_str!("../rune_ui/macos_host/folders.rs"),
         include_str!("../rune_ui/meeting_capsules.rs"),
         include_str!("../rune_ui/meeting_capsules/call_ended.rs"),
         include_str!("../rune_ui/meeting_capsules/panel.rs"),

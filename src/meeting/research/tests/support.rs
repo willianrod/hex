@@ -4,7 +4,8 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
 use crate::meeting::research::{
-    Agent, Card, CardUpdate, Deadline, Failure, MeetingMetadata, RequestContext, SessionId,
+    Agent, Answer, Card, CardUpdate, Deadline, Failure, MeetingMetadata, ModelRef, RequestContext,
+    SessionId,
 };
 use crate::meeting::{MeetingSource, TranscriptEntry};
 pub(super) fn entry(
@@ -145,6 +146,7 @@ pub(super) struct FakeAgent {
     events: Mutex<Vec<String>>,
     create_gate: Mutex<Option<Arc<Gate>>>,
     interrupt_gate: Mutex<Option<Arc<Gate>>>,
+    answer_model: Mutex<Option<ModelRef>>,
 }
 
 impl FakeAgent {
@@ -176,6 +178,11 @@ impl FakeAgent {
 
     pub(super) fn with_interrupt_gate(self, gate: Arc<Gate>) -> Self {
         *self.interrupt_gate.lock().unwrap() = Some(gate);
+        self
+    }
+
+    pub(super) fn with_answer_model(self, model: Option<ModelRef>) -> Self {
+        *self.answer_model.lock().unwrap() = model;
         self
     }
 
@@ -232,7 +239,7 @@ impl Agent for FakeAgent {
         session: &SessionId,
         prompt: &str,
         request: RequestContext<'_>,
-    ) -> Result<String, Failure> {
+    ) -> Result<Answer, Failure> {
         self.ask_deadlines.lock().unwrap().push(request.deadline());
         self.asks
             .lock()
@@ -242,15 +249,16 @@ impl Agent for FakeAgent {
             .lock()
             .unwrap()
             .push(format!("ask {}", session.as_str()));
-        match self
+        let model = self.answer_model.lock().unwrap().clone();
+        let text = match self
             .behaviors
             .lock()
             .unwrap()
             .pop_front()
             .unwrap_or(Ask::Reply("Question: What is next?\nThe answer."))
         {
-            Ask::Reply(reply) => Ok(reply.to_owned()),
-            Ask::Fail(failure) => Err(failure),
+            Ask::Reply(reply) => reply.to_owned(),
+            Ask::Fail(failure) => return Err(failure),
             Ask::WaitCancel => {
                 let started = Instant::now();
                 while started.elapsed() < Duration::from_secs(3) {
@@ -259,9 +267,10 @@ impl Agent for FakeAgent {
                     }
                     std::thread::sleep(Duration::from_millis(5));
                 }
-                Ok("Question: late?\nlate".into())
+                "Question: late?\nlate".into()
             }
-        }
+        };
+        Ok(Answer { text, model })
     }
 
     fn interrupt(&self, session: &SessionId) -> Result<(), Failure> {

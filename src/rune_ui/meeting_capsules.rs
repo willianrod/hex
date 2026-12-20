@@ -3371,6 +3371,7 @@ mod tests {
                 crate::meeting::research::CardStatus::Complete {
                     answer: "We chose the annual plan.\n\nThe billing team will confirm the renewal date."
                         .into(),
+                    model: None,
                 },
             ),
             (
@@ -3390,6 +3391,7 @@ mod tests {
                 Some("What did we decide about pricing?"),
                 crate::meeting::research::CardStatus::Complete {
                     answer: long_answer,
+                    model: None,
                 },
             ),
             (

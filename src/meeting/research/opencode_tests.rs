@@ -26,7 +26,7 @@ trait TestAgent {
         prompt: &str,
         deadline: Deadline,
         cancel: &AtomicBool,
-    ) -> Result<String, Failure>;
+    ) -> Result<Answer, Failure>;
 }
 
 impl TestAgent for OpenCodeAgent {
@@ -46,7 +46,7 @@ impl TestAgent for OpenCodeAgent {
         prompt: &str,
         deadline: Deadline,
         cancel: &AtomicBool,
-    ) -> Result<String, Failure> {
+    ) -> Result<Answer, Failure> {
         let gate = std::sync::Mutex::new(());
         let session = SessionId::parse(session).unwrap();
         self.ask(
@@ -206,6 +206,10 @@ fn create_session_uses_the_latest_workspace_plan_agent_and_read_only_rules() {
     let body: Value = serde_json::from_slice(&received[1].1).unwrap();
     assert_eq!(body["title"], "Hex research · Design sync");
     assert_eq!(body["agent"], "plan");
+    assert!(
+        body.get("model").is_none(),
+        "unset research model leaves OpenCode's default"
+    );
     assert_eq!(
         body["location"]["directory"], "/p/b",
         "latest activity max(viewed, updated): b at 300 beats a at 200"
@@ -433,6 +437,154 @@ fn workspace_lookup_and_location_failures_surface_workspace_unavailable() {
     assert_eq!(server.join().unwrap().len(), 2);
 }
 
+struct TempWorkspace(std::path::PathBuf);
+
+impl TempWorkspace {
+    fn new(label: &str) -> Self {
+        let path = std::env::temp_dir().join(format!(
+            "hex-research-workspace-{label}-{}-{:?}",
+            std::process::id(),
+            std::thread::current().id()
+        ));
+        let _ = std::fs::remove_dir_all(&path);
+        std::fs::create_dir_all(&path).unwrap();
+        Self(path)
+    }
+}
+
+impl Drop for TempWorkspace {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+#[test]
+fn create_session_uses_the_pinned_workspace_and_configured_model() {
+    let _lab = LabGuard::enable();
+    let workspace = TempWorkspace::new("pinned");
+    let deadline = Deadline::after(Duration::from_secs(30));
+    let cancel = AtomicBool::new(false);
+    let (url, server) = serve(vec![
+        (
+            "POST /api/session".into(),
+            200,
+            r#"{"data":{"id":"ses_research"}}"#.into(),
+        ),
+        verified_session("ses_research"),
+    ]);
+    let agent = OpenCodeAgent::new()
+        .with_service(fixture(&url))
+        .with_research_settings(Some(workspace.0.clone()), Some("openai/gpt-5.4-mini"));
+    let id = agent
+        .create_for("Hex research · Pinned", deadline, &cancel)
+        .unwrap();
+    assert_eq!(id.as_str(), "ses_research");
+    let received = server.join().unwrap();
+    assert_eq!(
+        received.len(),
+        2,
+        "a pinned workspace skips the active-workspace session lookup"
+    );
+    let body: Value = serde_json::from_slice(&received[0].1).unwrap();
+    assert_eq!(
+        body["location"]["directory"],
+        workspace.0.to_string_lossy().as_ref()
+    );
+    assert_eq!(
+        body["model"],
+        serde_json::json!({"providerID": "openai", "id": "gpt-5.4-mini"})
+    );
+    assert!(
+        received[1]
+            .0
+            .starts_with("GET /api/session/ses_research HTTP/1.1")
+    );
+}
+
+#[test]
+fn invalid_or_empty_research_models_fall_back_to_opencodes_default() {
+    let _lab = LabGuard::enable();
+    let workspace = TempWorkspace::new("model-fallback");
+    let deadline = Deadline::after(Duration::from_secs(30));
+    let cancel = AtomicBool::new(false);
+    for saved in ["", "   ", "gpt-5", "openai/", "   /model"] {
+        let (url, server) = serve(vec![
+            (
+                "POST /api/session".into(),
+                200,
+                r#"{"data":{"id":"ses_research"}}"#.into(),
+            ),
+            verified_session("ses_research"),
+        ]);
+        let agent = OpenCodeAgent::new()
+            .with_service(fixture(&url))
+            .with_research_settings(Some(workspace.0.clone()), Some(saved));
+        assert_eq!(
+            agent
+                .create_for("Hex research · Default", deadline, &cancel)
+                .unwrap()
+                .as_str(),
+            "ses_research",
+            "{saved:?}"
+        );
+        let body: Value = serde_json::from_slice(&server.join().unwrap()[0].1).unwrap();
+        assert!(body.get("model").is_none(), "{saved:?}: {body}");
+    }
+}
+
+#[test]
+fn missing_or_unreadable_pinned_workspaces_fail_without_contacting_opencode() {
+    let _lab = LabGuard::enable();
+    let deadline = Deadline::after(Duration::from_secs(30));
+    let cancel = AtomicBool::new(false);
+    let missing_root = TempWorkspace::new("missing-parent");
+    let missing = missing_root.0.join("gone");
+    let file_root = TempWorkspace::new("file-parent");
+    let file = file_root.0.join("plain.txt");
+    std::fs::write(&file, "not a folder").unwrap();
+    for workspace in [missing, file] {
+        let (url, server) = serve(vec![]);
+        let agent = OpenCodeAgent::new()
+            .with_service(fixture(&url))
+            .with_research_settings(Some(workspace), None);
+        assert_eq!(
+            agent.create_for("Hex research · Missing", deadline, &cancel),
+            Err(Failure::WorkspaceUnavailable)
+        );
+        assert!(
+            server.join().unwrap().is_empty(),
+            "the unavailable workspace fails before any OpenCode request"
+        );
+    }
+}
+
+#[test]
+fn unavailable_research_models_map_to_the_model_failure() {
+    let _lab = LabGuard::enable();
+    let workspace = TempWorkspace::new("model-error");
+    let deadline = Deadline::after(Duration::from_secs(30));
+    let cancel = AtomicBool::new(false);
+    for error in [
+        serde_json::json!({"_tag": "ModelNotFoundError", "message": "missing"}),
+        serde_json::json!({"_tag": "UnsupportedModelError", "message": "missing"}),
+        serde_json::json!({
+            "_tag": "InvalidRequestError",
+            "message": "Model not found: openai/gpt-5.4-mini"
+        }),
+    ] {
+        let (url, server) = serve(vec![("POST /api/session".into(), 400, error.to_string())]);
+        let agent = OpenCodeAgent::new()
+            .with_service(fixture(&url))
+            .with_research_settings(Some(workspace.0.clone()), Some("openai/gpt-5.4-mini"));
+        assert_eq!(
+            agent.create_for("Hex research · Model", deadline, &cancel),
+            Err(Failure::ModelFailed),
+            "{error}"
+        );
+        assert_eq!(server.join().unwrap().len(), 1);
+    }
+}
+
 #[test]
 fn ask_sends_prompt_waits_and_reads_the_final_assistant_text() {
     let _lab = LabGuard::enable();
@@ -474,11 +626,61 @@ fn ask_sends_prompt_waits_and_reads_the_final_assistant_text() {
             &AtomicBool::new(false),
         )
         .unwrap();
-    assert_eq!(answer, "Question: Where is the launch doc?\nIn Confluence.");
+    assert_eq!(
+        answer.text,
+        "Question: Where is the launch doc?\nIn Confluence."
+    );
     let received = server.join().unwrap();
     assert_eq!(received.len(), 6);
     let prompt: Value = serde_json::from_slice(&received[2].1).unwrap();
     assert_eq!(prompt["text"], "Research prompt");
+}
+
+#[test]
+fn ask_reports_the_answering_model_from_the_final_message() {
+    let _lab = LabGuard::enable();
+    let final_messages = r#"{"data":[{"id":"msg_new","type":"assistant","time":{"created":20},"model":{"providerID":"anthropic","id":"claude-sonnet-4-5","variant":"high"},"finish":"stop","content":[{"type":"text","text":"Question: What is next?\nThe answer."}]}],"cursor":{"previous":null,"next":null}}"#.to_owned();
+    let mut routes = baseline_routes("ses_test", None, 0, EMPTY_MESSAGES);
+    routes.extend([
+        (
+            "POST /api/session/ses_test/prompt".into(),
+            200,
+            r#"{"data":{"id":"msg_prompt"}}"#.into(),
+        ),
+        (
+            "POST /api/experimental/session/ses_test/wait".into(),
+            204,
+            String::new(),
+        ),
+        completed_session("ses_test", "succeeded"),
+        (
+            "GET /api/session/ses_test/message?order=desc&limit=8&type=assistant".into(),
+            200,
+            final_messages,
+        ),
+    ]);
+    let (url, server) = serve(routes);
+    let agent = OpenCodeAgent::new().with_service(fixture(&url));
+    let answer = agent
+        .ask_for(
+            "ses_test",
+            "Research prompt",
+            Deadline::after(Duration::from_secs(30)),
+            &AtomicBool::new(false),
+        )
+        .unwrap();
+    assert_eq!(
+        answer.model,
+        Some(ModelRef {
+            provider: "anthropic".into(),
+            id: "claude-sonnet-4-5".into(),
+        })
+    );
+    assert_eq!(
+        answer.model.unwrap().to_string(),
+        "anthropic/claude-sonnet-4-5"
+    );
+    server.join().unwrap();
 }
 
 #[test]
@@ -531,7 +733,8 @@ fn polling_fallback_ignores_a_stale_outcome_and_reads_the_new_answer() {
                 Deadline::after(Duration::from_secs(30)),
                 &AtomicBool::new(false)
             )
-            .unwrap(),
+            .unwrap()
+            .text,
         "New answer"
     );
     assert_eq!(server.join().unwrap().len(), 7);
@@ -613,7 +816,10 @@ fn ask_maps_empty_answer_reused_history_model_failure_timeout_and_session_loss()
     let agent = OpenCodeAgent::new().with_service(fixture(&url));
     assert_eq!(
         agent.ask_for("ses_test", "prompt", deadline, &cancel),
-        Ok("Fresh answer".to_owned())
+        Ok(Answer {
+            text: "Fresh answer".to_owned(),
+            model: None,
+        })
     );
     server.join().unwrap();
 

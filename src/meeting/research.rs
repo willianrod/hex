@@ -31,7 +31,7 @@ pub(crate) use lifecycle::LabGuard;
 pub(crate) use lifecycle::cancel_all;
 pub(crate) use lifecycle::{cancel_all_async, cancel_all_until, lab_enabled, reconcile_lab};
 pub use metadata::{MeetingMetadata, load_metadata};
-pub use request::{Deadline, Failure, RequestContext, SessionId};
+pub use request::{Answer, Deadline, Failure, ModelRef, RequestContext, SessionId};
 
 /// Minimum wait before a repeated microphone recognition of the phrase can
 /// start another research request.
@@ -44,7 +44,12 @@ pub const REQUEST_TIMEOUT: Duration = Duration::from_secs(120);
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum CardStatus {
     Working,
-    Complete { answer: String },
+    Complete {
+        answer: String,
+        /// The answering model reference OpenCode reported, retained so a
+        /// later Save can record it with the answer.
+        model: Option<ModelRef>,
+    },
     Failed(Failure),
 }
 
@@ -88,9 +93,9 @@ impl Card {
     pub(super) fn apply_reply(
         &mut self,
         explicit_question: Option<&str>,
-        raw: &str,
+        reply: Answer,
     ) -> Result<(), Failure> {
-        let (parsed_question, answer) = context::parse_reply(raw);
+        let (parsed_question, answer) = context::parse_reply(&reply.text);
         let question = normalized_question(explicit_question)
             .map(str::to_owned)
             .or(parsed_question)
@@ -99,7 +104,10 @@ impl Card {
         if answer.trim().is_empty() {
             return Err(Failure::EmptyAnswer);
         }
-        self.status = CardStatus::Complete { answer };
+        self.status = CardStatus::Complete {
+            answer,
+            model: reply.model,
+        };
         Ok(())
     }
 }
@@ -125,7 +133,7 @@ pub trait Agent: Send + Sync {
         session: &SessionId,
         prompt: &str,
         request: RequestContext<'_>,
-    ) -> Result<String, Failure>;
+    ) -> Result<Answer, Failure>;
 
     /// Best-effort remote interrupt. Returns `Err(Failure::SessionLost)` when
     /// the service reports the session no longer exists, so the controller can
@@ -338,7 +346,7 @@ impl ControllerInner {
         self: &Arc<Self>,
         identity: &RequestIdentity,
         session: Option<&SessionId>,
-        result: Result<&str, Failure>,
+        result: Result<&Answer, Failure>,
     ) {
         let (notify, interrupt) = {
             let mut state = self.lock();
@@ -353,8 +361,8 @@ impl ControllerInner {
                 .unwrap_or_else(|| Card::working(explicit.clone()));
             let mut interrupt = None;
             match result {
-                Ok(raw) => {
-                    if let Err(failure) = card.apply_reply(explicit.as_deref(), raw) {
+                Ok(reply) => {
+                    if let Err(failure) = card.apply_reply(explicit.as_deref(), reply.clone()) {
                         card.fail(failure);
                     }
                 }

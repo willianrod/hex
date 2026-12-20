@@ -85,6 +85,40 @@ impl fmt::Display for SessionId {
     }
 }
 
+/// An OpenCode `provider/model` reference: the configured research model or
+/// the model that answered a request.
+#[derive(Clone, Debug, Eq, PartialEq, Hash)]
+pub struct ModelRef {
+    pub provider: String,
+    pub id: String,
+}
+
+impl ModelRef {
+    /// Parses a saved `provider/model` setting; blank or malformed values are
+    /// `None` so research falls back to OpenCode's default model.
+    pub fn parse(saved: &str) -> Option<Self> {
+        let (provider, id) = crate::meeting::generator::parse_model(saved)?;
+        Some(Self {
+            provider: provider.to_owned(),
+            id: id.to_owned(),
+        })
+    }
+}
+
+impl fmt::Display for ModelRef {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(formatter, "{}/{}", self.provider, self.id)
+    }
+}
+
+/// One research answer and the model that answered it, when the service
+/// named one.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Answer {
+    pub text: String,
+    pub model: Option<ModelRef>,
+}
+
 /// The deadline, cancellation token, and lab/quit gate for one research
 /// request or best-effort remote interrupt. Normal requests also carry the
 /// per-meeting prompt gate so a prompt is posted in order with interrupts.

@@ -52,7 +52,7 @@ fn timeout_interrupts_the_remote_session_and_a_later_trigger_recreates_it() {
             matches!(
                 card,
                 Some(Card {
-                    status: CardStatus::Complete { answer },
+                    status: CardStatus::Complete { answer, .. },
                     ..
                 }) if answer == "Second answer."
             )
@@ -123,7 +123,7 @@ fn reconcile_lab_off_is_immediate_resets_detector_and_never_replays_off_speech()
             matches!(
                 card,
                 Some(Card {
-                    status: CardStatus::Complete { answer },
+                    status: CardStatus::Complete { answer, .. },
                     ..
                 }) if answer == "Fresh answer."
             )
@@ -154,7 +154,10 @@ fn dismiss_and_new_trigger_invalidate_older_card_updates() {
             meeting_id: "m".into(),
         },
         Some(&session("ses_test")),
-        Ok("Question: late\nLate answer."),
+        Ok(&Answer {
+            text: "Question: late\nLate answer.".into(),
+            model: None,
+        }),
     );
     assert!(
         cards
@@ -184,7 +187,10 @@ fn dismiss_and_new_trigger_invalidate_older_card_updates() {
             meeting_id: "m".into(),
         },
         Some(&session("ses_test")),
-        Ok("Question: stale\nStale answer."),
+        Ok(&Answer {
+            text: "Question: stale\nStale answer.".into(),
+            model: None,
+        }),
     );
     let latest = cards.updates().last().cloned().expect("working update");
     assert_eq!(latest.generation, new_generation);
@@ -208,14 +214,17 @@ fn dismiss_and_new_trigger_invalidate_older_card_updates() {
             meeting_id: "m".into(),
         },
         Some(&session("ses_test")),
-        Ok("Question: fresh\nFresh answer."),
+        Ok(&Answer {
+            text: "Question: fresh\nFresh answer.".into(),
+            model: None,
+        }),
     );
     let completed = cards
         .wait_for(Duration::from_secs(2), |card| {
             matches!(
                 card,
                 Some(Card {
-                    status: CardStatus::Complete { answer },
+                    status: CardStatus::Complete { answer, .. },
                     ..
                 }) if answer == "Fresh answer."
             )

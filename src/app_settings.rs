@@ -967,6 +967,7 @@ impl AppSettings {
             .write()
             .unwrap_or_else(|error| error.into_inner()) =
             Some(self.meetings.resolved_output_folder());
+        meetings::set_meeting_research_runtime(&self.meetings);
         *MEETING_PROVIDERS
             .get_or_init(Default::default)
             .write()

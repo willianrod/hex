@@ -104,7 +104,7 @@ pub(in crate::rune_ui::meeting_capsules) fn card(p: Paint, capsule: &Capsule) ->
             let el = body_text(p, "research-working", copy.clone(), p.muted());
             (p.accent(), el, copy)
         }
-        CardStatus::Complete { answer } => {
+        CardStatus::Complete { answer, .. } => {
             let copy = answer.trim().to_owned();
             let el = col()
                 .key("research-answer-scroll")

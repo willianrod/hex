@@ -83,6 +83,8 @@ fn unsupported(key: &Key, env: &Environment<'_>) -> Option<ControlError> {
                 name,
                 "capture.replay_hotkey"
                     | "meetings.hotkey"
+                    | "meetings.research_workspace"
+                    | "meetings.research_model"
                     | "translate_hotkey"
                     | "translate_target"
                     | "translate_speak"
@@ -378,6 +380,36 @@ mod tests {
                 ] {
                     let key = keys().find(|key| key.key == name).expect(name);
                     let expected = os == Os::Macos && (!key.dev_build || dev_build);
+                    let write = check_write(key, &env);
+                    assert_eq!(
+                        write.is_ok(),
+                        expected,
+                        "{os:?} dev={dev_build} {name}: {:?}",
+                        write.err().map(|error| error.message)
+                    );
+                    assert_eq!(describe(key, &json, &env).available, expected, "{name}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn research_settings_follow_the_macos_dev_lab() {
+        let json = serde_json::to_value(AppSettings::default()).unwrap();
+        for os in [Os::Macos, Os::Windows, Os::Linux] {
+            let capabilities = |name: &str| capability(os, name);
+            let features = |feature: Feature| feature.oses().contains(&os);
+            for dev_build in [false, true] {
+                let env = Environment {
+                    os,
+                    dev_build,
+                    policy: Policy::default(),
+                    capability: &capabilities,
+                    feature_on_os: &features,
+                };
+                for name in ["meetings.research_workspace", "meetings.research_model"] {
+                    let key = keys().find(|key| key.key == name).expect(name);
+                    let expected = os == Os::Macos && dev_build;
                     let write = check_write(key, &env);
                     assert_eq!(
                         write.is_ok(),

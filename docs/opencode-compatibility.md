@@ -94,9 +94,17 @@ OpenCode's V2 session API through the same verified loopback registration and
 authenticated HTTP transport above, never starting or probing anything:
 
 - `POST /api/session` with `title: "Hex research · <meeting title>"`,
-  `agent: "plan"`, a `location.directory` resolved to the most recently
-  active OpenCode workspace by latest `max(viewed, updated)`, and a per-session
-  `permissions` ruleset applied over the agent's rules. The ruleset denies
+  `agent: "plan"`, a `location.directory`, an optional `model` `Model.Ref`
+  (`{providerID, id}`), and a per-session `permissions` ruleset applied over
+  the agent's rules. `location.directory` is the saved `Research workspace`
+  override when set — Hex checks it is an absolute, existing, readable folder
+  before any request and fails with `WorkspaceUnavailable` otherwise — and
+  otherwise the most recently active OpenCode workspace by latest
+  `max(viewed, updated)`. A configured `meetings.research_model`
+  (`provider/model`) is sent as `model` on session creation; blank or
+  malformed values are omitted so OpenCode's default model answers, and a
+  model/unsupported-model error or failed outcome surfaces as the card's model
+  failure. The ruleset denies
   every action first and allows only read-only local workspace tools (`read`,
   `glob`, `grep`) and read-only web tools (`webfetch`, `websearch`), so edits,
   shell, subagents, skills, and all MCP tools and resources stay unavailable
@@ -132,7 +140,8 @@ authenticated HTTP transport above, never starting or probing anything:
   messages (each with `id`, `time.created`, `content`, and `finish` / `error`
   state) whose `content` text parts carry the answer; reasoning and tool
   payloads are ignored, and only messages newer than the pre-prompt baseline
-  count.
+  count. The final assistant message's `model` `Model.Ref` is reported as the
+  answering model reference, ready for a later Save.
 - `POST /api/session/{id}/interrupt?resume=false` cancels a running request.
   Interrupts are best effort, bounded by a short transport deadline, and still
   attempt the loopback POST while the lab is off or Hex is quitting. A 404

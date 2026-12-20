@@ -19,13 +19,14 @@
 //! retained.
 
 use std::collections::HashSet;
+use std::path::Path;
 use std::sync::atomic::AtomicBool;
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use super::{Agent, Failure, RequestContext, SessionId};
+use super::{Agent, Answer, Failure, ModelRef, RequestContext, SessionId};
 use crate::desktop::opencode_service::{self, Missing, Service};
 
 const DISCOVERY_BUDGET: Duration = Duration::from_secs(3);
@@ -102,6 +103,21 @@ const READ_ONLY_PERMISSIONS: &[PermissionRule] = &[
 pub struct OpenCodeAgent {
     #[cfg(test)]
     service: Option<Service>,
+    #[cfg(test)]
+    research: Option<TestResearchConfig>,
+}
+
+#[cfg(test)]
+#[derive(Clone, Debug, Default)]
+struct TestResearchConfig {
+    workspace: Option<std::path::PathBuf>,
+    model: Option<String>,
+}
+
+#[derive(Clone, Debug, Default)]
+struct ResearchConfig {
+    workspace: Option<std::path::PathBuf>,
+    model: Option<String>,
 }
 
 impl OpenCodeAgent {
@@ -114,6 +130,33 @@ impl OpenCodeAgent {
         self.service = Some(service);
         self
     }
+
+    #[cfg(test)]
+    fn with_research_settings(
+        mut self,
+        workspace: Option<std::path::PathBuf>,
+        model: Option<&str>,
+    ) -> Self {
+        self.research = Some(TestResearchConfig {
+            workspace,
+            model: model.map(str::to_owned),
+        });
+        self
+    }
+
+    fn research_config(&self) -> ResearchConfig {
+        #[cfg(test)]
+        if let Some(research) = &self.research {
+            return ResearchConfig {
+                workspace: research.workspace.clone(),
+                model: research.model.clone(),
+            };
+        }
+        ResearchConfig {
+            workspace: crate::app_settings::meeting_research_workspace(),
+            model: crate::app_settings::meeting_research_model(),
+        }
+    }
 }
 
 #[derive(Serialize)]
@@ -121,10 +164,28 @@ struct Location<'a> {
     directory: &'a str,
 }
 
+#[derive(Clone, Debug, Deserialize, Serialize)]
+struct WireModelRef {
+    id: String,
+    #[serde(rename = "providerID")]
+    provider_id: String,
+}
+
+impl WireModelRef {
+    fn model_ref(&self) -> ModelRef {
+        ModelRef {
+            provider: self.provider_id.clone(),
+            id: self.id.clone(),
+        }
+    }
+}
+
 #[derive(Serialize)]
 struct CreateBody<'a> {
     title: &'a str,
     agent: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    model: Option<&'a WireModelRef>,
     location: Location<'a>,
     permissions: &'static [PermissionRule],
 }
@@ -166,6 +227,13 @@ struct WireTime {
 struct WireLocation {
     #[serde(default)]
     directory: Option<String>,
+}
+
+fn configured_workspace(path: &Path) -> Result<String, Failure> {
+    if !path.is_absolute() || !path.is_dir() || std::fs::read_dir(path).is_err() {
+        return Err(Failure::WorkspaceUnavailable);
+    }
+    Ok(path.to_string_lossy().into_owned())
 }
 
 impl WireSession {
@@ -232,6 +300,8 @@ struct AssistantMessage {
     id: String,
     #[serde(default)]
     time: MessageTime,
+    #[serde(default)]
+    model: Option<WireModelRef>,
     #[serde(default)]
     content: Vec<ContentPart>,
     #[serde(default)]
@@ -396,11 +466,31 @@ fn body_has_tag(body: &[u8], tag: &str) -> bool {
         .is_some_and(|value| value.contains(tag))
 }
 
+fn body_is_model_error(body: &[u8]) -> bool {
+    if body_has_tag(body, "Model") {
+        return true;
+    }
+    serde_json::from_slice::<Value>(body)
+        .ok()
+        .and_then(|value| {
+            value
+                .get("message")
+                .and_then(Value::as_str)
+                .map(str::to_owned)
+        })
+        .is_some_and(|message| {
+            message.starts_with("Model unavailable") || message.starts_with("Model not found")
+        })
+}
+
 fn encode_body<T: Serialize>(value: &T) -> Result<Vec<u8>, Failure> {
     serde_json::to_vec(value).map_err(|_| Failure::RequestFailed)
 }
 
-fn resolve_workspace(service: &Service, call: RequestContext<'_>) -> Result<String, Failure> {
+fn resolve_latest_workspace(
+    service: &Service,
+    call: RequestContext<'_>,
+) -> Result<String, Failure> {
     let response = send_request(
         service,
         "GET",
@@ -440,12 +530,30 @@ fn create_session(
     call: RequestContext<'_>,
 ) -> Result<SessionId, Failure> {
     call.remaining()?;
+    let config = agent.research_config();
+    let configured = config
+        .workspace
+        .as_deref()
+        .map(configured_workspace)
+        .transpose()?;
+    let model = config
+        .model
+        .as_deref()
+        .and_then(ModelRef::parse)
+        .map(|model| WireModelRef {
+            id: model.id,
+            provider_id: model.provider,
+        });
     let service = agent.service(call)?;
     let create = call.capped(SESSION_CREATE_BUDGET);
-    let workspace = resolve_workspace(&service, create)?;
+    let workspace = match configured {
+        Some(workspace) => workspace,
+        None => resolve_latest_workspace(&service, create)?,
+    };
     let body = CreateBody {
         title,
         agent: READ_ONLY_AGENT,
+        model: model.as_ref(),
         location: Location {
             directory: &workspace,
         },
@@ -456,6 +564,9 @@ fn create_session(
         .map_err(|failure| remap_failure(failure, Failure::SessionFailed))?;
     if response.status == 404 && body_has_tag(&response.body, "LocationNotFound") {
         return Err(Failure::WorkspaceUnavailable);
+    }
+    if body_is_model_error(&response.body) {
+        return Err(Failure::ModelFailed);
     }
     if !(200..300).contains(&response.status) {
         return Err(Failure::SessionFailed);
@@ -598,7 +709,7 @@ fn completed_outcome(info: &SessionInfo) -> Result<(), Failure> {
     }
 }
 
-fn extract_answer(messages: &AssistantMessages, baseline: &Baseline) -> Result<String, Failure> {
+fn extract_answer(messages: &AssistantMessages, baseline: &Baseline) -> Result<Answer, Failure> {
     let new_messages: Vec<&AssistantMessage> = messages
         .data
         .iter()
@@ -627,7 +738,10 @@ fn extract_answer(messages: &AssistantMessages, baseline: &Baseline) -> Result<S
     if text.trim().is_empty() {
         Err(Failure::EmptyAnswer)
     } else {
-        Ok(text)
+        Ok(Answer {
+            text,
+            model: message.model.as_ref().map(WireModelRef::model_ref),
+        })
     }
 }
 
@@ -636,7 +750,7 @@ fn ask_session(
     session: &SessionId,
     prompt: &str,
     request: RequestContext<'_>,
-) -> Result<String, Failure> {
+) -> Result<Answer, Failure> {
     request.remaining()?;
     let service = agent.service(request)?;
     let gate = request.prompt_gate();
@@ -682,7 +796,7 @@ impl Agent for OpenCodeAgent {
         session: &SessionId,
         prompt: &str,
         request: RequestContext<'_>,
-    ) -> Result<String, Failure> {
+    ) -> Result<Answer, Failure> {
         ask_session(self, session, prompt, request)
     }
 

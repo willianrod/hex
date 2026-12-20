@@ -880,6 +880,108 @@ fn the_meeting_summary_model_is_picked_from_opencode_s_models() {
     assert!(texts(&rt).iter().any(|text| text == "claude-sonnet-4-5"));
 }
 
+/// Labs › Meeting research's Meetings › Settings rows: pin or clear a
+/// research workspace, pick or clear a research model, and keep the summary
+/// model setting separate.
+#[test]
+fn the_research_workspace_and_model_rows_use_the_meeting_settings_controls() {
+    let size = (980.0, 2400.0);
+    let mut rt = runtime("meetings-research-settings", true, size);
+    assert!(rt.find("meeting-research-workspace").is_some());
+    assert!(rt.find("meeting-research-model").is_some());
+    assert!(super::super::platform_settings::research_model_shown(
+        &rt.state
+    ));
+    assert_eq!(
+        rt.state.settings.meetings.research_workspace.as_deref(),
+        Some(std::path::Path::new("~/Documents/Research"))
+    );
+    assert_eq!(
+        rt.state.settings.meetings.research_model.as_deref(),
+        Some("anthropic/claude-sonnet-4-5")
+    );
+    assert_eq!(
+        crate::rune_ui::accessibility_tests::node(&rt, "choose-research-workspace")["name"]
+            .as_str(),
+        Some("~/Documents/Research")
+    );
+    tap(&mut rt, "choose-research-workspace");
+    assert!(
+        asked(&rt).contains(&PlatformRequest::Meeting(
+            MeetingRequest::ChooseResearchWorkspace
+        )),
+        "the folder control asks the host for the research workspace picker"
+    );
+    tap(&mut rt, "clear-research-workspace");
+    assert_eq!(rt.state.settings.meetings.research_workspace, None);
+    assert!(
+        rt.find("clear-research-workspace").is_none(),
+        "clearing removes the Clear action and restores follow-active"
+    );
+    assert!(
+        texts(&rt).iter().any(|text| text == "Choose folder…"),
+        "the unset folder control offers choosing one"
+    );
+    assert!(
+        texts(&rt)
+            .iter()
+            .any(|text| text == "Follows your most recently active OpenCode workspace when unset")
+    );
+
+    rt.state.models.open_picker();
+    rt.invalidate();
+    settle(&mut rt);
+    tap(&mut rt, "model-picker-option-3");
+    assert_eq!(
+        rt.state.settings.meetings.research_model.as_deref(),
+        Some("openai/gpt-5")
+    );
+    assert_eq!(
+        rt.state.settings.meetings.opencode_model, None,
+        "choosing a research model leaves the meeting summary model alone"
+    );
+    assert!(rt.find("thinking").is_none(), "research has no thinking");
+    tap(&mut rt, "model-value");
+    assert!(rt.state.models.picker.is_open());
+    tap(&mut rt, "model-picker-option-0");
+    assert_eq!(rt.state.settings.meetings.research_model, None);
+    assert!(
+        texts(&rt)
+            .iter()
+            .any(|text| text == "OpenCode's default model")
+    );
+
+    // A malformed saved model stays visible with the correction hint.
+    rt.state.settings.meetings.research_model = Some("not-a-model".into());
+    refresh(&mut rt);
+    assert!(
+        texts(&rt).iter().any(|text| text
+            == "Write it as provider/model, such as openai/gpt-5.4-mini. Until then, Hex uses OpenCode's default model")
+    );
+
+    rt.state.platform.research_workspace_error = Some("folder unavailable".into());
+    refresh(&mut rt);
+    assert!(rt.find("meeting-research-workspace-error").is_some());
+
+    rt.state.settings.labs.meeting_research = false;
+    refresh(&mut rt);
+    assert!(rt.find("meeting-research-workspace").is_none());
+    assert!(rt.find("meeting-research-model").is_none());
+
+    let mut off = runtime("meetings-settings", true, size);
+    assert!(off.find("meeting-research-workspace").is_none());
+    assert!(off.find("meeting-research-model").is_none());
+    off.update(|ui, _| ui.settings.labs.meeting_research = true);
+    refresh(&mut off);
+    assert!(off.find("meeting-research-workspace").is_some());
+    assert!(off.find("meeting-research-model").is_some());
+    assert_eq!(
+        crate::rune_ui::accessibility_tests::node(&off, "choose-research-workspace")["name"]
+            .as_str(),
+        Some("Choose folder…")
+    );
+}
+
 /// The cancel shortcut's row shows only in Toggle; its default, Escape,
 /// can't be recorded (Escape ends the recorder), so restoring puts it back.
 #[test]
@@ -2691,6 +2793,7 @@ fn platform_goldens() {
         check_golden("meetings-calendar", dark, (980.0, 1800.0));
         check_golden("meetings-summary-model", dark, (980.0, 1800.0));
         check_golden("meetings-summary-model-not-running", dark, (980.0, 1800.0));
+        check_golden("meetings-research-settings", dark, (980.0, 1800.0));
         for scene in [
             "mac-settings",
             "mac-input-source-models",

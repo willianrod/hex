@@ -39,21 +39,28 @@ pub(crate) enum OpenCodeFeature {
     Transformation,
     /// Meetings › Settings › Summaries' model picker.
     MeetingSummary,
+    /// Meetings › Settings › Research's model picker.
+    MeetingResearch,
 }
 
 pub(crate) fn opencode_unavailable_copy(
     state: &ModelCatalogState,
     feature: OpenCodeFeature,
 ) -> Option<OpenCodeUnavailableCopy> {
-    let meeting = matches!(feature, OpenCodeFeature::MeetingSummary);
     match state {
         ModelCatalogState::Loading => Some(OpenCodeUnavailableCopy {
             reason: tr("Checking for OpenCode"),
             title: tr("Checking for OpenCode"),
-            description: if meeting {
-                tr("Summary models show once Hex connects to OpenCode.")
-            } else {
-                tr("OpenCode transformation will be available after Hex connects to OpenCode.")
+            description: match feature {
+                OpenCodeFeature::MeetingSummary => {
+                    tr("Summary models show once Hex connects to OpenCode.")
+                }
+                OpenCodeFeature::MeetingResearch => {
+                    tr("Research models show once Hex connects to OpenCode.")
+                }
+                OpenCodeFeature::Transformation => {
+                    tr("OpenCode transformation will be available after Hex connects to OpenCode.")
+                }
             },
             error: None,
             can_retry: false,
@@ -63,10 +70,16 @@ pub(crate) fn opencode_unavailable_copy(
         ModelCatalogState::NotRunning => Some(OpenCodeUnavailableCopy {
             reason: tr("OpenCode isn't running"),
             title: tr("OpenCode isn't running"),
-            description: if meeting {
-                tr("Start OpenCode to choose a summary model. Hex keeps the saved one.")
-            } else {
-                tr("Install or start OpenCode to transform dictated text.")
+            description: match feature {
+                OpenCodeFeature::MeetingSummary => {
+                    tr("Start OpenCode to choose a summary model. Hex keeps the saved one.")
+                }
+                OpenCodeFeature::MeetingResearch => {
+                    tr("Start OpenCode to choose a research model. Hex keeps the saved one.")
+                }
+                OpenCodeFeature::Transformation => {
+                    tr("Install or start OpenCode to transform dictated text.")
+                }
             },
             error: None,
             can_retry: true,
@@ -362,6 +375,15 @@ mod tests {
         assert!(!loading.can_retry);
         assert!(!loading.can_open_setup);
 
+        let research = opencode_unavailable_copy(
+            &ModelCatalogState::NotRunning,
+            OpenCodeFeature::MeetingResearch,
+        )
+        .unwrap();
+        assert_eq!(
+            research.description,
+            "Start OpenCode to choose a research model. Hex keeps the saved one."
+        );
         let missing = opencode_unavailable_copy(
             &ModelCatalogState::NotRunning,
             OpenCodeFeature::Transformation,

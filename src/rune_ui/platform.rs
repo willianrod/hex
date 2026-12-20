@@ -357,6 +357,8 @@ pub(super) struct PlatformState {
     pub(super) notes: NotesAvailability,
     /// A meeting folder that could not be revealed or chosen.
     pub(super) meeting_folder_error: Option<String>,
+    /// A research workspace folder that could not be chosen.
+    pub(super) research_workspace_error: Option<String>,
     /// The Calendar card's access, calendars, and next meetings.
     pub(super) calendar: CalendarView,
     /// The tour's relaunch failed; the person must reopen Hex.
@@ -479,6 +481,7 @@ impl PlatformState {
             hex_microphone: None,
             notes: NotesAvailability::Available,
             meeting_folder_error: None,
+            research_workspace_error: None,
             calendar: CalendarView::default(),
             relaunch_failed: false,
             paste: None,
@@ -701,6 +704,8 @@ pub(super) enum MeetingRequest {
     Reveal(crate::meeting::RevealTarget),
     RevealFolder,
     ChooseFolder,
+    /// Open the folder picker for the pinned research workspace.
+    ChooseResearchWorkspace,
 }
 
 #[derive(Clone, Debug, PartialEq)]

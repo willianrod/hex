@@ -140,6 +140,7 @@ fn a_long_answer_scrolls_inside_a_bounded_card_in_every_corner() {
                 question: Some("What is the full plan?".into()),
                 status: CardStatus::Complete {
                     answer: answer.clone(),
+                    model: None,
                 },
             }));
         });
@@ -269,6 +270,7 @@ fn card_header_falls_back_to_neutral_research_for_every_state() {
             question: None,
             status: CardStatus::Complete {
                 answer: "The answer.".into(),
+                model: None,
             },
         }));
     });
@@ -294,6 +296,7 @@ fn card_header_falls_back_to_neutral_research_for_every_state() {
             question: Some("What is the plan?".into()),
             status: CardStatus::Complete {
                 answer: "The answer.".into(),
+                model: None,
             },
         }));
     });
@@ -345,6 +348,7 @@ fn old_card_callbacks_are_ignored_after_stopping_or_leaving_recording() {
                 question: Some("Late".into()),
                 status: CardStatus::Complete {
                     answer: "Stale answer".into(),
+                    model: None,
                 },
             }),
         }));
@@ -402,6 +406,7 @@ fn research_card_and_work_survive_call_ended_hide_and_keep_recording() {
                 question: Some("Still recording?".into()),
                 status: CardStatus::Complete {
                     answer: "Yes, still here.".into(),
+                    model: None,
                 },
             }),
         }));
@@ -462,6 +467,7 @@ fn close_and_new_trigger_reject_stale_completion_updates() {
                 question: Some("Old".into()),
                 status: CardStatus::Complete {
                     answer: "Too late".into(),
+                    model: None,
                 },
             }),
         }));
@@ -484,6 +490,7 @@ fn close_and_new_trigger_reject_stale_completion_updates() {
                 question: Some("Old".into()),
                 status: CardStatus::Complete {
                     answer: "Stale".into(),
+                    model: None,
                 },
             }),
         }));
@@ -755,6 +762,7 @@ fn long_question_and_answer_tokens_wrap_inside_the_card_in_every_corner() {
                 question: Some(question.into()),
                 status: CardStatus::Complete {
                     answer: answer.clone(),
+                    model: None,
                 },
             }));
         });
@@ -934,6 +942,7 @@ fn every_lab_window_fits_a_768_point_work_area_in_every_corner() {
                 question: Some("What is the full plan?".into()),
                 status: CardStatus::Complete {
                     answer: answer.clone(),
+                    model: None,
                 },
             }));
         });

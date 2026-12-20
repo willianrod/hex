@@ -1141,6 +1141,16 @@ pub(super) const KEYS: &[Key] = &[
         Kind::Path,
         "Folder for meeting Markdown; none uses ~/Documents/Hex Meetings",
     ),
+    optional(
+        "meetings.research_workspace",
+        Kind::Path,
+        "Labs: folder research sessions use; none follows the most recently active OpenCode workspace (macOS, developer builds)",
+    ),
+    optional(
+        "meetings.research_model",
+        Kind::Text,
+        "Labs: the OpenCode provider/model research sessions use; none uses OpenCode's default model (macOS, developer builds)",
+    ),
     key(
         "meetings.summaries",
         SUMMARIES,

@@ -38,7 +38,8 @@ fn controller_creates_one_session_reuses_it_and_shows_answers() {
         Some(Card {
             question: Some("at the billing decision".into()),
             status: CardStatus::Complete {
-                answer: "First answer.".into()
+                answer: "First answer.".into(),
+                model: None,
             },
         })
     );
@@ -71,7 +72,7 @@ fn controller_creates_one_session_reuses_it_and_shows_answers() {
             matches!(
                 card,
                 Some(Card {
-                    status: CardStatus::Complete { answer },
+                    status: CardStatus::Complete { answer, .. },
                     ..
                 }) if answer == "Second answer."
             )
@@ -86,6 +87,86 @@ fn controller_creates_one_session_reuses_it_and_shows_answers() {
     assert_eq!(asks[0].0, asks[1].0, "the session is reused");
     assert_eq!(agent.created().len(), 1, "only one session is created");
     assert!(!controller.observe("m", &entries, &meta, t0));
+}
+
+#[test]
+fn controller_keeps_the_answering_model_on_the_completed_card() {
+    let _lab = LabGuard::enable();
+    let cards = Cards::default();
+    let sink = cards.clone();
+    let model = ModelRef {
+        provider: "anthropic".into(),
+        id: "claude-sonnet-4-5".into(),
+    };
+    let agent = Arc::new(
+        FakeAgent::default()
+            .with_asks([Ask::Reply("Question: What is next?\nThe answer.")])
+            .with_answer_model(Some(model.clone())),
+    );
+    let controller = Controller::new(agent, Arc::new(move |card| sink.push(card)));
+    let meta = metadata();
+    let entries = vec![mic(0, 1_000, "let me take a look")];
+    controller.prime("m", &[]);
+    controller.observe("m", &entries, &meta, Instant::now());
+    let completed = cards
+        .wait_for(Duration::from_secs(2), |card| {
+            matches!(
+                card,
+                Some(Card {
+                    status: CardStatus::Complete { .. },
+                    ..
+                })
+            )
+        })
+        .expect("completed card");
+    assert_eq!(
+        completed,
+        Some(Card {
+            question: Some("What is next?".into()),
+            status: CardStatus::Complete {
+                answer: "The answer.".into(),
+                model: Some(model),
+            },
+        })
+    );
+}
+
+#[test]
+fn workspace_and_model_failures_reach_the_card() {
+    let _lab = LabGuard::enable();
+    for (create, ask, expected) in [
+        (
+            Err(Failure::WorkspaceUnavailable),
+            Ask::Reply("Question: unused\nUnused."),
+            Failure::WorkspaceUnavailable,
+        ),
+        (
+            Ok("ses_test".into()),
+            Ask::Fail(Failure::ModelFailed),
+            Failure::ModelFailed,
+        ),
+    ] {
+        let cards = Cards::default();
+        let sink = cards.clone();
+        let agent = Arc::new(FakeAgent::default().with_creates([create]).with_asks([ask]));
+        let controller = Controller::new(agent, Arc::new(move |card| sink.push(card)));
+        let meta = metadata();
+        let entries = vec![mic(0, 1_000, "let me take a look")];
+        controller.prime("m", &[]);
+        controller.observe("m", &entries, &meta, Instant::now());
+        let failed = cards
+            .wait_for(Duration::from_secs(2), |card| {
+                matches!(
+                    card,
+                    Some(Card {
+                        status: CardStatus::Failed(_),
+                        ..
+                    })
+                )
+            })
+            .expect("failure card");
+        assert_eq!(failed.unwrap().status, CardStatus::Failed(expected));
+    }
 }
 
 #[test]
@@ -120,7 +201,7 @@ fn a_new_trigger_cancels_the_old_request_and_replaces_the_card() {
             matches!(
                 card,
                 Some(Card {
-                    status: CardStatus::Complete { answer },
+                    status: CardStatus::Complete { answer, .. },
                     ..
                 }) if answer == "Second answer."
             )
@@ -223,7 +304,7 @@ fn failures_flow_to_the_card_and_session_loss_recreates_the_session() {
             matches!(
                 card,
                 Some(Card {
-                    status: CardStatus::Complete { answer },
+                    status: CardStatus::Complete { answer, .. },
                     ..
                 }) if answer == "Fresh answer."
             )
@@ -341,7 +422,7 @@ fn create_failure_and_meeting_change_and_stop_clear_the_card() {
             matches!(
                 card,
                 Some(Card {
-                    status: CardStatus::Complete { answer },
+                    status: CardStatus::Complete { answer, .. },
                     ..
                 }) if answer == "Ready answer."
             )
@@ -480,7 +561,10 @@ fn lab_off_and_meeting_change_invalidate_late_finish_results() {
                 meeting_id: "m".into(),
             },
             Some(&session("ses_test")),
-            Ok("Question: stale\nStale answer."),
+            Ok(&Answer {
+                text: "Question: stale\nStale answer.".into(),
+                model: None,
+            }),
         );
         assert_eq!(
             cards.all(),
@@ -530,7 +614,7 @@ fn interrupt_session_not_found_forgets_the_session_for_a_later_trigger() {
             matches!(
                 card,
                 Some(Card {
-                    status: CardStatus::Complete { answer },
+                    status: CardStatus::Complete { answer, .. },
                     ..
                 }) if answer == "Fresh answer."
             )
@@ -578,7 +662,7 @@ fn closing_cancels_the_request_and_keeps_the_meeting_session_for_a_later_trigger
             matches!(
                 card,
                 Some(Card {
-                    status: CardStatus::Complete { answer },
+                    status: CardStatus::Complete { answer, .. },
                     ..
                 }) if answer == "Later answer."
             )
