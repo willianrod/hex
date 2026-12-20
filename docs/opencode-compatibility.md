@@ -152,8 +152,9 @@ authenticated HTTP transport above, never starting or probing anything:
   and never sends tool names, inputs, payloads, or logs to the card. A message
   with `error` or `finish: "error"` maps to a model failure, and an empty final
   answer maps to no answer. The final assistant message's `model`
-  `Model.Ref` is reported as the answering model reference, ready for a later
-  Save.
+  `Model.Ref` is reported as the answering model reference; Save records it
+  with the question, answer, sources, timestamp, and research session id in the
+  meeting manifest's additive `saved_research` list.
 - The reply prompt asks for a `Question: <question>` first line and, when
   sources were used, a trailing `Sources:` list of `- <Service>: <Title> —
   <link>` lines. Hex parses that list into structured research sources

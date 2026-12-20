@@ -480,7 +480,7 @@ pub(super) fn persist_warning(
     }
     let previous = manifest.microphone.warning;
     manifest.microphone.warning = warning;
-    if let Err(error) = super::write_manifest(directory, manifest) {
+    if let Err(error) = super::write_recording_manifest(directory, manifest) {
         manifest.microphone.warning = previous;
         tracing::warn!(%error, meeting = manifest.id, "could not record the microphone warning");
     }

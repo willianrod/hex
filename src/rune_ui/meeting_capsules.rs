@@ -3348,8 +3348,9 @@ mod tests {
         assert!(misses.is_empty(), "{}", misses.join("\n"));
     }
     /// The recording pill with the research card in its working, failed,
-    /// long-answer/scroll, and no-question fallback states, light and dark.
-    /// `HEX_UPDATE_GOLDENS=1` rewrites these goldens like other scenes.
+    /// long-answer/scroll, no-question fallback, saved, and save-failed
+    /// states, light and dark. `HEX_UPDATE_GOLDENS=1` rewrites these goldens
+    /// like other scenes.
     #[test]
     #[cfg_attr(not(target_os = "linux"), ignore = "goldens are checked on Linux")]
     fn research_card_goldens() {
@@ -3374,6 +3375,7 @@ mod tests {
                     sources: Vec::new(),
                     model: None,
                 },
+                crate::meeting::research::SaveState::Ready,
             ),
             (
                 "research-working",
@@ -3382,6 +3384,7 @@ mod tests {
                     progress: Default::default(),
                     answer: String::new(),
                 },
+                crate::meeting::research::SaveState::Ready,
             ),
             (
                 "research-failed",
@@ -3389,6 +3392,7 @@ mod tests {
                 crate::meeting::research::CardStatus::Failed(
                     crate::meeting::research::Failure::NotRunning,
                 ),
+                crate::meeting::research::SaveState::Ready,
             ),
             (
                 "research-long",
@@ -3398,6 +3402,7 @@ mod tests {
                     sources: Vec::new(),
                     model: None,
                 },
+                crate::meeting::research::SaveState::Ready,
             ),
             (
                 "research-no-question",
@@ -3406,6 +3411,7 @@ mod tests {
                     progress: Default::default(),
                     answer: String::new(),
                 },
+                crate::meeting::research::SaveState::Ready,
             ),
             (
                 "research-streaming",
@@ -3414,6 +3420,7 @@ mod tests {
                     progress: crate::meeting::research::Progress::SearchingWeb,
                     answer: "We compared the two plans and".into(),
                 },
+                crate::meeting::research::SaveState::Ready,
             ),
             (
                 "research-sources",
@@ -3434,6 +3441,27 @@ mod tests {
                         },
                     ],
                 },
+                crate::meeting::research::SaveState::Ready,
+            ),
+            (
+                "research-saved",
+                Some("What did we decide about pricing?"),
+                crate::meeting::research::CardStatus::Complete {
+                    answer: "We chose the annual plan.".into(),
+                    sources: Vec::new(),
+                    model: None,
+                },
+                crate::meeting::research::SaveState::Saved,
+            ),
+            (
+                "research-save-failed",
+                Some("What did we decide about pricing?"),
+                crate::meeting::research::CardStatus::Complete {
+                    answer: "We chose the annual plan.".into(),
+                    sources: Vec::new(),
+                    model: None,
+                },
+                crate::meeting::research::SaveState::Failed,
             ),
         ];
         let mut misses = Vec::new();
@@ -3446,16 +3474,21 @@ mod tests {
         );
         for dark in [false, true] {
             let theme = if dark { "dark" } else { "light" };
-            for (name, question, status) in &cases {
+            for (name, question, status, save) in &cases {
                 let file = format!("meeting-capsule-{name}-{theme}");
                 let path = folder.join(format!("{file}.png"));
                 let (mut rt, _, _) = runtime(live_recording("fixture"), false, dark, size);
                 let question = (*question).map(str::to_owned);
                 let status = crate::meeting::research::CardStatus::clone(status);
+                let save = *save;
                 rt.update(move |c, _| {
                     fixture_scope(c);
-                    c.research
-                        .set_card(Some(crate::meeting::research::Card { question, status }));
+                    c.research.set_meeting_id(Some("fixture"));
+                    c.research.set_card(Some(crate::meeting::research::Card {
+                        question,
+                        status,
+                        save,
+                    }));
                 });
                 let (w, h, pixels) = render(&gpu, &mut rt, size);
                 if let Err(miss) =

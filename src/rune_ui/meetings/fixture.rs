@@ -2,7 +2,9 @@
 //! without, and one that failed, plus variants with more call services and
 //! live chapters.
 
-use super::{Chapter, Meeting, MeetingsPane, Status, Transcript, Turn, transcript_markdown};
+use super::{
+    Chapter, Meeting, MeetingsPane, SavedResearch, Status, Transcript, Turn, transcript_markdown,
+};
 
 impl MeetingsPane {
     /// One recording, one with notes, one without, and one that failed.
@@ -96,6 +98,7 @@ impl MeetingsPane {
             microphone_warning: None,
             transcript: Transcript::loaded(Vec::new()),
             chapters: Vec::new().into(),
+            saved_research: Vec::new(),
             imported: false,
             kept_for: Some("7 days"),
         };
@@ -112,6 +115,17 @@ impl MeetingsPane {
         );
         live.app = Some("Zoom".into());
         live.transcript = Transcript::loaded(conversation[..6].to_vec());
+        live.saved_research = vec![SavedResearch {
+            question: Some("What did we decide about pricing?".into()),
+            answer: "We chose the annual plan, and the billing team will confirm the renewal date."
+                .into(),
+            sources: vec![crate::meeting::research::ResearchSource {
+                service: "Workspace".into(),
+                title: "docs/pricing.md".into(),
+                link: None,
+            }],
+            time: crate::desktop::i18n::clock_time(14, 12),
+        }];
         let mut notes = meeting(
             "preview-notes",
             "Arcade launch plan",
@@ -131,6 +145,35 @@ impl MeetingsPane {
         );
         notes.transcript = Transcript::loaded(conversation.clone());
         notes.tags = vec!["Anomaly Arcade".into(), "Kickoff".into()];
+        notes.saved_research = vec![
+            SavedResearch {
+                question: Some("Which launch plan did we choose?".into()),
+                answer: "The annual plan for Anomaly Arcade, with the billing team confirming the renewal date.".into(),
+                sources: vec![
+                    crate::meeting::research::ResearchSource {
+                        service: "Confluence".into(),
+                        title: "Launch plan".into(),
+                        link: Some("https://example.com/launch".into()),
+                    },
+                    crate::meeting::research::ResearchSource {
+                        service: "Workspace".into(),
+                        title: "docs/launch.md".into(),
+                        link: None,
+                    },
+                ],
+                time: crate::desktop::i18n::clock_time(11, 20),
+            },
+            SavedResearch {
+                question: Some("Who owns the billing handoff?".into()),
+                answer: "The billing team will confirm the renewal date before launch.".into(),
+                sources: vec![crate::meeting::research::ResearchSource {
+                    service: "GitHub".into(),
+                    title: "Issue #42".into(),
+                    link: Some("https://example.com/issues/42".into()),
+                }],
+                time: crate::desktop::i18n::clock_time(11, 31),
+            },
+        ];
         let mut design = meeting(
             "preview-design",
             "Design review",

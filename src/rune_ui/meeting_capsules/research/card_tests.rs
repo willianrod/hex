@@ -20,6 +20,7 @@ fn element(rt: &Runtime<Capsule>, key: &str) -> rune::ElementInfo {
 
 fn working(progress: Progress, answer: &str) -> Card {
     Card {
+        save: crate::meeting::research::SaveState::Ready,
         question: Some("What did we decide?".into()),
         status: CardStatus::Working {
             progress,
@@ -103,6 +104,7 @@ fn sources_render_compactly_and_links_open_only_on_click_through_the_browser_pat
     let (mut rt, _, _) = runtime(live_recording(), false, true, research_size());
     rt.update(|capsule, _| {
         capsule.research.set_card(Some(Card {
+            save: crate::meeting::research::SaveState::Ready,
             question: Some("Where is the plan?".into()),
             status: CardStatus::Complete {
                 answer: "In Confluence.".into(),
@@ -157,6 +159,7 @@ fn sources_render_compactly_and_links_open_only_on_click_through_the_browser_pat
     // No sources omits the section entirely.
     rt.update(|capsule, _| {
         capsule.research.set_card(Some(Card {
+            save: crate::meeting::research::SaveState::Ready,
             question: Some("Empty?".into()),
             status: CardStatus::Complete {
                 answer: "No sources were needed.".into(),
@@ -171,6 +174,7 @@ fn sources_render_compactly_and_links_open_only_on_click_through_the_browser_pat
     // Unparsed source text stays readable in the answer.
     rt.update(|capsule, _| {
         capsule.research.set_card(Some(Card {
+            save: crate::meeting::research::SaveState::Ready,
             question: Some("Unparsed?".into()),
             status: CardStatus::Complete {
                 answer: "The answer.\n\nSources:\n- not a source line".into(),
@@ -193,6 +197,7 @@ fn copy_is_enabled_after_completion_copies_the_readable_payload_and_shows_feedba
     let (mut rt, _, _) = runtime(live_recording(), false, true, research_size());
     rt.update(|capsule, _| {
         capsule.research.set_card(Some(Card {
+            save: crate::meeting::research::SaveState::Ready,
             question: Some("What did we decide?".into()),
             status: CardStatus::Complete {
                 answer: "We chose the annual plan.".into(),
@@ -246,6 +251,7 @@ fn copied_feedback_expires_after_copied_feedback() {
     let (mut rt, _, _) = runtime(live_recording(), false, true, research_size());
     rt.update(|capsule, _| {
         capsule.research.set_card(Some(Card {
+            save: crate::meeting::research::SaveState::Ready,
             question: Some("What did we decide?".into()),
             status: CardStatus::Complete {
                 answer: "We chose the annual plan.".into(),
@@ -282,6 +288,7 @@ fn long_answers_and_sources_scroll_in_one_bounded_body_and_follow_newest_unless_
         rt.update(move |capsule, _| {
             capsule.corner = corner;
             capsule.research.set_card(Some(Card {
+                save: crate::meeting::research::SaveState::Ready,
                 question: Some("What is the full plan?".into()),
                 status: CardStatus::Complete {
                     answer: answer.clone(),
@@ -448,6 +455,7 @@ fn long_question_clamps_to_two_lines_and_keeps_its_full_accessible_label() {
     let (mut rt, _, _) = runtime(live_recording(), false, true, research_size());
     rt.update(|capsule, _| {
         capsule.research.set_card(Some(Card {
+            save: crate::meeting::research::SaveState::Ready,
             question: Some(question.into()),
             status: CardStatus::Working {
                 progress: Default::default(),

@@ -221,6 +221,9 @@ pub(super) fn detail(ui: &Ui, p: Paint, meeting: &Meeting, layer: &mut Vec<El>) 
     if !meeting.chapters.is_empty() {
         body = body.child(chapters(p, meeting, &copied));
     }
+    if !meeting.saved_research.is_empty() {
+        body = body.child(research_section(p, meeting));
+    }
     let transcript_label = match meeting.status {
         Status::Starting | Status::Recording if !pane.stop_pending => tr("Live transcript"),
         Status::Starting | Status::Recording | Status::Transcribing => tr("Draft transcript"),
@@ -318,6 +321,131 @@ pub(super) fn chapters(p: Paint, meeting: &Meeting, copied: &dyn Fn(&str) -> boo
                     .mt(-4.0),
                 ),
         );
+    }
+    list
+}
+
+/// Saved research in the meeting's detail, in trigger order: each entry's
+/// question, time, answer, and any source links, opening only on click.
+pub(super) fn research_section(p: Paint, meeting: &Meeting) -> El {
+    let mut list = col().key("research").gap(12.0).pb(16.0).child(body_heading(
+        p,
+        "research-label",
+        tr("Research"),
+    ));
+    for (index, entry) in meeting.saved_research.iter().enumerate() {
+        let question = entry
+            .question
+            .as_deref()
+            .map(str::trim)
+            .filter(|question| !question.is_empty())
+            .unwrap_or_else(|| tr("Research"));
+        let mut item = col()
+            .key(format!("research-entry{index}"))
+            .gap(4.0)
+            .child(
+                row()
+                    .key("research-entry-head")
+                    .w_full()
+                    .gap(8.0)
+                    .items_start()
+                    .child(
+                        text(question.to_owned())
+                            .key(format!("research-question-{index}"))
+                            .font(p.k.ty.body_medium)
+                            .color(p.text())
+                            .wrap()
+                            .grow(1.0)
+                            .shrink()
+                            .min_w(0.0),
+                    )
+                    .child(
+                        text(entry.time.clone())
+                            .key(format!("research-time-{index}"))
+                            .font(p.tabular(p.meta()))
+                            .color(p.muted()),
+                    ),
+            )
+            .child(
+                text(entry.answer.trim().to_owned())
+                    .key(format!("research-answer-{index}"))
+                    .font(p.k.ty.body)
+                    .color(p.text())
+                    .wrap(),
+            );
+        if !entry.sources.is_empty() {
+            item = item.child(research_sources(p, index, &entry.sources));
+        }
+        list = list.child(item);
+    }
+    list
+}
+
+fn research_sources(
+    p: Paint,
+    entry_index: usize,
+    sources: &[crate::meeting::research::ResearchSource],
+) -> El {
+    let mut list = col()
+        .key(format!("research-entry{entry_index}-sources"))
+        .gap(2.0)
+        .child(
+            text(tr("Sources"))
+                .key(format!("research-sources-label-{entry_index}"))
+                .font(p.k.ty.small_medium)
+                .color(p.muted()),
+        );
+    for (source_index, source) in sources.iter().enumerate() {
+        let label = source.label();
+        let linked = source.link.is_some();
+        let mut row = row()
+            .key(format!("research-entry{entry_index}-source-{source_index}"))
+            .w_full()
+            .min_h(METRICS.row_h_compact)
+            .gap(4.0)
+            .px(4.0)
+            .radius(p.k.radius.sm)
+            .center_y();
+        let label_el = text(label.clone())
+            .key(format!(
+                "research-entry{entry_index}-source-label-{source_index}"
+            ))
+            .font(p.description())
+            .color(p.text())
+            .wrap_anywhere()
+            .grow(1.0)
+            .shrink()
+            .min_w(0.0);
+        let label_el = if linked {
+            label_el.a11y_hidden()
+        } else {
+            label_el
+        };
+        if let Some(link) = source.link.clone() {
+            row = row
+                .role("link")
+                .label(tr_fill("Open {} in browser", &label))
+                .focusable(true)
+                .focus_ring(2., -2., p.k.c.border_focus)
+                .cursor(rune::Cursor::Pointer)
+                .hover(p.k.c.hover)
+                .press(p.k.c.pressed)
+                .on_press(move |_ui: &mut Ui, tx: &mut Tx| {
+                    let _ = tx.open_url(&link);
+                });
+        }
+        row = row.child(label_el);
+        if linked {
+            row = row.child(
+                rune::icon(&rune_theme_opencode::icons::OUTLINE_ARROW_UP_RIGHT, 12.0)
+                    .key(format!(
+                        "research-entry{entry_index}-source-cue-{source_index}"
+                    ))
+                    .color(p.muted())
+                    .a11y_hidden(),
+            );
+        }
+        list = list.child(row);
     }
     list
 }

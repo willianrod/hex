@@ -13,6 +13,7 @@ fn capsule_keys_are_macos_dev_capable_and_escape_is_inert_while_off() {
     rt.on_key = Some(super::overlay_key);
     rt.update(|capsule, _| {
         capsule.research.set_card(Some(Card {
+            save: crate::meeting::research::SaveState::Ready,
             question: Some("Stay open?".into()),
             status: working(),
         }));
@@ -64,6 +65,7 @@ fn escape_closes_the_card_from_the_call_ended_notice_too() {
         assert!(capsule.apply_research_card(&CardUpdate {
             generation,
             card: Some(Card {
+                save: crate::meeting::research::SaveState::Ready,
                 question: Some("Call ended?".into()),
                 status: working(),
             }),
@@ -130,6 +132,7 @@ fn research_card_is_visible_without_the_recording_indicator() {
     rt.update(|capsule, _| {
         capsule.card_only = true;
         capsule.research.set_card(Some(Card {
+            save: crate::meeting::research::SaveState::Ready,
             question: Some("Visible without indicator?".into()),
             status: working(),
         }));
@@ -147,6 +150,7 @@ fn escape_research_closes_card_after_lab_enabled_following_launch() {
     let (mut rt, _, _) = runtime(live_recording(), false, true, research_size());
     rt.update(|capsule, _| {
         capsule.research.set_card(Some(Card {
+            save: crate::meeting::research::SaveState::Ready,
             question: Some("Host escape?".into()),
             status: working(),
         }));

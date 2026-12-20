@@ -61,6 +61,16 @@ impl Status {
     }
 }
 
+/// One saved research entry shown in a meeting's Research section.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct SavedResearch {
+    pub(super) question: Option<String>,
+    pub(super) answer: String,
+    pub(super) sources: Vec<crate::meeting::research::ResearchSource>,
+    /// The local display time of the saved answer, already formatted.
+    pub(super) time: String,
+}
+
 /// One speaker turn. `mine` is the microphone side ("You").
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct Turn {
@@ -176,6 +186,8 @@ pub(super) struct Meeting {
     pub(super) microphone_warning: Option<crate::meeting::TrackWarning>,
     pub(super) transcript: Transcript,
     pub(super) chapters: std::sync::Arc<[Chapter]>,
+    /// Completed research the user saved during or after the meeting.
+    pub(super) saved_research: Vec<SavedResearch>,
     /// Imported from an audio file (Labs › Import audio): its one track is
     /// labelled Speaker.
     pub(super) imported: bool,

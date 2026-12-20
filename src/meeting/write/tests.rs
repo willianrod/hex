@@ -5,7 +5,9 @@ use std::sync::{Arc, Barrier};
 use std::thread;
 
 use super::*;
-use crate::meeting::{MeetingNotes, MeetingStatus, file_sha256, notes, notes_file, text_sha256};
+use crate::meeting::{
+    MeetingNotes, MeetingStatus, file_sha256, notes, notes_file, text_sha256, write_manifest,
+};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) enum Window {

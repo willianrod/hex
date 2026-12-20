@@ -61,6 +61,25 @@ impl State {
         lab_enabled() && self.card().is_some()
     }
 
+    /// Whether the card belongs to a known meeting record, so Save can write.
+    pub(super) fn has_meeting(&self) -> bool {
+        self.lock().meeting_id.is_some()
+    }
+
+    /// Whether the visible card is complete, unsaved, and tied to a meeting.
+    pub(super) fn savable(&self) -> bool {
+        let shared = self.lock();
+        shared.meeting_id.is_some()
+            && shared
+                .card
+                .as_ref()
+                .is_some_and(crate::meeting::research::Card::can_save)
+    }
+
+    pub(super) fn controller(&self) -> Option<Controller> {
+        self.lock().controller.clone()
+    }
+
     /// Whether the card's Copy action just showed its feedback.
     pub(super) fn copied(&self) -> bool {
         self.lock()
@@ -144,6 +163,11 @@ impl State {
     }
 
     #[cfg(test)]
+    pub(super) fn set_meeting_id(&self, id: Option<&str>) {
+        self.lock().meeting_id = id.map(str::to_owned);
+    }
+
+    #[cfg(test)]
     pub(super) fn has_controller(&self) -> bool {
         self.lock().controller.is_some()
     }
@@ -204,6 +228,28 @@ impl Capsule {
         tx.copy(text);
         self.research.mark_copied();
         tx.wake_after(COPIED_FEEDBACK);
+    }
+
+    /// Saves the completed card into its meeting record off the UI thread.
+    /// Inert while the lab is off, the card is incomplete or already saved,
+    /// or no meeting is known.
+    pub(super) fn save_research(&mut self, tx: &mut Tx) {
+        if !lab_enabled() || !self.research.savable() {
+            return;
+        }
+        let Some(controller) = self.research.controller() else {
+            return;
+        };
+        let spawned = std::thread::Builder::new()
+            .name("hex-meeting-research-save".into())
+            .spawn(move || {
+                let _ = controller.save();
+            });
+        if spawned.is_ok() {
+            self.stir(tx);
+        } else {
+            tracing::warn!("could not start research save worker");
+        }
     }
 
     /// Escape closes the card on a live recording or call-ended notice.
@@ -484,6 +530,10 @@ mod escape_tests;
 #[cfg(test)]
 #[path = "research/card_tests.rs"]
 mod card_tests;
+
+#[cfg(test)]
+#[path = "research/save_tests.rs"]
+mod save_tests;
 
 #[cfg(test)]
 #[path = "research/tests.rs"]

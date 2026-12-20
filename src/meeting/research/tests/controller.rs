@@ -36,6 +36,7 @@ fn controller_creates_one_session_reuses_it_and_shows_answers() {
     assert_eq!(
         completed,
         Some(Card {
+            save: crate::meeting::research::SaveState::Ready,
             question: Some("at the billing decision".into()),
             status: CardStatus::Complete {
                 answer: "First answer.".into(),
@@ -123,6 +124,7 @@ fn controller_keeps_the_answering_model_on_the_completed_card() {
     assert_eq!(
         completed,
         Some(Card {
+            save: crate::meeting::research::SaveState::Ready,
             question: Some("What is next?".into()),
             status: CardStatus::Complete {
                 answer: "The answer.".into(),
@@ -216,14 +218,16 @@ fn a_new_trigger_cancels_the_old_request_and_replaces_the_card() {
         card,
         Some(Card {
             question: Some(question),
-            status: CardStatus::Working { .. }
+            status: CardStatus::Working { .. },
+            save: _,
         }) if question == "at first"
     )));
     assert!(seen.iter().any(|card| matches!(
         card,
         Some(Card {
             question: Some(question),
-            status: CardStatus::Working { .. }
+            status: CardStatus::Working { .. },
+            save: _,
         }) if question == "at second"
     )));
 }

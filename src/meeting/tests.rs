@@ -175,6 +175,7 @@ fn capture_failures_are_persisted_instead_of_looking_interrupted() {
         calendar: None,
         title_source: None,
         chapters: Vec::new(),
+        saved_research: Vec::new(),
         tags: Vec::new(),
         chapters_refined: false,
         retention_applies: false,
@@ -238,6 +239,7 @@ fn mid_meeting_capture_loss_proceeds_to_transcription_when_audio_was_recorded() 
         calendar: None,
         title_source: None,
         chapters: Vec::new(),
+        saved_research: Vec::new(),
         tags: Vec::new(),
         chapters_refined: false,
         retention_applies: false,
@@ -557,7 +559,7 @@ fn chapters_extend_every_title_but_one_the_user_typed() {
     let renamed = rename_meeting(&directory, "Budget").unwrap();
     assert_eq!(renamed.title_source, Some(TitleSource::User));
     assert_eq!(display_title(&read_manifest(&directory).unwrap()), "Budget");
-    adopt_rename(&directory, &mut manifest);
+    adopt_external(&directory, &mut manifest);
     assert_eq!(manifest.title, "Budget");
     assert_eq!(manifest.title_source(), TitleSource::User);
     assert_eq!(display_title(&manifest), "Budget");
@@ -567,7 +569,7 @@ fn chapters_extend_every_title_but_one_the_user_typed() {
     generated.title = "Calendar name".into();
     generated.title_source = Some(TitleSource::Calendar);
     write_manifest(&directory, &generated).unwrap();
-    adopt_rename(&directory, &mut manifest);
+    adopt_external(&directory, &mut manifest);
     assert_eq!(manifest.title, "Budget");
     fs::remove_dir_all(base).unwrap();
 }
@@ -1108,6 +1110,7 @@ fn retention_manifest(
         calendar: None,
         title_source: None,
         chapters: Vec::new(),
+        saved_research: Vec::new(),
         tags: Vec::new(),
         chapters_refined: false,
         retention_applies: false,

@@ -6,9 +6,10 @@
 //! speech, matches the phrase on word boundaries ignoring case and
 //! punctuation, applies a cooldown, and treats trailing words in the same
 //! utterance as the explicit question. The controller owns the per-meeting
-//! session, cancels any in-flight request when a new trigger replaces it, and
-//! clears the card on close, meeting stop, lab off, and quit. Nothing here
-//! logs transcript text, questions, answers, or source links.
+//! session, cancels any in-flight request when a new trigger replaces it,
+//! saves a completed card only when the user presses Save, and clears the card
+//! on close, meeting stop, lab off, and quit. Nothing here logs transcript
+//! text, questions, answers, or source links.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -24,9 +25,10 @@ mod metadata;
 pub mod opencode;
 mod reply;
 mod request;
+mod saved;
 
 pub(crate) use card::normalized_question;
-pub use card::{Card, CardStatus, Progress, ResearchSource};
+pub use card::{Card, CardStatus, Progress, ResearchSource, SaveState};
 use context::{DEFAULT_PHRASE, build_prompt};
 use detector::Detector;
 #[cfg(test)]
@@ -36,6 +38,12 @@ pub(crate) use lifecycle::cancel_all;
 pub(crate) use lifecycle::{cancel_all_async, cancel_all_until, lab_enabled, reconcile_lab};
 pub use metadata::{MeetingMetadata, load_metadata};
 pub use request::{Answer, Deadline, Failure, ModelRef, RequestContext, SessionId};
+#[cfg(test)]
+pub(crate) use saved::save_research_in;
+pub use saved::{SaveError, SavedResearch, save_research};
+
+/// Persists one completed research entry into a meeting; injected for tests.
+pub(crate) type Saver = Arc<dyn Fn(&str, SavedResearch) -> Result<(), SaveError> + Send + Sync>;
 
 /// Minimum wait before a repeated microphone recognition of the phrase can
 /// start another research request.
@@ -220,6 +228,7 @@ struct TerminalOutcome {
 struct ControllerInner {
     agent: Arc<dyn Agent>,
     on_card: Arc<dyn Fn(CardUpdate) + Send + Sync>,
+    saver: Saver,
     state: Mutex<State>,
     /// Set when the owning recording begins stopping, so no later tick of the
     /// same controller can prime or trigger again.
@@ -611,9 +620,27 @@ pub struct Controller {
 
 impl Controller {
     pub fn new(agent: Arc<dyn Agent>, on_card: Arc<dyn Fn(CardUpdate) + Send + Sync>) -> Self {
+        Self::with_saver_inner(agent, on_card, Arc::new(save_research))
+    }
+
+    #[cfg(test)]
+    pub(crate) fn with_saver(
+        agent: Arc<dyn Agent>,
+        on_card: Arc<dyn Fn(CardUpdate) + Send + Sync>,
+        saver: Saver,
+    ) -> Self {
+        Self::with_saver_inner(agent, on_card, saver)
+    }
+
+    fn with_saver_inner(
+        agent: Arc<dyn Agent>,
+        on_card: Arc<dyn Fn(CardUpdate) + Send + Sync>,
+        saver: Saver,
+    ) -> Self {
         let inner = Arc::new(ControllerInner {
             agent,
             on_card,
+            saver,
             state: Mutex::new(State::default()),
             halted: AtomicBool::new(false),
             session_create: Mutex::new(()),

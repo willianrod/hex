@@ -84,7 +84,7 @@ pub(crate) fn finish_transcription(
     selection: &crate::transcription::models::TranscriptionSelection,
 ) -> Result<MeetingManifest> {
     let result = transcribe(directory, &mut manifest, selection, None);
-    super::keep_rename(directory, &mut manifest);
+    super::adopt_external(directory, &mut manifest);
     match result {
         Ok(()) => {
             manifest.status = MeetingStatus::Complete;

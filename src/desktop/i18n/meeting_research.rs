@@ -33,6 +33,7 @@ pub(super) const TRANSLATIONS: &[(&str, [&str; 6])] = &[
     ("The research session disappeared. Trigger research again to retry.", ["Sesja badania zniknęła. Ponownie wywołaj badanie, aby spróbować jeszcze raz.", "研究会话已消失。请再次触发研究以重试。", "リサーチセッションがなくなりました。再度リサーチを実行して再試行してください。", "Die Recherche-Sitzung ist verschwunden. Löse die Recherche erneut aus, um es noch einmal zu versuchen.", "La sesión de investigación desapareció. Vuelve a activar la investigación para reintentar.", "Сеанс дослідження зник. Знову запустіть дослідження, щоб повторити спробу."]),
     ("Couldn't verify the research session is read-only. Trigger research again to retry.", ["Nie udało się zweryfikować, że sesja badania jest tylko do odczytu. Ponownie wywołaj badanie, aby spróbować jeszcze raz.", "无法验证研究会话是否为只读。请再次触发研究以重试。", "リサーチセッションが読み取り専用であることを確認できませんでした。再度リサーチを実行して再試行してください。", "Es konnte nicht bestätigt werden, dass die Recherche-Sitzung schreibgeschützt ist. Löse die Recherche erneut aus, um es noch einmal zu versuchen.", "No se pudo verificar que la sesión de investigación sea de solo lectura. Vuelve a activar la investigación para reintentar.", "Не вдалося перевірити, що сеанс дослідження доступний лише для читання. Знову запустіть дослідження, щоб повторити спробу."]),
     ("Research was cancelled. Trigger research again to start over.", ["Badanie zostało anulowane. Ponownie wywołaj badanie, aby rozpocząć od nowa.", "研究已取消。请再次触发研究以重新开始。", "リサーチはキャンセルされました。再度リサーチを実行して最初からやり直してください。", "Die Recherche wurde abgebrochen. Löse die Recherche erneut aus, um von vorn zu beginnen.", "La investigación se canceló. Vuelve a activar la investigación para empezar de nuevo.", "Дослідження скасовано. Знову запустіть дослідження, щоб почати заново."]),
+    ("Couldn't save the research to this meeting. Try again.", ["Nie udało się zapisać badania w tym spotkaniu. Spróbuj ponownie.", "无法将研究保存到本会议。请重试。", "この会議にリサーチを保存できませんでした。もう一度お試しください。", "Die Recherche konnte nicht in dieser Besprechung gespeichert werden. Versuche es erneut.", "No se pudo guardar la investigación en esta reunión. Inténtalo de nuevo.", "Не вдалося зберегти дослідження в цій зустрічі. Спробуйте ще раз."]),
 ];
 
 pub(super) const FRENCH: &[(&str, &str)] = &[
@@ -115,6 +116,10 @@ pub(super) const FRENCH: &[(&str, &str)] = &[
     (
         "Research was cancelled. Trigger research again to start over.",
         "La recherche a été annulée. Déclenche à nouveau la recherche pour recommencer.",
+    ),
+    (
+        "Couldn't save the research to this meeting. Try again.",
+        "Impossible d’enregistrer la recherche dans cette réunion. Réessaie.",
     ),
 ];
 
@@ -199,6 +204,10 @@ pub(super) const PORTUGUESE: &[(&str, &str)] = &[
         "Research was cancelled. Trigger research again to start over.",
         "A pesquisa foi cancelada. Acione a pesquisa novamente para começar de novo.",
     ),
+    (
+        "Couldn't save the research to this meeting. Try again.",
+        "Não foi possível salvar a pesquisa nesta reunião. Tente novamente.",
+    ),
 ];
 
 pub(super) const RUSSIAN: &[(&str, &str)] = &[
@@ -278,6 +287,10 @@ pub(super) const RUSSIAN: &[(&str, &str)] = &[
     (
         "Research was cancelled. Trigger research again to start over.",
         "Исследование отменено. Снова запустите исследование, чтобы начать заново.",
+    ),
+    (
+        "Couldn't save the research to this meeting. Try again.",
+        "Не удалось сохранить исследование в этой встрече. Попробуйте снова.",
     ),
 ];
 
@@ -359,6 +372,10 @@ pub(super) const HUNGARIAN: &[(&str, &str)] = &[
         "Research was cancelled. Trigger research again to start over.",
         "A kutatás megszakadt. Indítsd újra a kutatást az elölről kezdéshez.",
     ),
+    (
+        "Couldn't save the research to this meeting. Try again.",
+        "Nem sikerült a kutatást a megbeszéléshez menteni. Próbáld újra.",
+    ),
 ];
 
 pub(super) const TURKISH: &[(&str, &str)] = &[
@@ -438,5 +455,9 @@ pub(super) const TURKISH: &[(&str, &str)] = &[
     (
         "Research was cancelled. Trigger research again to start over.",
         "Araştırma iptal edildi. Baştan başlamak için araştırmayı yeniden tetikleyin.",
+    ),
+    (
+        "Couldn't save the research to this meeting. Try again.",
+        "Araştırma bu toplantıya kaydedilemedi. Yeniden deneyin.",
     ),
 ];

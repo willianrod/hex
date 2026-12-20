@@ -7,14 +7,14 @@ use rune::{Cursor, El, ScrollSpec, Tx, col, icon, row, text};
 use rune_kit::ScrollBar as _;
 use rune_theme_opencode::icons;
 
-use super::super::super::controls::Paint;
+use super::super::super::controls::{CAPSULE, Paint};
 use super::super::Capsule;
 use super::super::metrics::{RESEARCH_ANSWER_MAX_HEIGHT, ROW_HEIGHT};
 use super::super::panel::copied_hint;
 use super::super::stack::{self, CardButtonState, CardEmphasis, HeaderWrap};
 use crate::desktop::i18n::{tr, tr_fill};
 use crate::meeting::research::{
-    CardStatus, Failure, Progress, ResearchSource, lab_enabled, normalized_question,
+    CardStatus, Failure, Progress, ResearchSource, SaveState, lab_enabled, normalized_question,
 };
 
 pub(super) fn progress_copy(progress: Progress) -> String {
@@ -70,15 +70,43 @@ pub(super) fn failure_copy(failure: Failure) -> String {
     }
 }
 
+/// The saved state's one clear, localized failure message.
+pub(super) fn save_failure_copy() -> String {
+    tr("Couldn't save the research to this meeting. Try again.").to_owned()
+}
+
+/// The Save action's localized label for its state.
+pub(super) fn save_label(state: SaveState) -> String {
+    match state {
+        SaveState::Ready | SaveState::Failed => tr("Save"),
+        SaveState::Saving => tr("Saving…"),
+        SaveState::Saved => tr("Saved"),
+    }
+    .to_owned()
+}
+
 fn close_button(p: Paint) -> El {
-    stack::card_button(
-        p,
-        "research-close",
-        tr("Close"),
-        CardEmphasis::Secondary,
-        CardButtonState::Enabled,
-        |c, tx| c.dismiss_research(tx),
-    )
+    row()
+        .key("research-close")
+        .size(24.0, 24.0)
+        .center()
+        .radius(CAPSULE.inner(CAPSULE.button_inset))
+        .hover(p.k.c.hover)
+        .press(p.k.c.pressed)
+        .role("button")
+        .label(tr("Close"))
+        .focusable(true)
+        .focus_ring(2., -2., p.k.c.border_focus)
+        .cursor(Cursor::Pointer)
+        .no_window_drag()
+        .hit()
+        .on_press(|c: &mut Capsule, tx: &mut Tx| c.dismiss_research(tx))
+        .child(
+            icon(&icons::CLOSE_SMALL, 16.0)
+                .key("research-close-icon")
+                .color(p.muted())
+                .a11y_hidden(),
+        )
 }
 
 fn copy_button(p: Paint, enabled: bool) -> El {
@@ -86,9 +114,20 @@ fn copy_button(p: Paint, enabled: bool) -> El {
         p,
         "research-copy",
         tr("Copy"),
-        CardEmphasis::Primary,
+        CardEmphasis::Secondary,
         CardButtonState::from_enabled(enabled),
         |c, tx| c.copy_research(tx),
+    )
+}
+
+fn save_button(p: Paint, label: String, enabled: bool) -> El {
+    stack::card_button(
+        p,
+        "research-save",
+        &label,
+        CardEmphasis::Primary,
+        CardButtonState::from_enabled(enabled),
+        |c, tx| c.save_research(tx),
     )
 }
 
@@ -206,6 +245,7 @@ pub(in crate::rune_ui::meeting_capsules) fn card(p: Paint, capsule: &Capsule) ->
     let shown = capsule.research.card()?;
     let copied = capsule.research.copied();
     let complete = shown.is_complete();
+    let has_meeting = capsule.research.has_meeting();
     let mut content = col().key("research-answer-content").w_full().gap(4.0);
     let (dot, scrolling) = match &shown.status {
         CardStatus::Working { progress, answer } => {
@@ -242,6 +282,22 @@ pub(in crate::rune_ui::meeting_capsules) fn card(p: Paint, capsule: &Capsule) ->
             ));
             if !sources.is_empty() {
                 content = content.child(sources_section(p, sources));
+            }
+            if shown.save == SaveState::Failed {
+                let copy = save_failure_copy();
+                content = content.child(
+                    col()
+                        .key("research-save-error")
+                        .role("status")
+                        .label(copy.clone())
+                        .child(body_text(
+                            p,
+                            "research-save-error-text",
+                            copy,
+                            p.danger(),
+                            true,
+                        )),
+                );
             }
             (p.success(), true)
         }
@@ -284,16 +340,25 @@ pub(in crate::rune_ui::meeting_capsules) fn card(p: Paint, capsule: &Capsule) ->
         .gap(8.0)
         .child(header)
         .child(body_content);
+    let (save_text, save_enabled) = match &shown.status {
+        CardStatus::Complete { .. } if has_meeting => (
+            save_label(shown.save),
+            matches!(shown.save, SaveState::Ready | SaveState::Failed),
+        ),
+        _ => (tr("Save").to_owned(), false),
+    };
     let actions = row()
         .key("research-actions")
         .w_full()
         .pt(2.0)
-        .gap(8.0)
+        .gap(4.0)
         .center_y()
         .justify_end()
+        .flex_wrap()
         .children(copied.then(|| copied_hint(p, "research-copied")))
         .child(close_button(p))
-        .child(copy_button(p, complete));
+        .child(copy_button(p, complete))
+        .child(save_button(p, save_text, save_enabled));
     let body = stack::card_body("research-card")
         .role("group")
         .label(tr("Meeting research"))
