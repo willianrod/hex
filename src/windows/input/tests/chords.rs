@@ -110,6 +110,21 @@ impl Rig {
         }
     }
 
+    /// Binds Labs › Meeting research to `research` in the installed hook.
+    fn with_research(self, research: WindowsHotkey) -> Self {
+        {
+            let mut guard = CALLBACK_STATE
+                .lock()
+                .unwrap_or_else(|error| error.into_inner());
+            let state = guard.as_mut().expect("installed");
+            state.research_state = super::super::held_shortcut::Kind::MeetingResearch
+                .new_state(Some(&research))
+                .expect("research shortcut key");
+            state.research = Some(research);
+        }
+        self
+    }
+
     fn down(&mut self, key: u16) -> Disposition {
         self.step(key, true)
     }
@@ -290,6 +305,51 @@ fn ctrl_after_alt_leaves_paste_last_to_fire_after(held_ms: u32) {
     // a chord rather than a lone Alt tap (#1254).
     assert_eq!(rig.up(VK_LMENU), Disposition::Mask);
     assert_eq!(rig.next(), None, "no dictation finishes or pastes");
+}
+
+/// Left Alt on the way to Meeting research's Ctrl+Alt+R hands the hold over:
+/// the dictation cancels (within the chord window or after it), and the
+/// research shortcut fires while a meeting actively records.
+#[test]
+fn ctrl_after_alt_hands_the_hold_over_to_meeting_research() {
+    for held_ms in [0, 2_000] {
+        let _state = state_lock();
+        let _lab = crate::meeting::research::LabGuard::enable();
+        let _recording = crate::meeting::active::test_recording();
+        let research = WindowsHotkey {
+            control: Some(ModifierSide::Either),
+            windows: None,
+            alt: Some(ModifierSide::Either),
+            shift: None,
+            key: Some("r".into()),
+        };
+        let mut rig = Rig::keyless(WindowsHotkey::default(), None, false).with_research(research);
+        assert_eq!(rig.down(VK_LMENU), Disposition::Pass);
+        assert_eq!(rig.next(), Some(HotkeyAction::Start));
+        rig.at += held_ms;
+
+        assert_eq!(rig.down(VK_LCONTROL), Disposition::Pass);
+        assert_eq!(
+            rig.next(),
+            Some(HotkeyAction::Cancel),
+            "the joining modifier hands the hold to research (held {held_ms} ms)"
+        );
+        assert!(
+            !rig.dirty(),
+            "the research shortcut's own chord must not read as a dirty press"
+        );
+
+        let r = u16::try_from(virtual_key("r").unwrap()).unwrap();
+        assert_eq!(rig.down(r), Disposition::Suppress, "Hex's research key");
+        assert_eq!(rig.next(), Some(HotkeyAction::MeetingResearch));
+        assert_eq!(rig.next(), None);
+        rig.up(r);
+        rig.up(VK_LCONTROL);
+        // The R this chord swallowed makes Alt's release mask, so the app
+        // reads a chord rather than a lone Alt tap (#1254).
+        assert_eq!(rig.up(VK_LMENU), Disposition::Mask);
+        assert_eq!(rig.next(), None, "no dictation finishes or pastes");
+    }
 }
 
 /// A modifier the chord names is part of the shortcut, in either order: it

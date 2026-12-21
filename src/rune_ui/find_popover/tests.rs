@@ -380,6 +380,31 @@ fn recorder_and_modal_keep_their_keys() {
 }
 
 #[test]
+fn windows_find_catalog_lists_meeting_research_rows() {
+    let mut rt = runtime("meetings-research-settings");
+    rt.update(|ui, _| {
+        ui.platform = platform::PlatformState::preview(platform::Capabilities::WINDOWS);
+        ui.settings.meetings.enabled = true;
+        ui.settings.labs.meeting_research = true;
+    });
+    let entries = entries(&rt.state);
+    for key in [
+        "meeting-research-phrase-row",
+        "meeting-research-shortcut",
+        "meeting-research-workspace",
+        "meeting-research-model",
+    ] {
+        assert!(
+            entries
+                .iter()
+                .any(|entry| entry.link == Link::Setting(Pane::Meetings, key)),
+            "Windows find catalog missing {key}: {:?}",
+            entries.iter().map(|entry| entry.link).collect::<Vec<_>>()
+        );
+    }
+}
+
+#[test]
 fn an_unavailable_shortcut_is_not_a_setting_hit() {
     let rt = runtime("mac-settings");
     let second = Link::Setting(Pane::General, "second-dictation-shortcut");

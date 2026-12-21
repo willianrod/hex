@@ -661,6 +661,13 @@ fn poll_millis(timeout: Duration) -> i32 {
     timeout.as_millis().clamp(1, i32::MAX as u128) as i32
 }
 
+/// A host path as an OpenCode service names it. `canonicalize` returns a
+/// verbatim path on Windows (`\\?\C:\...`), while OpenCode expects the drive
+/// form (`C:\...`); other paths pass through unchanged.
+pub(crate) fn strip_verbatim_prefix(path: &str) -> &str {
+    path.strip_prefix(r"\\?\").unwrap_or(path)
+}
+
 /// Creates Hex's OpenCode workspace on first use and returns the path
 /// OpenCode should see.
 fn host_workspace(directory: &Path) -> Result<String> {
@@ -679,11 +686,7 @@ fn host_workspace(directory: &Path) -> Result<String> {
     let directory = directory
         .to_str()
         .ok_or_else(|| eyre!("OpenCode workspace path is not valid UTF-8"))?;
-    // canonicalize returns a verbatim path on Windows; OpenCode wants the drive form.
-    Ok(directory
-        .strip_prefix(r"\\?\")
-        .unwrap_or(directory)
-        .to_owned())
+    Ok(strip_verbatim_prefix(directory).to_owned())
 }
 
 /// `closed` says the service closed cleanly, so a body without a length or
@@ -834,6 +837,15 @@ pub(crate) mod tests {
             address: loopback_address(url).unwrap(),
             password: Some("fixture-password".into()),
             wsl: None,
+        }
+    }
+
+    /// A fixture service whose registration lives in a WSL distribution's
+    /// home; `home` is where Windows reads that distribution's files.
+    pub(crate) fn wsl_fixture(url: &str, home: PathBuf, linux: &str) -> Service {
+        Service {
+            wsl: Some(WslHome::for_test(home, linux)),
+            ..fixture(url)
         }
     }
 
@@ -989,6 +1001,20 @@ pub(crate) mod tests {
         ] {
             assert_eq!(loopback_address(refused), None, "{refused}");
         }
+    }
+
+    #[test]
+    fn windows_verbatim_prefix_is_stripped_for_opencode_paths() {
+        assert_eq!(
+            strip_verbatim_prefix(r"\\?\C:\Users\user\repo"),
+            r"C:\Users\user\repo"
+        );
+        assert_eq!(strip_verbatim_prefix(r"\\?\D:\code\hex"), r"D:\code\hex");
+        assert_eq!(
+            strip_verbatim_prefix(r"C:\Users\user\repo"),
+            r"C:\Users\user\repo"
+        );
+        assert_eq!(strip_verbatim_prefix("/home/user/repo"), "/home/user/repo");
     }
 
     #[test]

@@ -432,8 +432,8 @@ pub struct LabsSettings {
     pub meeting_radar_terms: Vec<String>,
     /// While a meeting records, saying the research trigger phrase asks the
     /// running OpenCode service a read-only research question and shows the
-    /// answer on a research card beside the recording capsule (macOS
-    /// developer builds; Labs › Meeting research).
+    /// answer on a research card beside the recording capsule (macOS and
+    /// Windows developer builds; Labs › Meeting research).
     pub meeting_research: bool,
     /// `meetings.hotkey` starts a meeting recording when idle and stops the
     /// active one when recording (every OS; Labs › Meeting shortcut).

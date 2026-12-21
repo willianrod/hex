@@ -114,7 +114,7 @@ pub(crate) enum ShortcutTarget {
     /// Labs › Meeting shortcut: starts or stops recording a meeting.
     Meeting,
     /// Labs › Meeting research: starts research while a meeting records
-    /// (macOS-only; kept so the shared window compiles and previews it).
+    /// (macOS and Windows developer builds; the shared window previews it).
     MeetingResearch,
     /// Labs › Screen recording shortcut: toggles the standalone recording.
     ScreenshotRecord,

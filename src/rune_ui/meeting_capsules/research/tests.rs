@@ -6,6 +6,7 @@ use rune::Runtime;
 use super::super::metrics::{
     CARD_PAD, MENU_BAR, RESEARCH_ANSWER_MAX_HEIGHT, RESEARCH_CARD_MAX_HEIGHT,
     RESEARCH_WINDOW_EXTRA, WINDOW_MARGIN, WindowLabs, call_ended_window_size,
+    research_only_window_size,
 };
 use super::super::recording_switches;
 use super::super::tests::runtime;
@@ -921,6 +922,71 @@ fn failure_cards_fit_and_keep_close_as_the_only_action_in_every_language() {
             assert!(save.disabled, "{language} {failure:?}");
         }
     }
+}
+
+#[test]
+fn card_only_window_size_precedes_the_windows_recording_fit() {
+    let _lab = LabGuard::enable();
+    let (mut rt_state, _, _) = runtime(live_recording(), false, true, research_only_window_size());
+    rt_state.update(|capsule, _| {
+        capsule.card_only = true;
+    });
+    #[cfg(target_os = "windows")]
+    rt_state.update(|capsule, _| {
+        let mut fit = super::super::panel::WindowFit::default();
+        assert_eq!(fit.next((400.0, 500.0), true), Some((400.0, 500.0)));
+        capsule.recording_window = fit;
+    });
+    assert_eq!(rt_state.state.window_size(), research_only_window_size());
+}
+
+#[test]
+fn every_window_state_reserves_room_for_a_long_research_card() {
+    let _lab = LabGuard::enable();
+    let max = super::super::metrics::MAX_WINDOW_HEIGHT;
+    let min_stack = RESEARCH_CARD_MAX_HEIGHT + 64.0;
+    for (name, size) in [
+        ("call ended", call_ended_window_size()),
+        (
+            "automatic start",
+            super::super::metrics::auto_started_window_size(),
+        ),
+        ("reminder", super::super::metrics::reminder_window_size()),
+    ] {
+        assert!(
+            size.1 >= min_stack - 0.5,
+            "{name} window {size:?} clips the card stack"
+        );
+        assert!(
+            size.1 <= max,
+            "{name} window {size:?} exceeds MAX_WINDOW_HEIGHT"
+        );
+        assert!(
+            size.0 >= 260.0,
+            "{name} window {size:?} narrower than the card"
+        );
+    }
+    let card_only = super::super::metrics::research_only_window_size();
+    assert_eq!(card_only, (260.0, RESEARCH_CARD_MAX_HEIGHT + 8.0));
+    let labs = WindowLabs {
+        radar: false,
+        research: true,
+    };
+    for (name, base) in [
+        ("resting pill", (158.0, 44.0)),
+        ("open pill", (260.0, 184.0)),
+        ("open pill with notices", (260.0, 250.0)),
+    ] {
+        let fit = labs.fit_cards(base);
+        assert!(
+            fit.1 >= base.1 + RESEARCH_WINDOW_EXTRA - 0.5,
+            "{name} {fit:?} lost its research room"
+        );
+        assert!(fit.1 <= max, "{name} {fit:?} exceeds MAX_WINDOW_HEIGHT");
+    }
+    assert_eq!(labs.fit_cards((158.0, 44.0)).0, 260.0);
+    let inherited = labs.fit_inherited((420.0, 500.0));
+    assert_eq!(inherited, (420.0, max));
 }
 
 #[test]

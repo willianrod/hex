@@ -722,7 +722,8 @@ fn rows(ui: &Ui) -> Vec<Row> {
         rows.push(row(Feature::MeetingAudioSource, None));
         rows.push(row(Feature::StopAnyCallRecording, None));
         rows.push(row(Feature::MeetingApiStatus, None));
-        // macOS's menu bar, capsule, and Meetings pane offer the switch.
+        // The macOS and Windows menu bar, capsule, and Meetings pane offer
+        // the switches below.
         if cfg!(target_os = "macos") {
             rows.push(row(Feature::MeetingMicrophoneMute, None));
             rows.push(row(Feature::MeetingPause, None));
@@ -734,6 +735,8 @@ fn rows(ui: &Ui) -> Vec<Row> {
         }
         if cfg!(target_os = "macos") {
             rows.push(row(Feature::MeetingRadar, None));
+        }
+        if Feature::MeetingResearch.on_os(caps.os.labs()) {
             rows.push(row(Feature::MeetingResearch, None));
         }
         // macOS's status item shows the elapsed time beside the mark.

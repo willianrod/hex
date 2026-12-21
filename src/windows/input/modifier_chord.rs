@@ -106,6 +106,7 @@ impl CallbackState {
             &self.second,
             &self.model_switch,
             &self.meeting,
+            &self.research,
             &self.screen_recording,
             &self.annotate,
         ]

@@ -94,12 +94,15 @@ pub(crate) fn shortcut_rule(slot: HotkeySlot, binding: &HotkeyBinding) -> Result
         // key on macOS too.
         HotkeySlot::ModelSwitch => ShortcutTarget::ModelSwitch,
         HotkeySlot::Meeting => ShortcutTarget::Meeting,
-        #[cfg(target_os = "macos")]
-        HotkeySlot::MeetingResearch => ShortcutTarget::MeetingResearch,
-        // Meeting research is macOS-only. A saved binding meets the
-        // dictation shortcut's rules everywhere else.
-        #[cfg(not(target_os = "macos"))]
-        HotkeySlot::MeetingResearch => ShortcutTarget::Dictation,
+        // Meeting research runs where its Labs feature declares this OS.
+        // Elsewhere a saved binding meets the dictation shortcut's rules.
+        HotkeySlot::MeetingResearch => {
+            if crate::labs::Feature::MeetingResearch.on_this_os() {
+                ShortcutTarget::MeetingResearch
+            } else {
+                ShortcutTarget::Dictation
+            }
+        }
         // Labs › More dictation shortcuts (macOS): each row records under its
         // own shortcut's rules where they exist, the dictation shortcut's
         // everywhere else.
@@ -146,29 +149,59 @@ pub(crate) fn shortcut_rule(slot: HotkeySlot, binding: &HotkeyBinding) -> Result
     host::validate_hotkey(target, binding)
 }
 
-#[cfg(all(test, target_os = "macos"))]
+#[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
-    fn screenshot_shortcut_targets_map_to_their_slots() {
-        for (target, slot) in [
-            (ShortcutTarget::Screenshot, HotkeySlot::Screenshot),
-            (ShortcutTarget::ScreenshotArea, HotkeySlot::ScreenshotArea),
-            (
-                ShortcutTarget::ScreenshotWindow,
-                HotkeySlot::ScreenshotWindow,
-            ),
-            (
-                ShortcutTarget::ScreenshotScreen,
-                HotkeySlot::ScreenshotScreen,
-            ),
-            (
-                ShortcutTarget::ScreenshotHistory,
-                HotkeySlot::ScreenshotHistory,
-            ),
-        ] {
-            assert_eq!(slot_of(target), slot);
+    fn meeting_research_target_maps_to_its_slot() {
+        assert_eq!(
+            slot_of(ShortcutTarget::MeetingResearch),
+            HotkeySlot::MeetingResearch
+        );
+    }
+
+    #[test]
+    fn meeting_research_shortcut_rules_follow_the_feature_os_declaration() {
+        let modifiers_only = HotkeyBinding {
+            modifiers: crate::app_settings::HotkeyModifiers::control_option(),
+            key: None,
+        };
+        let target = if crate::labs::Feature::MeetingResearch.on_this_os() {
+            ShortcutTarget::MeetingResearch
+        } else {
+            ShortcutTarget::Dictation
+        };
+        assert_eq!(
+            shortcut_rule(HotkeySlot::MeetingResearch, &modifiers_only),
+            host::validate_hotkey(target, &modifiers_only)
+        );
+    }
+
+    #[cfg(all(test, target_os = "macos"))]
+    mod macos_tests {
+        use super::*;
+
+        #[test]
+        fn screenshot_shortcut_targets_map_to_their_slots() {
+            for (target, slot) in [
+                (ShortcutTarget::Screenshot, HotkeySlot::Screenshot),
+                (ShortcutTarget::ScreenshotArea, HotkeySlot::ScreenshotArea),
+                (
+                    ShortcutTarget::ScreenshotWindow,
+                    HotkeySlot::ScreenshotWindow,
+                ),
+                (
+                    ShortcutTarget::ScreenshotScreen,
+                    HotkeySlot::ScreenshotScreen,
+                ),
+                (
+                    ShortcutTarget::ScreenshotHistory,
+                    HotkeySlot::ScreenshotHistory,
+                ),
+            ] {
+                assert_eq!(slot_of(target), slot);
+            }
         }
     }
 }

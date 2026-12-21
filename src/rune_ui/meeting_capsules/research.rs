@@ -311,10 +311,19 @@ impl State {
 /// Whether this build can give the capsule overlays keyboard focus for the
 /// research card's Escape key. Rune fixes an overlay's key policy at
 /// creation, so a dev macOS build enables it from launch and a lab enabled
-/// later works without a global Escape hook; stable builds and other OSes
-/// keep `KeyPolicy::None`.
+/// later works without a global Escape hook. A dev Windows build enables it
+/// only when the lab was on at launch, keeping the capsules non-activating
+/// while the lab is off; toggling the lab after launch takes effect at the
+/// next launch. Stable builds and other OSes keep `KeyPolicy::None`.
 pub(super) fn capsule_keys_supported() -> bool {
-    cfg!(target_os = "macos") && crate::labs::Feature::MeetingResearch.shipped()
+    let feature = crate::labs::Feature::MeetingResearch;
+    if !feature.shipped() || !feature.on_this_os() {
+        return false;
+    }
+    // macOS enables capsule keys from launch so a lab enabled later works
+    // without a restart; Windows enables them only when the lab was on at
+    // launch, keeping the capsules non-activating while it is off.
+    cfg!(target_os = "macos") || lab_enabled()
 }
 
 pub(super) fn capsule_key_policy() -> rune::KeyPolicy {

@@ -279,15 +279,10 @@ fn managed_note() -> &'static str {
 /// and not held off by a managed lock. The row gate shared by panes and
 /// settings search.
 pub(super) fn feature_shown(ui: &Ui, feature: crate::labs::Feature) -> bool {
-    let os = match ui.platform.caps.os {
-        platform::Os::Macos => crate::labs::Os::Macos,
-        platform::Os::Windows => crate::labs::Os::Windows,
-        platform::Os::Linux => crate::labs::Os::Linux,
-    };
     feature.on(&ui.settings)
         && feature.shipped()
         && feature.managed().is_none()
-        && feature.on_os(os)
+        && feature.on_os(ui.platform.caps.os.labs())
 }
 
 /// A `hex://` link the system opened with Hex; anything else is ignored.

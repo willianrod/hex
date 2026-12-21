@@ -558,18 +558,28 @@ fn meeting_research_shortcut_row_follows_lab_meetings_and_platform() {
     settings.meetings.enabled = true;
     settings.labs.meeting_research = true;
     settings.meetings.research_hotkey = Some(binding("r"));
-    let rows = catalogue(&mac(settings.clone()));
-    assert_eq!(
-        get(&rows, "Start research during a recording").keys,
-        binding("r").keycaps()
-    );
-    for caps in [Capabilities::LINUX, Capabilities::WINDOWS] {
+    for (caps, os) in [
+        (Capabilities::MACOS, Os::Macos),
+        (Capabilities::WINDOWS, Os::Windows),
+        (Capabilities::LINUX, Os::Linux),
+    ] {
         let rows = catalogue(&ui_for(
             caps,
             DesktopShortcuts::Registered,
             settings.clone(),
         ));
-        assert!(find(&rows, "Start research during a recording").is_none());
+        if Feature::MeetingResearch.on_os(os.labs()) {
+            assert_eq!(
+                get(&rows, "Start research during a recording").keys,
+                binding("r").keycaps(),
+                "{os:?} developer builds show the configured research shortcut"
+            );
+        } else {
+            assert!(
+                find(&rows, "Start research during a recording").is_none(),
+                "{os:?} never shows the research shortcut"
+            );
+        }
     }
     settings.meetings.enabled = false;
     let rows = catalogue(&mac(settings.clone()));

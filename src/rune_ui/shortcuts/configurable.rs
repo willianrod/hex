@@ -493,7 +493,7 @@ fn enabled(ui: &Ui, feature: Feature) -> bool {
                 is_mac(ui)
             }
             Feature::Translate | Feature::AnnotateReplay => is_mac(ui) && feature.on_this_os(),
-            Feature::MeetingResearch => is_mac(ui),
+            Feature::MeetingResearch => feature.on_os(ui.platform.caps.os.labs()),
             Feature::TypedText => ui.platform.caps.os == Os::Linux,
             Feature::TerminalPasteShortcut => {
                 matches!(ui.platform.caps.os, Os::Linux | Os::Windows)

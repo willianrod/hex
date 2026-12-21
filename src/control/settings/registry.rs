@@ -893,7 +893,7 @@ pub(super) const KEYS: &[Key] = &[
     key(
         "labs.meeting_research",
         Kind::Bool,
-        "Labs: while a meeting records, saying the research trigger phrase asks the running OpenCode service a read-only question and shows the answer on a card beside the recording capsule (macOS, developer builds)",
+        "Labs: while a meeting records, saying the research trigger phrase asks the running OpenCode service a read-only question and shows the answer on a card beside the recording capsule (macOS and Windows, developer builds)",
     ),
     key(
         "labs.meeting_radar_terms",
@@ -1144,12 +1144,12 @@ pub(super) const KEYS: &[Key] = &[
     optional(
         "meetings.research_hotkey",
         Kind::Shortcut(HotkeySlot::MeetingResearch),
-        "Labs: global shortcut to start meeting research while a meeting records (macOS, developer builds, with meetings.enabled and labs.meeting_research); none (the default) leaves it unbound",
+        "Labs: global shortcut to start meeting research while a meeting records (macOS and Windows, developer builds, with meetings.enabled and labs.meeting_research); none (the default) leaves it unbound",
     ),
     key(
         "meetings.research_phrase",
         Kind::Text,
-        "Labs: the spoken phrase that starts meeting research when heard on the microphone during a recording, at least two words and six letters; \"let me take a look\" by default (macOS, developer builds)",
+        "Labs: the spoken phrase that starts meeting research when heard on the microphone during a recording, at least two words and six letters; \"let me take a look\" by default (macOS and Windows, developer builds)",
     ),
     optional(
         "meetings.output_folder",
@@ -1159,12 +1159,12 @@ pub(super) const KEYS: &[Key] = &[
     optional(
         "meetings.research_workspace",
         Kind::Path,
-        "Labs: folder research sessions use; none follows the most recently active OpenCode workspace (macOS, developer builds)",
+        "Labs: folder research sessions use; none follows the most recently active OpenCode workspace (macOS and Windows, developer builds)",
     ),
     optional(
         "meetings.research_model",
         Kind::Text,
-        "Labs: the OpenCode provider/model research sessions use; none uses OpenCode's default model (macOS, developer builds)",
+        "Labs: the OpenCode provider/model research sessions use; none uses OpenCode's default model (macOS and Windows, developer builds)",
     ),
     key(
         "meetings.summaries",

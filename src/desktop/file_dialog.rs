@@ -167,6 +167,14 @@ fn channel(wake: impl Fn() + Send + 'static) -> (Reply, Pending) {
 pub(crate) struct Pending(Receiver<Choice>);
 
 impl Pending {
+    /// A dialog that already answered, for deterministic tests.
+    #[cfg(all(test, not(target_os = "macos")))]
+    pub(crate) fn ready(choice: Choice) -> Self {
+        let (sender, receiver) = sync_channel(1);
+        let _ = sender.send(choice);
+        Self(receiver)
+    }
+
     /// `None` while the dialog is open.
     pub(crate) fn poll(&self) -> Option<Choice> {
         match self.0.try_recv() {

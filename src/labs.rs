@@ -835,17 +835,19 @@ mod tests {
     }
 
     #[test]
-    fn the_meeting_research_lab_is_a_dev_macos_meetings_lab_off_by_default() {
+    fn the_meeting_research_lab_is_a_dev_macos_windows_meetings_lab_off_by_default() {
         let feature = Feature::MeetingResearch;
         assert_eq!(feature.name(), "meeting-research");
         assert_eq!(feature.settings_key(), "labs.meeting_research");
         assert_eq!(feature.title(), "Meeting research");
         assert_eq!(feature.group(), Group::Meetings);
         assert_eq!(feature.audience(), Audience::Dev);
-        assert_eq!(feature.oses(), &[Os::Macos]);
+        assert_eq!(feature.oses(), &[Os::Macos, Os::Windows]);
         assert_eq!(feature.added(), 20261218);
         assert!(!feature.on(&AppSettings::default()));
-        assert_eq!(feature.on_this_os(), cfg!(target_os = "macos"));
+        assert!(feature.on_os(Os::Macos) && feature.on_os(Os::Windows));
+        assert!(!feature.on_os(Os::Linux));
+        assert_eq!(feature.on_this_os(), feature.oses().contains(&Os::CURRENT));
         assert!(resolve(feature.name(), |f| f.audience().reaches(false)).is_err());
         assert_eq!(Feature::from_name("meeting-research"), Some(feature));
         assert_eq!(

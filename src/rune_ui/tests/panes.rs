@@ -885,6 +885,92 @@ fn the_meeting_summary_model_is_picked_from_opencode_s_models() {
     );
 }
 
+/// Windows uses the same research settings rows, workspace folder request,
+/// and shared model picker.
+#[test]
+fn windows_research_workspace_model_and_shortcut_rows_use_the_shared_controls() {
+    let size = (980.0, 2400.0);
+    let mut rt = runtime("meetings-research-settings", true, size);
+    rt.update(|ui, _| {
+        ui.platform = platform::PlatformState::preview(platform::Capabilities::WINDOWS);
+        ui.settings.meetings.enabled = true;
+        ui.settings.labs.meeting_research = true;
+    });
+    refresh(&mut rt);
+    for key in [
+        "meeting-research-phrase",
+        "meeting-research-workspace",
+        "meeting-research-model",
+        "meeting-research-shortcut",
+        "meeting-research-hotkey",
+    ] {
+        assert!(rt.find(key).is_some(), "Windows settings show {key}");
+    }
+    assert_eq!(
+        crate::rune_ui::accessibility_tests::node(&rt, "choose-research-workspace")["name"]
+            .as_str(),
+        Some("Choose research workspace: ~/Documents/Research")
+    );
+    assert_eq!(
+        element(&rt, "choose-research-workspace").help.as_deref(),
+        Some("~/Documents/Research"),
+        "the Windows workspace path keeps its full path in a tooltip"
+    );
+    assert!(
+        texts(&rt)
+            .iter()
+            .any(|text| text == "Uses this folder instead of the active OpenCode workspace")
+    );
+    assert!(super::super::platform_settings::research_model_shown(
+        &rt.state
+    ));
+
+    tap(&mut rt, "choose-research-workspace");
+    assert!(
+        asked(&rt).contains(&PlatformRequest::Meeting(
+            MeetingRequest::ChooseResearchWorkspace
+        )),
+        "the Windows folder control asks the host for the research workspace picker"
+    );
+    tap(&mut rt, "clear-research-workspace");
+    assert_eq!(rt.state.settings.meetings.research_workspace, None);
+    assert!(
+        rt.find("clear-research-workspace").is_none(),
+        "clearing removes the Clear action on Windows"
+    );
+
+    tap(&mut rt, "meeting-research-hotkey");
+    assert!(matches!(
+        rt.state.capture,
+        Capture::Listening {
+            target: ShortcutTarget::MeetingResearch,
+            ..
+        }
+    ));
+    super::super::settings::cancel_capture(&mut rt.state);
+    refresh(&mut rt);
+
+    rt.state.models.open_picker();
+    rt.invalidate();
+    settle(&mut rt);
+    tap(&mut rt, "model-picker-option-3");
+    assert_eq!(
+        rt.state.settings.meetings.research_model.as_deref(),
+        Some("openai/gpt-5")
+    );
+    assert_eq!(
+        rt.state.settings.meetings.opencode_model, None,
+        "choosing a research model leaves the meeting summary model alone"
+    );
+
+    rt.state.platform.research_workspace_error = Some("folder unavailable".into());
+    refresh(&mut rt);
+    let workspace_error =
+        crate::rune_ui::accessibility_tests::node(&rt, "meeting-research-workspace-error");
+    assert_eq!(workspace_error["role"].as_str(), Some("status"));
+    assert_eq!(workspace_error["name"].as_str(), Some("folder unavailable"));
+}
+
 /// Labs › Meeting research's Meetings › Settings rows: pin or clear a
 /// research workspace, pick or clear a research model, and keep the summary
 /// model setting separate.

@@ -7,7 +7,7 @@ use super::test_support::{frame_n, live_recording, research_size, test_controlle
 use crate::meeting::research::{Card, CardUpdate, LabGuard};
 
 #[test]
-fn capsule_keys_are_macos_dev_capable_and_escape_is_inert_while_off() {
+fn capsule_keys_are_dev_capable_and_escape_is_inert_while_off() {
     let size = research_size();
     let (mut rt, _, _) = runtime(live_recording(), false, true, size);
     rt.on_key = Some(super::overlay_key);
@@ -19,17 +19,18 @@ fn capsule_keys_are_macos_dev_capable_and_escape_is_inert_while_off() {
         }));
     });
     frame_n(&mut rt, 4);
-    #[cfg(target_os = "macos")]
+    let research_runs = crate::labs::Feature::MeetingResearch.on_this_os();
+    // macOS enables capsule keys from launch even while the lab is off;
+    // Windows keeps them non-activating until the lab is on at launch.
+    let keys_from_launch = research_runs && cfg!(target_os = "macos");
     assert_eq!(
         super::capsule_key_policy(),
-        rune::KeyPolicy::OnDemand,
-        "dev macOS builds keep the capsules key-capable from launch so enabling the lab later works"
-    );
-    #[cfg(not(target_os = "macos"))]
-    assert_eq!(
-        super::capsule_key_policy(),
-        rune::KeyPolicy::None,
-        "research is macOS-only so other OSes never request capsule keys"
+        if keys_from_launch {
+            rune::KeyPolicy::OnDemand
+        } else {
+            rune::KeyPolicy::None
+        },
+        "only dev macOS builds request capsule keys while Meeting research is off"
     );
     rt.key(rune::KeyEvent {
         key: rune::Key::Escape,
@@ -42,12 +43,28 @@ fn capsule_keys_are_macos_dev_capable_and_escape_is_inert_while_off() {
     );
 
     let _lab = LabGuard::enable();
+    assert_eq!(
+        super::capsule_key_policy(),
+        if research_runs {
+            rune::KeyPolicy::OnDemand
+        } else {
+            rune::KeyPolicy::None
+        },
+        "a dev build on an OS Meeting research supports makes the capsules key-capable with the lab on"
+    );
     rt.key(rune::KeyEvent {
         key: rune::Key::Escape,
         mods: rune::Mods::default(),
     });
     frame_n(&mut rt, 2);
     assert!(rt.state.research.card().is_none());
+}
+
+#[test]
+fn stable_builds_never_request_capsule_keys() {
+    let _lab = LabGuard::enable();
+    let _stable = crate::dev_build::pretend_stable();
+    assert_eq!(super::capsule_key_policy(), rune::KeyPolicy::None);
 }
 
 #[test]

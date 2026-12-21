@@ -226,11 +226,27 @@ struct WireLocation {
     directory: Option<String>,
 }
 
-fn configured_workspace(path: &Path) -> Result<String, Failure> {
+fn configured_workspace(path: &Path) -> Result<&Path, Failure> {
     if !path.is_absolute() || !path.is_dir() || std::fs::read_dir(path).is_err() {
         return Err(Failure::WorkspaceUnavailable);
     }
-    Ok(path.to_string_lossy().into_owned())
+    Ok(path)
+}
+
+/// A validated research workspace override as the chosen service sees it:
+/// a WSL service gets its distribution's Linux path (for example
+/// `C:\repo` becomes `/mnt/c/repo`), while a native Windows OpenCode service
+/// keeps the drive-form Windows path without canonicalize's verbatim
+/// `\\?\` prefix. A path the WSL distribution cannot reach fails with
+/// [`Failure::WorkspaceUnavailable`] instead of being sent as relative.
+fn workspace_for_service(service: &Service, host: &Path) -> Result<String, Failure> {
+    if service.is_wsl() {
+        service
+            .wsl_directory(host)
+            .ok_or(Failure::WorkspaceUnavailable)
+    } else {
+        Ok(opencode_service::strip_verbatim_prefix(&host.to_string_lossy()).to_owned())
+    }
 }
 
 impl WireSession {
@@ -551,7 +567,7 @@ fn create_session(
     let service = agent.service(call)?;
     let create = call.capped(SESSION_CREATE_BUDGET);
     let workspace = match configured {
-        Some(workspace) => workspace,
+        Some(workspace) => workspace_for_service(&service, workspace)?,
         None => resolve_latest_workspace(&service, create)?,
     };
     let body = CreateBody {

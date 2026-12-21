@@ -492,6 +492,31 @@ mod tests {
     use super::*;
     use crate::meeting::{MeetingSource, TranscriptEntry, TranscriptEntryKey};
 
+    #[cfg(not(target_os = "macos"))]
+    #[test]
+    fn the_research_folder_choice_saves_a_folder_or_reports_its_error() {
+        use crate::desktop::file_dialog::Pending;
+        let mut ui = Ui::with(
+            crate::app_settings::AppSettings::default(),
+            super::super::Service::Fixture(Vec::new()),
+        );
+        let folder = PathBuf::from("/tmp/windows-research-workspace");
+        ui.meetings.local.research_folder_choice = Some(Pending::ready(Ok(Some(folder.clone()))));
+        assert!(local_meetings(&mut ui));
+        assert_eq!(ui.settings.meetings.research_workspace, Some(folder));
+        assert_eq!(ui.platform.research_workspace_error, None);
+        assert!(ui.meetings.local.research_folder_choice.is_none());
+
+        ui.meetings.local.research_folder_choice =
+            Some(Pending::ready(Err("folder unavailable".into())));
+        assert!(local_meetings(&mut ui));
+        assert_eq!(
+            ui.platform.research_workspace_error.as_deref(),
+            Some("folder unavailable")
+        );
+        assert!(ui.meetings.local.research_folder_choice.is_none());
+    }
+
     /// Each displayed turn carries exactly the published lines under it, in
     /// transcript order, however the speakers interleave.
     #[test]
