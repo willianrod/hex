@@ -33,6 +33,8 @@ mod web;
 
 pub use self::cli::{LabsCommand, run, run_retired_experiments};
 pub use self::feature::Feature;
+#[cfg(test)]
+pub(crate) use self::gates::MeetingRadarLabGuard;
 pub use self::gates::*;
 pub use self::group::Group;
 

@@ -204,7 +204,9 @@ fn failure_card_shows_clear_message_and_nothing_renders_when_lab_is_off() {
         .unwrap();
     assert_eq!(
         error.text.as_deref(),
-        Some("OpenCode isn't running. Open it, then trigger research again.")
+        Some(
+            "OpenCode isn't running. Open it, then say your phrase or press your shortcut again to retry."
+        )
     );
     let card = card_rect(&rt);
     let buttons: Vec<&str> = elements
@@ -306,7 +308,9 @@ fn card_header_falls_back_to_neutral_research_for_every_state() {
     assert_eq!(header(&rt).as_deref(), Some("Research"));
     assert_eq!(
         status_label(&rt).as_deref(),
-        Some("OpenCode isn't running. Open it, then trigger research again.")
+        Some(
+            "OpenCode isn't running. Open it, then say your phrase or press your shortcut again to retry."
+        )
     );
 
     rt.update(|capsule, _| {

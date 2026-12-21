@@ -521,14 +521,27 @@ pub(super) fn unavailable_reason(ui: &Ui, feature: OpenCodeFeature) -> Option<&'
 }
 
 /// Why OpenCode features are unavailable, with retry and setup actions;
-/// `None` once the catalog loads.
+/// `None` once the catalog loads. The research model row owns its own keys
+/// so it can sit beside the summary model row without duplicate control keys.
 pub(super) fn unavailable(ui: &Ui, p: Paint, feature: OpenCodeFeature) -> Option<El> {
     let copy = opencode_unavailable_copy(&ui.models.state, feature)?;
+    let (row_key, retry_key, setup_key) = match feature {
+        OpenCodeFeature::MeetingResearch => (
+            "research-opencode-unavailable",
+            "research-retry-opencode",
+            "research-open-opencode-setup",
+        ),
+        _ => (
+            "opencode-unavailable",
+            "retry-opencode",
+            "open-opencode-setup",
+        ),
+    };
     let mut actions = row().key("actions").gap(8.0);
     if copy.can_retry {
         actions = actions.child(button(
             p,
-            "retry-opencode",
+            retry_key,
             copy.retry_label,
             ButtonKind::Secondary,
             |ui: &mut Ui, _| ui.models.reload(),
@@ -537,7 +550,7 @@ pub(super) fn unavailable(ui: &Ui, p: Paint, feature: OpenCodeFeature) -> Option
     if copy.can_open_setup {
         actions = actions.child(button(
             p,
-            "open-opencode-setup",
+            setup_key,
             tr("Open OpenCode setup"),
             ButtonKind::Secondary,
             |_: &mut Ui, _| open_opencode_docs(),
@@ -553,13 +566,7 @@ pub(super) fn unavailable(ui: &Ui, p: Paint, feature: OpenCodeFeature) -> Option
         p.muted()
     };
     Some(
-        super::controls::described_row(
-            p,
-            "opencode-unavailable",
-            copy.title,
-            Some((description, color)),
-            actions,
-        )
-        .min_h(super::controls::METRICS.row_h_described),
+        super::controls::described_row(p, row_key, copy.title, Some((description, color)), actions)
+            .min_h(super::controls::METRICS.row_h_described),
     )
 }

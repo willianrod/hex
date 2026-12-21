@@ -364,7 +364,7 @@ pub(super) fn research_section(p: Paint, meeting: &Meeting) -> El {
                             .key(format!("research-question-{index}"))
                             .font(p.k.ty.body_medium)
                             .color(question_color)
-                            .wrap()
+                            .wrap_anywhere()
                             .grow(1.0)
                             .shrink()
                             .min_w(0.0),
@@ -381,7 +381,7 @@ pub(super) fn research_section(p: Paint, meeting: &Meeting) -> El {
                     .key(format!("research-answer-{index}"))
                     .font(p.k.ty.body)
                     .color(p.text())
-                    .wrap(),
+                    .wrap_anywhere(),
             );
         if !entry.sources.is_empty() {
             item = item.child(crate::rune_ui::research_source::sources_group(

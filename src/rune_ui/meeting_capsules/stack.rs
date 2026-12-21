@@ -136,11 +136,13 @@ pub(super) fn card_header(
     font: TextStyle,
     wrap: HeaderWrap,
 ) -> El {
+    let full = header.clone();
     let label = text(header)
         .key(header_key)
         .font(font)
         .color(p.text())
-        .max_lines(2);
+        .max_lines(2)
+        .help_when_truncated(full);
     let label = match wrap {
         HeaderWrap::Words => label.wrap(),
         HeaderWrap::Anywhere => label.wrap_anywhere(),

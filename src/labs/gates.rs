@@ -112,7 +112,33 @@ pub fn speaker_diarization() -> bool {
 /// pill when remote speakers mention watched names or topics (macOS developer
 /// builds; read at capture, the recording pill, and the watcher).
 pub fn meeting_radar() -> bool {
+    #[cfg(test)]
+    if TEST_MEETING_RADAR.load(std::sync::atomic::Ordering::Acquire) > 0 {
+        return true;
+    }
     feature_on(Feature::MeetingRadar)
+}
+
+/// A scoped test override for rendering the Radar alert card on any OS.
+#[cfg(test)]
+pub(crate) struct MeetingRadarLabGuard;
+
+#[cfg(test)]
+static TEST_MEETING_RADAR: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+#[cfg(test)]
+impl MeetingRadarLabGuard {
+    pub(crate) fn enable() -> Self {
+        TEST_MEETING_RADAR.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+        Self
+    }
+}
+
+#[cfg(test)]
+impl Drop for MeetingRadarLabGuard {
+    fn drop(&mut self) {
+        TEST_MEETING_RADAR.fetch_sub(1, std::sync::atomic::Ordering::AcqRel);
+    }
 }
 
 /// Normalized watch terms for Labs › Meeting radar.

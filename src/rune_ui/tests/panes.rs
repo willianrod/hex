@@ -873,11 +873,16 @@ fn the_meeting_summary_model_is_picked_from_opencode_s_models() {
     let rt = runtime("meetings-summary-model-not-running", true, size);
     assert!(rt.find("opencode-unavailable").is_some());
     assert!(rt.find("retry-opencode").is_some());
+    assert!(rt.find("open-opencode-setup").is_some());
     assert_eq!(
         rt.state.settings.meetings.opencode_model.as_deref(),
         Some("anthropic/claude-sonnet-4-5")
     );
-    assert!(texts(&rt).iter().any(|text| text == "claude-sonnet-4-5"));
+    assert!(texts(&rt).iter().any(|text| text == "Claude Sonnet 4.5"));
+    assert!(
+        !texts(&rt).iter().any(|text| text == "claude-sonnet-4-5"),
+        "a saved model without its catalog reads as a friendly fallback name"
+    );
 }
 
 /// Labs › Meeting research's Meetings › Settings rows: pin or clear a
@@ -905,7 +910,12 @@ fn the_research_workspace_and_model_rows_use_the_meeting_settings_controls() {
     assert_eq!(
         crate::rune_ui::accessibility_tests::node(&rt, "choose-research-workspace")["name"]
             .as_str(),
-        Some("~/Documents/Research")
+        Some("Choose research workspace: ~/Documents/Research")
+    );
+    assert_eq!(
+        element(&rt, "choose-research-workspace").help.as_deref(),
+        Some("~/Documents/Research"),
+        "the truncated workspace path keeps its full path in a tooltip"
     );
     assert_eq!(
         crate::rune_ui::accessibility_tests::node(&rt, "clear-research-workspace")["name"].as_str(),
@@ -922,6 +932,36 @@ fn the_research_workspace_and_model_rows_use_the_meeting_settings_controls() {
             .iter()
             .any(|text| text == "Follows your most recently active OpenCode workspace when unset"),
         "the follow-active description does not contradict the pinned folder"
+    );
+    // A long pinned path trims in the middle inside the control, keeps its
+    // full path in the tooltip, and names what the button chooses.
+    let long_path =
+        "/Volumes/External/Archive/Research/meeting-research/workspace/very-long-repository-name";
+    rt.state.settings.meetings.research_workspace = Some(long_path.into());
+    refresh(&mut rt);
+    let choose = element(&rt, "choose-research-workspace");
+    assert!(
+        choose.rect[2] <= 220.5,
+        "the workspace path control stays bounded: {:?}",
+        choose.rect
+    );
+    assert_eq!(
+        crate::rune_ui::accessibility_tests::node(&rt, "choose-research-workspace")["name"]
+            .as_str(),
+        Some(format!("Choose research workspace: {long_path}").as_str())
+    );
+    assert_eq!(choose.help.as_deref(), Some(long_path));
+    let shown = rt
+        .elements()
+        .into_iter()
+        .find(|element| {
+            element.path.contains("choose-research-workspace")
+                && element.text.as_deref() == Some(long_path)
+        })
+        .expect("the full path is the control's text");
+    assert!(
+        shown.truncate && shown.text_cut,
+        "the long workspace path is middle-truncated: {shown:?}"
     );
     tap(&mut rt, "choose-research-workspace");
     assert!(
@@ -1124,17 +1164,27 @@ fn research_settings_states_and_every_language_fit() {
         Some("Use at least two words"),
         "the validation message describes the invalid field"
     );
-    let error_text =
-        crate::rune_ui::accessibility_tests::node(&error, "meeting-research-phrase-error");
-    assert_eq!(error_text["name"].as_str(), Some("Use at least two words"));
+    assert!(
+        !nodes
+            .iter()
+            .any(|node| node["key"].as_str() == Some("meeting-research-phrase-error")),
+        "the visible validation line stays out of the tree so the error isn't announced twice"
+    );
+    assert!(
+        error.find("meeting-research-phrase-error").is_some(),
+        "the visible validation line stays on screen"
+    );
 
     let unavailable = runtime("meetings-research-settings-unavailable", true, size);
-    assert!(unavailable.find("opencode-unavailable").is_some());
-    assert!(unavailable.find("retry-opencode").is_some());
+    assert!(unavailable.find("research-opencode-unavailable").is_some());
+    assert!(unavailable.find("research-retry-opencode").is_some());
+    assert!(unavailable.find("research-open-opencode-setup").is_some());
+    assert!(unavailable.find("opencode-unavailable").is_none());
+    assert!(unavailable.find("retry-opencode").is_none());
     assert!(
         texts(&unavailable)
             .iter()
-            .any(|text| text == "claude-sonnet-4-5")
+            .any(|text| text == "Claude Sonnet 4.5")
     );
 
     struct RestoreEnglish;
@@ -1153,21 +1203,7 @@ fn research_settings_states_and_every_language_fit() {
         "combo-box",
         "radio-button",
     ];
-    for (_, code) in crate::desktop::i18n::LANGUAGE_CHOICES
-        .iter()
-        .filter(|(code, _)| code.is_some())
-    {
-        let mut rt = runtime("meetings-research-settings", true, size);
-        crate::desktop::i18n::apply(Some(*code));
-        refresh(&mut rt);
-        for key in [
-            "meeting-research-phrase",
-            "meeting-research-shortcut",
-            "meeting-research-workspace",
-            "meeting-research-model",
-        ] {
-            assert!(rt.find(key).is_some(), "{code:?}: missing {key}");
-        }
+    let check_controls = |rt: &Runtime<Ui>, code: &str, state: &str| {
         let tree = rt.accessibility_json();
         let mut tree_nodes = Vec::new();
         find(&tree, &mut tree_nodes);
@@ -1179,32 +1215,182 @@ fn research_settings_states_and_every_language_fit() {
             }
             assert!(
                 !node["name"].as_str().unwrap_or_default().trim().is_empty(),
-                "{code:?}: unnamed {role} {node:?}"
+                "{code:?} {state}: unnamed {role} {node:?}"
             );
             if role == "text-input" {
                 text_inputs += 1;
             }
         }
-        assert!(text_inputs >= 1, "{code:?}: phrase field present");
-        for key in [
-            "meeting-research-phrase",
-            "meeting-research-workspace",
-            "meeting-research-model",
-            "clear-research-workspace",
-        ] {
-            let rect = element(&rt, key).rect;
+        assert!(text_inputs >= 1, "{code:?} {state}: phrase field present");
+    };
+    let check_fit = |rt: &Runtime<Ui>, code: &str, state: &str, keys: &[&str]| {
+        for key in keys {
+            let rect = element(rt, key).rect;
             assert!(
                 rect[0] >= 0.0 && rect[0] + rect[2] <= size.0,
-                "{code:?}: {key} {rect:?} leaves the window"
+                "{code:?} {state}: {key} {rect:?} leaves the window"
+            );
+            assert!(
+                rect[2] > 0.0 && rect[3] > 0.0,
+                "{code:?} {state}: {key} has no drawn size: {rect:?}"
             );
         }
+    };
+    let redraw = |rt: &mut Runtime<Ui>| {
+        rt.invalidate();
+        for _ in 0..6 {
+            rt.frame(1.0 / 60.0);
+        }
+        rt.settle_all();
+        rt.frame(0.0);
+    };
+    for (_, code) in crate::desktop::i18n::LANGUAGE_CHOICES
+        .iter()
+        .filter(|(code, _)| code.is_some())
+    {
+        let mut rt = runtime("meetings-research-settings", true, size);
+        crate::desktop::i18n::apply(Some(*code));
+        redraw(&mut rt);
+        check_controls(&rt, code, "pinned");
+        check_fit(
+            &rt,
+            code,
+            "pinned",
+            &[
+                "meeting-research-phrase",
+                "meeting-research-workspace",
+                "meeting-research-model",
+                "clear-research-workspace",
+            ],
+        );
+        assert!(rt.find("meeting-research-shortcut").is_some());
+
+        // Unset/empty workspace state.
+        rt.state.settings.meetings.research_workspace = Some("".into());
+        redraw(&mut rt);
+        assert!(rt.find("clear-research-workspace").is_none());
+        assert_eq!(
+            crate::rune_ui::accessibility_tests::node(&rt, "choose-research-workspace")["name"]
+                .as_str(),
+            Some(crate::desktop::i18n::tr("Choose folder…"))
+        );
+        check_controls(&rt, code, "unset");
+        check_fit(
+            &rt,
+            code,
+            "unset",
+            &[
+                "meeting-research-phrase",
+                "meeting-research-workspace",
+                "meeting-research-model",
+            ],
+        );
+
+        // Phrase validation error state.
+        rt.state.meetings.show_research_phrase_draft("rewrite");
+        redraw(&mut rt);
+        let expected = crate::desktop::i18n::tr("Use at least two words");
         assert!(
-            rt.elements()
+            !expected.trim().is_empty(),
+            "{code:?}: phrase error translation"
+        );
+        assert!(rt.find("meeting-research-phrase-error").is_some());
+        let tree = rt.accessibility_json();
+        let mut tree_nodes = Vec::new();
+        find(&tree, &mut tree_nodes);
+        assert!(
+            tree_nodes.iter().any(|node| {
+                node["role"].as_str() == Some("text-input")
+                    && node["description"].as_str() == Some(expected)
+            }),
+            "{code:?}: phrase field describes its validation error"
+        );
+        assert!(
+            !tree_nodes
                 .iter()
-                .any(|element| element.key.as_deref() == Some("meeting-research-shortcut")),
-            "{code:?}: shortcut row stays visible"
+                .any(|node| node["key"].as_str() == Some("meeting-research-phrase-error")),
+            "{code:?}: visible phrase error is hidden from assistive technology"
+        );
+        check_controls(&rt, code, "error");
+        check_fit(
+            &rt,
+            code,
+            "error",
+            &[
+                "meeting-research-phrase",
+                "meeting-research-workspace",
+                "meeting-research-model",
+            ],
+        );
+
+        // OpenCode unavailable state while a saved research model stays visible.
+        rt.state.models = models::Models::fixture_not_running();
+        rt.state.settings.meetings.research_model = Some("anthropic/claude-sonnet-4-5".into());
+        redraw(&mut rt);
+        assert!(rt.find("research-opencode-unavailable").is_some());
+        assert!(rt.find("research-retry-opencode").is_some());
+        assert!(rt.find("research-open-opencode-setup").is_some());
+        assert!(rt.find("meeting-research-model").is_some());
+        check_controls(&rt, code, "unavailable");
+        check_fit(
+            &rt,
+            code,
+            "unavailable",
+            &[
+                "meeting-research-phrase",
+                "meeting-research-workspace",
+                "meeting-research-model",
+                "research-retry-opencode",
+                "research-open-opencode-setup",
+            ],
         );
     }
+}
+
+/// Summaries on OpenCode and Meeting research on together: each unavailable
+/// notice has its own controls, and both sit on the same nested text rail as
+/// their model rows.
+#[test]
+fn research_and_summary_unavailable_rows_keep_distinct_keys_and_the_same_rail() {
+    let size = (980.0, 1800.0);
+    let rt = runtime("meetings-research-and-summary-unavailable", true, size);
+    for key in [
+        "meeting-summary-model",
+        "meeting-research-model",
+        "opencode-unavailable",
+        "research-opencode-unavailable",
+        "retry-opencode",
+        "research-retry-opencode",
+        "open-opencode-setup",
+        "research-open-opencode-setup",
+    ] {
+        assert!(rt.find(key).is_some(), "missing {key}");
+    }
+    let row_x = |row: &str| {
+        rt.elements()
+            .into_iter()
+            .find(|element| {
+                !element.exiting
+                    && element.key.as_deref() == Some("label")
+                    && element.path.contains(row)
+            })
+            .unwrap_or_else(|| panic!("missing label under {row}"))
+            .rect[0]
+    };
+    let summary_rail = row_x("meeting-summary-model");
+    let summary_unavailable = row_x("opencode-unavailable");
+    let research_rail = row_x("meeting-research-model");
+    let research_unavailable = row_x("research-opencode-unavailable");
+    assert!(
+        (summary_rail - summary_unavailable).abs() <= 0.5,
+        "summary unavailable starts at {summary_unavailable}, model at {summary_rail}"
+    );
+    assert!(
+        (research_rail - research_unavailable).abs() <= 0.5,
+        "research unavailable starts at {research_unavailable}, model at {research_rail}"
+    );
+    assert!(texts(&rt).iter().any(|text| text == "Claude Sonnet 4.5"));
+    assert!(texts(&rt).iter().any(|text| text == "Claude Haiku 4.5"));
 }
 
 #[test]
@@ -2463,6 +2649,33 @@ fn meetings_detail_lists_saved_research_in_order_with_clickable_sources() {
 }
 
 #[test]
+fn meetings_detail_wraps_long_saved_research_tokens_anywhere() {
+    let mut rt = runtime("meetings", true, PANE_SIZE);
+    let long_token = "https://example.com/docs/meeting-research/answer-card/section/workspace-permissions?source=transcript#answer";
+    let long_path = "/srv/projects/hex/docs/meeting-research-guide.md";
+    let entry = &mut rt.state.meetings.meetings[1].saved_research[0];
+    entry.question = Some(format!("What did {long_path} and {long_token} decide?"));
+    entry.answer = format!("Read {long_path} and {long_token} before the launch.");
+    refresh(&mut rt);
+    let view = element(&rt, "meeting-transcript").rect;
+    for key in ["research-question-0", "research-answer-0"] {
+        let found = element(&rt, key);
+        assert!(found.wrap, "{key} wraps");
+        assert!(
+            found.rect[0] + found.rect[2] <= view[0] + view[2] + 0.5,
+            "{key} exceeds the detail column: {:?} in viewport {view:?}",
+            found.rect
+        );
+        let text_size = found.text_size.expect("text laid out");
+        assert!(
+            text_size[0] <= found.rect[2] + 0.5,
+            "{key} long token is wider than its wrapped box: {text_size:?} vs {:?}",
+            found.rect
+        );
+    }
+}
+
+#[test]
 fn recording_starts_and_stops_from_the_header() {
     let mut rt = runtime("meetings", true, PANE_SIZE);
     tap(&mut rt, "stop-meeting");
@@ -3171,6 +3384,7 @@ fn platform_goldens() {
             "meetings-research-settings-unset",
             "meetings-research-settings-error",
             "meetings-research-settings-unavailable",
+            "meetings-research-and-summary-unavailable",
         ] {
             check_golden(scene, dark, (980.0, 1800.0));
         }

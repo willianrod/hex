@@ -10,9 +10,9 @@ mod lab_fixtures;
 pub(super) use self::base_fixtures::{fixture, mac_fixture, portal_fixture};
 use find_popover::sidebar::scene as sidebar_search;
 use lab_fixtures::{
-    auto_languages, backup_microphone_lab, labs_with_some_on, research_settings,
-    research_settings_error, research_settings_unavailable, research_settings_unset,
-    settings_current, settings_ready, settings_window,
+    auto_languages, backup_microphone_lab, labs_with_some_on, research_and_summary_unavailable,
+    research_settings, research_settings_error, research_settings_unavailable,
+    research_settings_unset, settings_current, settings_ready, settings_window,
 };
 use onboarding_kit::scenes::{FirstRun, first_run, mac_first_run};
 
@@ -909,6 +909,10 @@ pub(super) const SCENES: &[Scene] = &[
     (
         "meetings-research-settings-unavailable",
         research_settings_unavailable,
+    ),
+    (
+        "meetings-research-and-summary-unavailable",
+        research_and_summary_unavailable,
     ),
     // System Audio not yet allowed: tap Allow to wait, again to grant.
     ("meetings-allow", |ui| {

@@ -35,42 +35,50 @@ pub(super) fn progress_copy(progress: Progress) -> String {
 
 pub(super) fn failure_copy(failure: Failure) -> String {
     match failure {
-        Failure::NotRunning => {
-            tr("OpenCode isn't running. Open it, then trigger research again.").to_owned()
-        }
-        Failure::Outdated => {
-            tr("OpenCode 2 is out of date. Update it, then trigger research again.").to_owned()
-        }
-        Failure::SessionFailed => {
-            tr("Couldn't start the research session. Trigger research again to retry.").to_owned()
-        }
-        Failure::RequestFailed => {
-            tr("The research request failed. Trigger research again to retry.").to_owned()
-        }
+        Failure::NotRunning => tr(
+            "OpenCode isn't running. Open it, then say your phrase or press your shortcut again to retry.",
+        )
+        .to_owned(),
+        Failure::Outdated => tr(
+            "OpenCode is out of date. Update it, then say your phrase or press your shortcut again to retry.",
+        )
+        .to_owned(),
+        Failure::SessionFailed => tr(
+            "Couldn't start the research session. Say your phrase or press your shortcut again to retry.",
+        )
+        .to_owned(),
+        Failure::RequestFailed => tr(
+            "The research request failed. Say your phrase or press your shortcut again to retry.",
+        )
+        .to_owned(),
         Failure::WorkspaceUnavailable => tr(
-            "Hex couldn't open the research workspace. Check the folder in Meetings settings, then trigger research again.",
+            "Hex couldn't open the research workspace. Check the folder in Meetings settings, then say your phrase or press your shortcut again to retry.",
         )
         .to_owned(),
-        Failure::ModelFailed => {
-            tr("The research model couldn't answer. Trigger research again to retry.").to_owned()
-        }
-        Failure::EmptyAnswer => {
-            tr("The research agent returned no answer. Trigger research again to retry.")
-                .to_owned()
-        }
-        Failure::TimedOut => {
-            tr("Research took too long and stopped. Trigger research again to retry.").to_owned()
-        }
-        Failure::SessionLost => {
-            tr("The research session disappeared. Trigger research again to retry.").to_owned()
-        }
+        Failure::ModelFailed => tr(
+            "The research model couldn't answer. Say your phrase or press your shortcut again to retry.",
+        )
+        .to_owned(),
+        Failure::EmptyAnswer => tr(
+            "The research agent returned no answer. Say your phrase or press your shortcut again to retry.",
+        )
+        .to_owned(),
+        Failure::TimedOut => tr(
+            "Research took too long and stopped. Say your phrase or press your shortcut again to retry.",
+        )
+        .to_owned(),
+        Failure::SessionLost => tr(
+            "The research session disappeared. Say your phrase or press your shortcut again to retry.",
+        )
+        .to_owned(),
         Failure::ReadOnlyUnverified => tr(
-            "Hex couldn't confirm the research session is read-only, so it stopped. Trigger research again to retry.",
+            "Hex couldn't confirm the research session is read-only, so it stopped. Say your phrase or press your shortcut again to retry.",
         )
         .to_owned(),
-        Failure::Cancelled => {
-            tr("Research was cancelled. Trigger research again to start over.").to_owned()
-        }
+        Failure::Cancelled => tr(
+            "Research was cancelled. Say your phrase or press your shortcut again to start over.",
+        )
+        .to_owned(),
     }
 }
 
@@ -182,8 +190,7 @@ pub(in crate::rune_ui::meeting_capsules) fn has_primary(capsule: &Capsule) -> bo
     let Some(card) = view.card else {
         return false;
     };
-    let complete = card.is_complete();
-    !(complete && view.has_meeting && matches!(card.save, SaveState::Saving | SaveState::Saved))
+    view.has_meeting && card.can_save()
 }
 
 /// Renders the active research card, if the lab is on and a card is shown,
@@ -301,6 +308,8 @@ pub(in crate::rune_ui::meeting_capsules) fn card(
     let body = col()
         .key("research-body")
         .w_full()
+        .shrink()
+        .min_h(0.0)
         .gap(8.0)
         .child(header)
         .child(body_content)
@@ -327,11 +336,22 @@ pub(in crate::rune_ui::meeting_capsules) fn card(
         .center_y()
         .justify_end()
         .flex_wrap()
-        .children(copied.then(|| copied_hint(p, "research-copied")))
         .child(close_button(p))
         .child(copy_button(p, complete))
         .children((!saved).then(|| save_button(p, save_text, save_emphasis, save_enabled)))
         .children(saved.then(|| saved_tag(p)));
+    let action_block = col()
+        .key("research-action-block")
+        .w_full()
+        .gap(4.0)
+        .children(copied.then(|| {
+            row()
+                .key("research-copied-row")
+                .w_full()
+                .justify_end()
+                .child(copied_hint(p, "research-copied"))
+        }))
+        .child(actions);
     let body = stack::card_body("research-card")
         .role("group")
         .label(tr("Meeting research"))
@@ -339,7 +359,7 @@ pub(in crate::rune_ui::meeting_capsules) fn card(
         .max_h(RESEARCH_CARD_MAX_HEIGHT)
         .gap(8.0)
         .child(body)
-        .child(actions);
+        .child(action_block);
     Some(stack::card_shell(p, body))
 }
 
@@ -351,47 +371,47 @@ mod tests {
     const CASES: [(Failure, &str); 11] = [
         (
             Failure::NotRunning,
-            "OpenCode isn't running. Open it, then trigger research again.",
+            "OpenCode isn't running. Open it, then say your phrase or press your shortcut again to retry.",
         ),
         (
             Failure::Outdated,
-            "OpenCode 2 is out of date. Update it, then trigger research again.",
+            "OpenCode is out of date. Update it, then say your phrase or press your shortcut again to retry.",
         ),
         (
             Failure::SessionFailed,
-            "Couldn't start the research session. Trigger research again to retry.",
+            "Couldn't start the research session. Say your phrase or press your shortcut again to retry.",
         ),
         (
             Failure::RequestFailed,
-            "The research request failed. Trigger research again to retry.",
+            "The research request failed. Say your phrase or press your shortcut again to retry.",
         ),
         (
             Failure::WorkspaceUnavailable,
-            "Hex couldn't open the research workspace. Check the folder in Meetings settings, then trigger research again.",
+            "Hex couldn't open the research workspace. Check the folder in Meetings settings, then say your phrase or press your shortcut again to retry.",
         ),
         (
             Failure::ModelFailed,
-            "The research model couldn't answer. Trigger research again to retry.",
+            "The research model couldn't answer. Say your phrase or press your shortcut again to retry.",
         ),
         (
             Failure::EmptyAnswer,
-            "The research agent returned no answer. Trigger research again to retry.",
+            "The research agent returned no answer. Say your phrase or press your shortcut again to retry.",
         ),
         (
             Failure::TimedOut,
-            "Research took too long and stopped. Trigger research again to retry.",
+            "Research took too long and stopped. Say your phrase or press your shortcut again to retry.",
         ),
         (
             Failure::SessionLost,
-            "The research session disappeared. Trigger research again to retry.",
+            "The research session disappeared. Say your phrase or press your shortcut again to retry.",
         ),
         (
             Failure::ReadOnlyUnverified,
-            "Hex couldn't confirm the research session is read-only, so it stopped. Trigger research again to retry.",
+            "Hex couldn't confirm the research session is read-only, so it stopped. Say your phrase or press your shortcut again to retry.",
         ),
         (
             Failure::Cancelled,
-            "Research was cancelled. Trigger research again to start over.",
+            "Research was cancelled. Say your phrase or press your shortcut again to start over.",
         ),
     ];
 
@@ -403,7 +423,8 @@ mod tests {
             let copy = failure_copy(failure);
             assert_eq!(copy, expected, "{failure:?}");
             assert!(
-                copy.to_lowercase().contains("trigger research again"),
+                copy.to_lowercase()
+                    .contains("say your phrase or press your shortcut again"),
                 "{failure:?}: {copy}"
             );
             assert!(

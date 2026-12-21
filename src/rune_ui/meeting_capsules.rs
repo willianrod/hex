@@ -3530,6 +3530,13 @@ mod tests {
                 crate::meeting::research::SaveState::Ready,
             ),
         ];
+        struct RestoreLanguage;
+        impl Drop for RestoreLanguage {
+            fn drop(&mut self) {
+                crate::desktop::i18n::apply(Some("en"));
+            }
+        }
+        let _english = RestoreLanguage;
         let mut misses = Vec::new();
         let size = recording_switches::fixed_window_with(
             0.0,
@@ -3567,6 +3574,62 @@ mod tests {
                     misses.push(miss);
                 }
             }
+
+            // German and Russian action rows with the widest labels.
+            for (language, name, save, copied) in [
+                (
+                    "de",
+                    "research-saving-de",
+                    crate::meeting::research::SaveState::Saving,
+                    false,
+                ),
+                (
+                    "de",
+                    "research-saved-copied-de",
+                    crate::meeting::research::SaveState::Saved,
+                    true,
+                ),
+                (
+                    "ru",
+                    "research-saving-ru",
+                    crate::meeting::research::SaveState::Saving,
+                    false,
+                ),
+                (
+                    "ru",
+                    "research-saved-copied-ru",
+                    crate::meeting::research::SaveState::Saved,
+                    true,
+                ),
+            ] {
+                crate::desktop::i18n::apply(Some(language));
+                let (mut rt, _, _) = runtime(live_recording("fixture"), false, dark, size);
+                rt.update(move |c, _| {
+                    fixture_scope(c);
+                    c.research.set_meeting_id(Some("fixture"));
+                    c.research.set_card(Some(crate::meeting::research::Card {
+                        question: Some("What did we decide about pricing?".into()),
+                        status: crate::meeting::research::CardStatus::Complete {
+                            answer: "We chose the annual plan.".into(),
+                            sources: Vec::new(),
+                            model: None,
+                        },
+                        save,
+                    }));
+                    if copied {
+                        c.research.mark_copied();
+                    }
+                });
+                let file = format!("meeting-capsule-{name}-{theme}");
+                let path = folder.join(format!("{file}.png"));
+                let (w, h, pixels) = render(&gpu, &mut rt, size);
+                if let Err(miss) =
+                    crate::rune_ui::offscreen::compare_golden(&file, &path, w, h, &pixels)
+                {
+                    misses.push(miss);
+                }
+            }
+            crate::desktop::i18n::apply(Some("en"));
 
             // Card-only capsule: Show recording indicator off.
             let card_only_size = metrics::research_only_window_size();

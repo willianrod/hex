@@ -619,3 +619,180 @@ fn long_answers_with_save_states_fit_every_language() {
     }
     crate::desktop::i18n::apply(Some("en"));
 }
+
+#[test]
+fn saving_keeps_focus_in_the_card_and_announces_saved() {
+    let _lab = LabGuard::enable();
+    let calls = Arc::new(Mutex::new(Vec::<(String, SavedResearch)>::new()));
+    let recorded = Arc::clone(&calls);
+    let saver: Saver = Arc::new(move |meeting_id, entry| {
+        recorded
+            .lock()
+            .unwrap()
+            .push((meeting_id.to_owned(), entry));
+        Ok(())
+    });
+    let (mut rt, _, _) = runtime(live_recording(), false, true, research_size());
+    let card = completed(SaveState::Ready);
+    let controller = controller_for(&rt, card.clone(), saver);
+    let generation = controller.generation();
+    rt.update(move |capsule, _| {
+        capsule
+            .research
+            .install(controller.clone(), "research-meeting", generation);
+        capsule.research.set_card(Some(card.clone()));
+    });
+    frame_n(&mut rt, 8);
+    rt.update(|_, tx| tx.focus("research-save", true));
+    frame_n(&mut rt, 2);
+    assert_eq!(
+        rt.elements()
+            .into_iter()
+            .find(|element| element.focused)
+            .and_then(|element| element.key),
+        Some("research-save".to_owned())
+    );
+    tap(&mut rt, "research-save");
+    wait_for_save(&mut rt, SaveState::Saved);
+    let focused = rt
+        .elements()
+        .into_iter()
+        .find(|element| element.focused)
+        .expect("focus stays inside the capsule when Save becomes Saved");
+    assert!(
+        focused.path.contains("research-card"),
+        "focus stays in the research card: {focused:?}"
+    );
+    assert_eq!(
+        focused.key.as_deref(),
+        Some("research-copy"),
+        "focus hands off to the next card action"
+    );
+    let saved = element(&rt, "research-save");
+    assert_eq!(saved.role, "status");
+    let tree = rt.accessibility_json();
+    fn nodes(value: &serde_json::Value, out: &mut Vec<serde_json::Value>) {
+        out.push(value.clone());
+        for child in value["children"].as_array().into_iter().flatten() {
+            nodes(child, out);
+        }
+    }
+    let mut all = Vec::new();
+    nodes(&tree, &mut all);
+    let saved_node = all
+        .iter()
+        .find(|node| node["key"].as_str() == Some("research-save"))
+        .expect("saved tag in the accessibility tree");
+    assert!(
+        saved_node["states"]
+            .as_array()
+            .is_some_and(|states| states.iter().any(|state| state == "live-polite")),
+        "Saved is announced as a polite status: {saved_node:?}"
+    );
+}
+
+#[test]
+fn action_rows_fit_every_language_for_saving_copied_and_saved_copied() {
+    let _lab = LabGuard::enable();
+    let answer = (0..30)
+        .map(|index| format!("Line {index}: the answer keeps streaming with details."))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let size = research_size();
+    for language in LANGUAGES {
+        let _english = English;
+        crate::desktop::i18n::apply(Some(language));
+        for (name, save, copied) in [
+            ("saving", SaveState::Saving, false),
+            ("copied", SaveState::Ready, true),
+            ("saved-copied", SaveState::Saved, true),
+        ] {
+            let (mut rt, _, _) = runtime(live_recording(), false, true, size);
+            let answer = answer.clone();
+            rt.update(move |capsule, _| {
+                capsule.corner = crate::app_settings::MeetingIndicatorCorner::BottomRight;
+                capsule.research.set_meeting_id(Some("research-meeting"));
+                capsule.research.set_card(Some(Card {
+                    question: Some("What is the full plan?".into()),
+                    status: CardStatus::Complete {
+                        answer,
+                        model: None,
+                        sources: vec![ResearchSource {
+                            service: "Confluence".into(),
+                            title: "Launch plan".into(),
+                            link: Some("https://example.com/launch".into()),
+                        }],
+                    },
+                    save,
+                }));
+                if copied {
+                    capsule.research.mark_copied();
+                }
+            });
+            frame_n(&mut rt, 60);
+            let card = element(&rt, "research-card").rect;
+            assert!(
+                card[3] <= RESEARCH_CARD_MAX_HEIGHT + 1.0,
+                "{language} {name}: card {card:?} exceeds bound"
+            );
+            assert!(
+                card[0] >= -0.5
+                    && card[1] >= -0.5
+                    && card[0] + card[2] <= size.0 + 0.5
+                    && card[1] + card[3] <= size.1 + 0.5,
+                "{language} {name}: card {card:?} outside {size:?}"
+            );
+            let inner_left = card[0] + CARD_PAD - 0.5;
+            let inner_right = card[0] + card[2] - CARD_PAD + 0.5;
+            let inner_top = card[1] + CARD_PAD - 0.5;
+            let inner_bottom = card[1] + card[3] - CARD_PAD + 0.5;
+            let mut keys = vec!["research-close", "research-copy", "research-save"];
+            if copied {
+                keys.push("research-copied");
+            }
+            for key in keys {
+                let action = element(&rt, key);
+                assert!(
+                    action.rect[0] >= inner_left
+                        && action.rect[0] + action.rect[2] <= inner_right
+                        && action.rect[1] >= inner_top
+                        && action.rect[1] + action.rect[3] <= inner_bottom,
+                    "{language} {name}: {key} {:?} clipped or outside card inner {card:?}",
+                    action.rect
+                );
+                assert!(
+                    action.visible[2] >= action.rect[2] - 0.5
+                        && action.visible[3] >= action.rect[3] - 0.5,
+                    "{language} {name}: {key} is clipped: visible {:?} rect {:?}",
+                    action.visible,
+                    action.rect
+                );
+            }
+            if copied {
+                let hint = element(&rt, "research-copied");
+                assert_eq!(hint.role, "status", "{language} {name}: Copied is a status");
+                let actions = element(&rt, "research-actions").rect;
+                assert!(
+                    hint.rect[1] + hint.rect[3] <= actions[1] + 0.5,
+                    "{language} {name}: Copied hint {:?} overlaps actions {actions:?}",
+                    hint.rect
+                );
+            }
+            if save == SaveState::Saving {
+                assert!(element(&rt, "research-save").disabled);
+                assert_eq!(
+                    element(&rt, "research-save").accessible_name.as_deref(),
+                    Some(crate::desktop::i18n::tr("Saving…"))
+                );
+            }
+            if save == SaveState::Saved {
+                assert_eq!(element(&rt, "research-save").role, "status");
+                assert_eq!(
+                    element(&rt, "research-save").accessible_name.as_deref(),
+                    Some(crate::desktop::i18n::tr("Saved"))
+                );
+            }
+        }
+    }
+    crate::desktop::i18n::apply(Some("en"));
+}

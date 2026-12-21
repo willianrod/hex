@@ -462,7 +462,7 @@ impl Feature {
                 "Mute call audio to your ears while Hex keeps transcribing, and tap your shoulder when someone mentions your watched names or topics"
             }
             Self::MeetingResearch => {
-                "Ask your running OpenCode agent a question during a meeting with a spoken phrase, and read a read-only answer card beside the recording capsule"
+                "During a meeting, a spoken phrase or the research shortcut asks your running OpenCode agent a read-only research question, shows the answer on a card beside the recording capsule, and lets you Save it to the meeting"
             }
             Self::MeetingShortcut => "Start or stop recording a meeting with a keyboard shortcut",
             Self::UnifiedCapture => {

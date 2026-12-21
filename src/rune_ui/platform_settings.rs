@@ -9,8 +9,8 @@ use crate::rune_ui::lists::{row_button, row_button_labeled};
 use rune::{El, Icon, row, text};
 
 use super::controls::{
-    ButtonKind, CardRow, Choice, DESCRIPTION, METRICS, Paint, SELECT_WIDTH, SelectAction, card,
-    folder_label, folding, icon_row, icon_toggle_row, nested, note, section, select_sized,
+    ButtonKind, CardRow, Choice, DESCRIPTION, METRICS, Paint, PushSize, SELECT_WIDTH, SelectAction,
+    card, folder_label, folding, icon_row, icon_toggle_row, nested, note, section, select_sized,
     setting_row,
 };
 use super::lists::{PermissionControl, permission_control};
@@ -453,11 +453,14 @@ fn summaries_rows(ui: &Ui, p: Paint, layer: &mut Vec<El>) -> Vec<CardRow> {
         super::models::rows(ui, p, super::models::Target::MeetingSummary, layer)
             .into_iter()
             .map(super::controls::nested)
-            .chain(super::models::unavailable(
-                ui,
-                p,
-                crate::desktop::opencode_catalog::OpenCodeFeature::MeetingSummary,
-            ))
+            .chain(
+                super::models::unavailable(
+                    ui,
+                    p,
+                    crate::desktop::opencode_catalog::OpenCodeFeature::MeetingSummary,
+                )
+                .map(super::controls::nested),
+            )
             .collect()
     } else {
         Vec::new()
@@ -736,6 +739,7 @@ pub(super) fn meetings_settings(ui: &Ui, p: Paint, layer: &mut Vec<El>) -> Vec<E
                         p,
                         crate::desktop::opencode_catalog::OpenCodeFeature::MeetingResearch,
                     )
+                    .map(super::controls::nested)
                     .map(Into::into),
                 );
             }
@@ -749,7 +753,8 @@ pub(super) fn meetings_settings(ui: &Ui, p: Paint, layer: &mut Vec<El>) -> Vec<E
 
 /// Meetings › Settings › Research › Research workspace: a folder picker
 /// showing the pinned folder or the follow-active state, with Clear once one
-/// is pinned.
+/// is pinned. A long pinned path trims in the middle with its full path in a
+/// tooltip and a contextual accessible name.
 fn research_workspace_row(ui: &Ui, p: Paint) -> El {
     let workspace = ui
         .settings
@@ -757,20 +762,34 @@ fn research_workspace_row(ui: &Ui, p: Paint) -> El {
         .research_workspace
         .as_deref()
         .filter(|folder| !folder.as_os_str().is_empty());
-    let label = workspace
-        .map(folder_label)
-        .unwrap_or_else(|| tr("Choose folder…").into());
-    let mut controls = row().key("controls").gap(8.0).center_y().child(row_button(
-        p,
-        "choose-research-workspace",
-        &label,
-        ButtonKind::Secondary,
-        |ui: &mut Ui, _| {
+    let path = workspace.map(folder_label);
+    let visible = path
+        .clone()
+        .unwrap_or_else(|| tr("Choose folder…").to_owned());
+    let name = path.as_ref().map_or_else(
+        || tr("Choose folder…").to_owned(),
+        |path| tr_fill("Choose research workspace: {}", path),
+    );
+    let mut choose = rune_kit::Button::new(&name)
+        .variant(rune_kit::ButtonVariant::Neutral)
+        .label_with({
+            let visible = visible.clone();
+            move |font, ink| text(visible).font(font).color(ink).truncate_middle()
+        })
+        .on_press(|ui: &mut Ui, _: &mut rune::Tx| {
             ui.ask(PlatformRequest::Meeting(
                 MeetingRequest::ChooseResearchWorkspace,
             ));
-        },
-    ));
+        })
+        .build_small_push(p.k)
+        .key("choose-research-workspace")
+        .max_w(SELECT_WIDTH);
+    if let Some(path) = &path {
+        choose = choose.help(path);
+    }
+    #[cfg(hex_live_knobs)]
+    let choose = p.action(choose, true);
+    let mut controls = row().key("controls").gap(8.0).center_y().child(choose);
     if workspace.is_some() {
         controls = controls.child(row_button_labeled(
             p,

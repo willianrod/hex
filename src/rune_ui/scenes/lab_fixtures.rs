@@ -160,3 +160,13 @@ pub(super) fn research_settings_unavailable(ui: &mut Ui) {
     ui.models = models::Models::fixture_not_running();
     ui.settings.meetings.research_model = Some("anthropic/claude-sonnet-4-5".into());
 }
+
+/// Summaries on OpenCode and Meeting research on together: both model rows
+/// and both unavailable notices show without sharing keys.
+pub(super) fn research_and_summary_unavailable(ui: &mut Ui) {
+    research_settings_scene(ui);
+    ui.settings.meetings.summaries = crate::app_settings::MeetingSummaries::OpenCode;
+    ui.settings.meetings.opencode_model = Some("anthropic/claude-haiku-4-5".into());
+    ui.settings.meetings.research_model = Some("anthropic/claude-sonnet-4-5".into());
+    ui.models = models::Models::fixture_not_running();
+}

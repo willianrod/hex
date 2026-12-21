@@ -493,7 +493,7 @@ fn progress_and_card_copy_have_every_language() {
     crate::desktop::i18n::apply(Some("en"));
     assert_eq!(
         super::card::failure_copy(Failure::NotRunning),
-        "OpenCode isn't running. Open it, then trigger research again."
+        "OpenCode isn't running. Open it, then say your phrase or press your shortcut again to retry."
     );
 }
 
@@ -524,6 +524,11 @@ fn long_question_clamps_to_two_lines_and_keeps_its_full_accessible_label() {
         "Rune ellipsizes the question"
     );
     assert!(label.rect[3] <= 40.5, "two strong lines: {:?}", label.rect);
+    assert_eq!(
+        label.help.as_deref(),
+        Some(question),
+        "the clamped question keeps its full text as a hover tooltip"
+    );
     let heading = elements
         .iter()
         .find(|element| element.key.as_deref() == Some("research-question-row"))
@@ -536,6 +541,16 @@ fn long_question_clamps_to_two_lines_and_keeps_its_full_accessible_label() {
     assert_eq!(
         status.accessible_name.as_deref(),
         Some("Checking the meeting and workspace…")
+    );
+    let (x, y) = rt.find("research-question").unwrap();
+    rt.pointer_move(x, y);
+    for _ in 0..40 {
+        rt.frame(1.0 / 30.0);
+    }
+    assert_eq!(
+        rt.help_tooltip().map(|(tip, _)| tip),
+        Some(question),
+        "hovering the clamped question shows its full text"
     );
 }
 

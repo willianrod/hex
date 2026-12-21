@@ -213,7 +213,7 @@ pub(crate) fn model_presentation(
     let name = choice
         .map(|choice| choice.name.clone())
         .or_else(|| is_default.then(|| catalog.default_name.clone()).flatten())
-        .unwrap_or_else(|| model_id(key).to_owned());
+        .unwrap_or_else(|| friendly_model_id(key));
     let provider = choice
         .map(|choice| provider_label(&choice.provider))
         .unwrap_or_else(|| {
@@ -238,7 +238,7 @@ pub(crate) fn model_variants(catalog: &ModelCatalog, selected_key: Option<&str>)
 fn fallback_model_presentation(key: &str) -> ModelPresentation {
     let provider = key.split_once('/').map_or(key, |(provider, _)| provider);
     ModelPresentation {
-        name: model_id(key).to_owned(),
+        name: friendly_model_id(key),
         provider: provider_label(provider),
         default: None,
         #[cfg(test)]
@@ -248,6 +248,53 @@ fn fallback_model_presentation(key: &str) -> ModelPresentation {
 
 fn model_id(key: &str) -> &str {
     key.split_once('/').map_or(key, |(_, model)| model)
+}
+
+/// A saved catalog key without the loaded catalog still reads as a model
+/// name rather than a raw slug: `claude-sonnet-4-5` becomes
+/// `Claude Sonnet 4.5`.
+fn friendly_model_id(key: &str) -> String {
+    let id = model_id(key);
+    let mut words: Vec<String> = Vec::new();
+    for part in id.split(['-', '_']).filter(|part| !part.is_empty()) {
+        let numeric = part
+            .chars()
+            .all(|character| character.is_ascii_digit() || character == '.');
+        if numeric
+            && let Some(last) = words.last_mut()
+            && last
+                .chars()
+                .all(|character| character.is_ascii_digit() || character == '.')
+        {
+            last.push('.');
+            last.push_str(part);
+            continue;
+        }
+        let mut characters = part.chars();
+        let mut word: String = characters
+            .next()
+            .map(|first| first.to_uppercase().chain(characters).collect())
+            .unwrap_or_default();
+        word = word.to_ascii_lowercase();
+        let mut letters = word.chars();
+        if let Some(first) = letters.next() {
+            word = first.to_uppercase().chain(letters).collect();
+        }
+        word = match word.as_str() {
+            "Gpt" => "GPT".into(),
+            "Glm" => "GLM".into(),
+            "Llm" => "LLM".into(),
+            "Api" => "API".into(),
+            "Ai" => "AI".into(),
+            _ => word,
+        };
+        words.push(word);
+    }
+    if words.is_empty() {
+        id.to_owned()
+    } else {
+        words.join(" ")
+    }
 }
 
 pub(crate) fn provider_label(provider: &str) -> String {
@@ -438,5 +485,35 @@ mod tests {
         };
 
         assert_eq!(model_variants(&catalog, None), ["low", "high"]);
+    }
+
+    #[test]
+    fn unavailable_saved_models_get_a_friendly_fallback_name() {
+        let missing = model_presentation(
+            &ModelCatalogState::NotRunning,
+            Some("anthropic/claude-sonnet-4-5"),
+        )
+        .expect("saved key");
+        assert_eq!(missing.name, "Claude Sonnet 4.5");
+        assert_eq!(missing.provider, "Anthropic");
+        assert_eq!(missing.default, None);
+        assert_eq!(
+            model_presentation(&ModelCatalogState::NotRunning, Some("openai/gpt-5.4-mini"))
+                .expect("saved key")
+                .name,
+            "GPT 5.4 Mini"
+        );
+        let catalog = ModelCatalogState::Loaded(ModelCatalog {
+            models: vec![example_choice(Vec::new())],
+            default_key: Some("opencode/example-rewrite".into()),
+            default_name: Some("Example Rewrite".into()),
+            default_variant: None,
+        });
+        assert_eq!(
+            model_presentation(&catalog, Some("anthropic/claude-sonnet-4-5"))
+                .expect("saved key")
+                .name,
+            "Claude Sonnet 4.5"
+        );
     }
 }

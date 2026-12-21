@@ -156,7 +156,8 @@ fn phrase_row(ui: &Ui, p: Paint) -> El {
                 .key("meeting-research-phrase-error")
                 .font(DESCRIPTION)
                 .color(p.danger())
-                .wrap(),
+                .wrap()
+                .a11y_hidden(),
         );
     }
     icon_row(
