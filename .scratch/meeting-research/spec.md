@@ -6,7 +6,7 @@ During a recorded meeting, questions come up whose answers live in past Hex meet
 
 ## Solution
 
-Add an opt-in Labs feature, **Meeting research** (Meetings group, Dev audience, macOS first, off by default). While a meeting records, a **research trigger** — a configurable global shortcut or a configurable spoken phrase (default "let me take a look") heard on the local microphone track — sends bounded live context and the question to a dedicated **research session** in the already-running OpenCode service. That agent uses its workspace's read-only local file search and read-only web tools to research an answer; all MCP tools and resources stay denied in the first pass, and sensitive env files (`*.env`, `*.env.*`) stay denied while `*.env.example` stays readable.
+Add an opt-in Labs feature, **Meeting research** (Meetings group, Dev audience, macOS first, off by default). While a meeting records, a **research trigger** — a configurable global shortcut or a configurable spoken phrase (default "let me take a look") heard on the local microphone track — sends bounded live context and the question to a dedicated **research session** in the already-running OpenCode service. That agent uses read-only local file reads/search (including files outside the session workspace) and read-only web tools to research an answer; all MCP tools and resources stay denied in the first pass, and sensitive env files (`*.env`, `*.env.*`) stay denied while `*.env.example` stays readable.
 
 One **research card** attached to the recording capsule shows the interpreted question, friendly live progress lines, the streaming answer, and **research sources**. A new trigger cancels the in-flight request and replaces the card. The card offers Copy, Save, and Close; it stays until closed, replaced, or the meeting stops. Unsaved answers are ephemeral and never stored. Save is the explicit opt-in that records the question, answer, sources, time, and answering model/session with the meeting, where it appears in the Meetings detail and in Markdown exports and `hex meetings show --md` under `## Research`, following the meeting's retention and Trash. The overlay stays excluded from screen sharing and capture like the other meeting capsules, and research runs are read-only.
 
@@ -27,7 +27,7 @@ One **research card** attached to the recording capsule shows the interpreted qu
 13. As a Hex user, I want that research session to remain visible in OpenCode's session list after the meeting so I can read the thread or continue chatting there later.
 14. As a Hex user, I want the **research workspace** to follow my most recently active OpenCode workspace when the session is created, with an optional Meeting settings override to pin a folder or repository.
 15. As a Hex user, I want an optional research model setting (`provider/model`), and when it is unset research uses OpenCode's own default model.
-16. As a Hex user, I want research to use the agent workspace's read-only local file search and read-only web tools, with all MCP tools and resources excluded on this first pass, so lookups cannot trigger writes or reach connected services through MCP.
+16. As a Hex user, I want research to use read-only local file reads/search (including files outside the session workspace) and read-only web tools, with all MCP tools and resources excluded on this first pass, so lookups cannot trigger writes or reach connected services through MCP.
 17. As a Hex user, I want research runs constrained to read-only so they never send messages, post comments, create issues, edit files, or perform other writes; if Hex cannot restrict the session's tools, the feature must not silently run with full tool permissions.
 18. As a Hex user, I want Hex to start with no MCP-based retrieval, no third-party service connectors, and no embedding index, so connected Slack/Confluence/GitHub search can be added later only once a safe read-only allowlist exists.
 19. As a Hex user, I want clear failures when OpenCode isn't running or is outdated, session creation fails, the workspace is unavailable, the model fails, the agent returns no answer, or the request stalls or times out; Hex never starts or probes an OpenCode binary.
@@ -71,7 +71,7 @@ One **research card** attached to the recording capsule shows the interpreted qu
 
 - Add a per-meeting research session/controller that observes the live transcript the recording capsule already reads and accepts explicit shortcut trigger events for the active meeting.
 - Spoken trigger matching is evaluated only on microphone-track entries ("You") and only on newly appended text, word-aligned and case-/punctuation-insensitively like Hex's other spoken trigger phrases, with phrase validation and a fallback default. Use a cooldown so repeated recognition of the same utterance doesn't fire multiple requests; its key ignores trailing question words so revised trailing tokens within the cooldown don't refire. Text after the phrase in the same utterance becomes the explicit question; otherwise the question is inferred by the agent from the focus turns and displayed on the card.
-- Build the agent context from meeting metadata (title, app, calendar event/attendees when present) and a bounded recent transcript window (speaker-labeled, timestamped, default containing roughly the last 15 minutes capped to a context budget, with the newest ~1 minute marked as focus). Include clear instructions: identify the open question if no explicit query was given, research it using the agent workspace's read-only local file search and read-only web tools (with all MCP tools and resources excluded in the first pass), keep the answer concise in the transcript's language, and never take write actions.
+- Build the agent context from meeting metadata (title, app, calendar event/attendees when present) and a bounded recent transcript window (speaker-labeled, timestamped, default containing roughly the last 15 minutes capped to a context budget, with the newest ~1 minute marked as focus). Include clear instructions: identify the open question if no explicit query was given, research it using read-only local file reads/search (including files outside the session workspace) and read-only web tools (with all MCP tools and resources excluded in the first pass), keep the answer concise in the transcript's language, and never take write actions.
 - Keep one in-flight research request per meeting. A new trigger cancels/interrupts the previous request and replaces the card. The controller exposes card state transitions (interpreting/starting, progress lines, streaming answer, completed with sources, failed/timeout, saved) and a save command for completed results. Bounded overall deadline; cancellations on new trigger, meeting stop, lab off, and app quit. No work runs on the UI thread.
 - Turning the lab off resets detector state so re-enabling mid-meeting doesn't replay old transcript lines as new triggers. Trigger only while the meeting is actively recording; ignore idle/transcribing/stopping states.
 
@@ -80,9 +80,9 @@ One **research card** attached to the recording capsule shows the interpreted qu
 - Use the existing OpenCode loopback service discovery and authenticated HTTP client — never start, search for, or probe an OpenCode binary. Missing/outdated services produce the standard user-facing messages on the card.
 - Verify the current OpenCode V2 session API against primary documentation and the running contract before building: session creation/title, reading/streaming session messages or parts for progress and final answer, interrupt/cancel, per-session model selection, and a read-only/plan agent mode or per-session tool allowlist. Do not guess; record any compatibility facts the integration depends on.
 - The research session is created lazily per meeting, titled `Hex research · <meeting title>`, and reused by every trigger in that meeting. It remains in OpenCode's history after the meeting.
-- Resolve the research workspace when the session is created: the configured override when set, otherwise the directory of the most recently active OpenCode session/workspace by latest activity (`max(viewed, updated)`). Pass the workspace directory when creating/using the session; if no workspace can be resolved, fail clearly with workspace unavailable. Only folders the agent can read are searched.
+- Resolve the research workspace when the session is created: the configured override when set, otherwise the directory of the most recently active OpenCode session/workspace by latest activity (`max(viewed, updated)`). Pass the workspace directory when creating/using the session; if no workspace can be resolved, fail clearly with workspace unavailable. Local reads/search may also read files outside that workspace through the read-only `external_directory` permission; only paths the agent can read are searched and writes stay denied.
 - If a research model setting is set, request that model on the session/prompt; if the session API cannot select a model per session, fall back to OpenCode's default model and surface that limitation.
-- Read-only enforcement is a hard requirement: use OpenCode's read-only/plan agent mode or per-session tool allowlist so mutating tools (sends, posts, edits, issue creation, file writes) are unavailable. Keep sensitive env files (`*.env`, `*.env.*`) denied over the broad read allow while `*.env.example` stays readable. If OpenCode cannot restrict a session's tools, stop and surface this as a blocker rather than shipping prompt-only enforcement or silently granting full tool access.
+- Read-only enforcement is a hard requirement: use OpenCode's read-only/plan agent mode or per-session tool allowlist so mutating tools (sends, posts, edits, issue creation, file writes) are unavailable. The session ruleset allows local read/search to cross the workspace boundary through `external_directory` without granting edits, shell, or MCP access. Keep sensitive env files (`*.env`, `*.env.*`) denied over the broad read allow while `*.env.example` stays readable. If OpenCode cannot restrict a session's tools, stop and surface this as a blocker rather than shipping prompt-only enforcement or silently granting full tool access.
 - Extract friendly progress lines and final text from the session's messages/parts (mapping tool activity to short user-facing status like querying past meetings, searching a connected service, reading the workspace) and parse a trailing Sources list into structured source entries (service, title, optional URL). If no structured sources are found, show the answer and omit the sources section. Never pass raw logs/tool payloads to the card or logs.
 - Error mapping covers: OpenCode not running, outdated service, session creation failure, missing/unreadable workspace, model unavailable/failure, empty answer, request timeout, and session disappearing mid-request. A later trigger retries and may recreate the session. Provide Copy-safe plain text and never write transcript content, questions, answers, or full URLs to event logs/diagnostics.
 
@@ -104,7 +104,7 @@ One **research card** attached to the recording capsule shows the interpreted qu
 
 ### Cross-cutting
 
-- No Hex-owned Slack/Confluence/GitHub connectors, no text embedding model or semantic index, and no MCP tools or resources in this first pass; research reads the agent workspace's local docs/code and read-only web results. The per-session ruleset stays default-deny and allows only local workspace read/search and web reads, with `*.env`/`*.env.*` denied and `*.env.example` allowed.
+- No Hex-owned Slack/Confluence/GitHub connectors, no text embedding model or semantic index, and no MCP tools or resources in this first pass; research reads local docs/code (including files outside the session workspace through the read-only `external_directory` allow) and read-only web results. The per-session ruleset stays default-deny and allows only local read/search and web reads, with `external_directory` allowing reads outside the workspace, `*.env`/`*.env.*` denied and `*.env.example` allowed; writes, shell, and MCP access stay denied.
 - Preserve existing privacy rules: never log transcript excerpts, questions, answers, or full URLs; no network calls from Hex other than to the loopback OpenCode service; read-only enforcement and default screen-share hiding are deliberate boundaries.
 - Keep files within the repo's code-shape limits; keep existing notes, chapters, Radar, shortcut, and meeting export behavior intact.
 
@@ -152,3 +152,25 @@ Final local verification (Linux, 2026-12-20, `HEX_NO_AUDIO=1`, `--test-threads=1
 ## Windows support
 
 Windows support was ported on `ticket/08-windows-support` (2026-12-21): Labs › Meeting research now lists for macOS and Windows developer builds (still Dev audience, off by default, stable builds excluded). Windows uses the shared settings rows, model picker, folder dialog, and a global shortcut gated to active recordings, plus WSL workspace mapping and capsule window sizing for the research card. Windows escape focus is available in developer builds launched with the lab on; lab-off launches and stable builds keep non-activating capsules (`KeyPolicy::None`) while Close remains available, and changing the lab after launch needs a restart for capsule focus to follow it. See ticket 08 and `docs/windows.md`.
+
+## Runtime fixes
+
+A follow-up on `fix/research-reuse-and-external-read` (2026-12-21) fixed two
+bugs found in live Windows testing against OpenCode 2.6.4:
+
+- Reused research sessions now wait for the just-queued prompt's own
+  completion: `outcome` must be present; if either `busy` or `idle` is
+  present, `idle` must be present and (when `busy` is present) `idle >= busy`;
+  and a matching outcome needs a newer `idle` than the pre-prompt baseline
+  (the legacy `updated` fallback applies only when both `busy` and `idle` are
+  absent). A stale `succeeded` or `failed` outcome while the new run is active
+  no longer finishes or fails the card with `EmptyAnswer` or `ModelFailed`.
+- The ordered default-deny ruleset appends
+  `{ action: "external_directory", resource: "*", effect: "allow" }` so
+  read-only local `read`/`glob`/`grep` can reach files outside the session
+  workspace, while the `*.env`/`*.env.*` read denies and all write, shell, and
+  MCP restrictions remain unchanged. Read-back verification still checks the
+  exact ordered ruleset.
+
+The prompt wording, loopback fixture regression tests, and
+`docs/opencode-compatibility.md` session contract were updated with the fixes.

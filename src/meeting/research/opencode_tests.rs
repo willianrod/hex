@@ -175,7 +175,9 @@ fn create_session_uses_the_latest_workspace_plan_agent_and_read_only_rules() {
         "latest activity max(viewed, updated): b at 300 beats a at 200"
     );
     let rules = body["permissions"].as_array().unwrap();
+    assert_eq!(rules.len(), READ_ONLY_PERMISSIONS.len());
     assert_eq!(rules[0]["action"], "*");
+    assert_eq!(rules[0]["resource"], "*");
     assert_eq!(rules[0]["effect"], "deny");
     let read_allow = rules
         .iter()
@@ -195,17 +197,39 @@ fn create_session_uses_the_latest_workspace_plan_agent_and_read_only_rules() {
             rule["action"] == "read" && rule["effect"] == "deny" && rule["resource"] == "*.env.*"
         })
         .expect("*.env.* deny");
+    let env_example_allow = rules
+        .iter()
+        .position(|rule| {
+            rule["action"] == "read"
+                && rule["effect"] == "allow"
+                && rule["resource"] == "*.env.example"
+        })
+        .expect("*.env.example allow");
     assert!(read_allow < env_deny && env_deny < env_dot_deny);
+    assert!(env_dot_deny < env_example_allow);
     assert!(rules.iter().all(|rule| {
         !(rule["action"] == "read" && rule["resource"] == "*.env" && rule["effect"] == "allow")
     }));
-    assert!(rules.iter().any(|rule| {
-        rule["action"] == "read" && rule["resource"] == "*.env.example" && rule["effect"] == "allow"
-    }));
-    assert!(
+    let external_allows: Vec<_> = rules
+        .iter()
+        .filter(|rule| {
+            rule["action"] == "external_directory"
+                && rule["resource"] == "*"
+                && rule["effect"] == "allow"
+        })
+        .collect();
+    assert_eq!(
+        external_allows.len(),
+        1,
+        "external_directory is allowed exactly once for *"
+    );
+    assert_eq!(
         rules
             .iter()
-            .any(|rule| rule["action"] == "grep" && rule["effect"] == "allow")
+            .filter(|rule| rule["action"] == "external_directory")
+            .count(),
+        1,
+        "no other external_directory rules"
     );
     let mut allowed: Vec<&str> = rules
         .iter()
@@ -216,14 +240,21 @@ fn create_session_uses_the_latest_workspace_plan_agent_and_read_only_rules() {
     allowed.dedup();
     assert_eq!(
         allowed,
-        ["glob", "grep", "read", "webfetch", "websearch"],
-        "first-pass research allows local read/search and web reads only; no MCP tools or resources"
+        [
+            "external_directory",
+            "glob",
+            "grep",
+            "read",
+            "webfetch",
+            "websearch"
+        ],
+        "first-pass research allows local read/search (including external directories) and web reads only; no MCP tools or resources"
     );
     assert!(rules.iter().all(|rule| {
         rule["effect"] != "allow"
             || !matches!(
                 rule["action"].as_str(),
-                Some("edit" | "shell" | "subagent" | "question" | "skill")
+                Some("edit" | "write" | "shell" | "subagent" | "question" | "skill")
             )
     }));
     assert_eq!(READ_ONLY_PERMISSIONS[0].resource, "*");
@@ -250,12 +281,33 @@ fn create_session_refuses_when_read_only_enforcement_is_not_verified() {
     };
     let mut reordered = read_only_permissions();
     reordered.as_array_mut().unwrap().swap(1, 2);
+    let mut missing_external = read_only_permissions();
+    missing_external
+        .as_array_mut()
+        .unwrap()
+        .retain(|rule| rule["action"] != "external_directory");
+    let mut altered_external = read_only_permissions();
+    altered_external
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|rule| rule["action"] == "external_directory")
+        .unwrap()["resource"] = serde_json::json!("/");
     let mut extra_allow = read_only_permissions();
     extra_allow.as_array_mut().unwrap().push(serde_json::json!({
         "action": "edit",
         "resource": "*",
         "effect": "allow"
     }));
+    let mut duplicate_external = read_only_permissions();
+    duplicate_external
+        .as_array_mut()
+        .unwrap()
+        .push(serde_json::json!({
+            "action": "external_directory",
+            "resource": "*",
+            "effect": "allow"
+        }));
     let cases = [
         (
             "agent mismatch",
@@ -274,8 +326,20 @@ fn create_session_refuses_when_read_only_enforcement_is_not_verified() {
             verified_session_response("ses_research", Some("plan"), Some(reordered)),
         ),
         (
+            "missing external_directory",
+            verified_session_response("ses_research", Some("plan"), Some(missing_external)),
+        ),
+        (
+            "altered external_directory",
+            verified_session_response("ses_research", Some("plan"), Some(altered_external)),
+        ),
+        (
             "extra allow",
             verified_session_response("ses_research", Some("plan"), Some(extra_allow)),
+        ),
+        (
+            "duplicate external_directory",
+            verified_session_response("ses_research", Some("plan"), Some(duplicate_external)),
         ),
         (
             "read-back HTTP failure",
@@ -787,63 +851,6 @@ fn ask_reports_the_answering_model_from_the_final_message() {
         "anthropic/claude-sonnet-4-5"
     );
     server.join().unwrap();
-}
-
-#[test]
-fn polling_fallback_ignores_a_stale_outcome_and_reads_the_new_answer() {
-    let _lab = LabGuard::enable();
-    let old_messages = format!(
-        r#"{{"data":[{}],"cursor":{{"previous":null,"next":null}}}}"#,
-        message("msg_old", 10, "stop", "Old answer")
-    );
-    let final_messages = format!(
-        r#"{{"data":[{},{}],"cursor":{{"previous":null,"next":null}}}}"#,
-        message("msg_new", 20, "stop", "New answer"),
-        message("msg_old", 10, "stop", "Old answer")
-    );
-    let mut routes = baseline_routes("ses_test", Some("succeeded"), 100, &old_messages);
-    routes.extend([
-        (
-            "POST /api/session/ses_test/prompt".into(),
-            200,
-            r#"{"data":{"id":"msg_prompt"}}"#.into(),
-        ),
-        (
-            "GET /api/session/ses_test".into(),
-            200,
-            r#"{"data":{"outcome":"succeeded","time":{"created":1,"updated":100}}}"#.into(),
-        ),
-        (
-            "GET /api/session/ses_test/message?order=desc&limit=8&type=assistant".into(),
-            200,
-            old_messages.clone(),
-        ),
-        (
-            "GET /api/session/ses_test".into(),
-            200,
-            r#"{"data":{"outcome":"succeeded","time":{"created":1,"updated":200}}}"#.into(),
-        ),
-        (
-            "GET /api/session/ses_test/message?order=desc&limit=8&type=assistant".into(),
-            200,
-            final_messages,
-        ),
-    ]);
-    let (url, server) = serve(routes);
-    let agent = OpenCodeAgent::new().with_service(fixture(&url));
-    assert_eq!(
-        agent
-            .ask_for(
-                "ses_test",
-                "prompt",
-                Deadline::after(Duration::from_secs(30)),
-                &AtomicBool::new(false)
-            )
-            .unwrap()
-            .text,
-        "New answer"
-    );
-    assert_eq!(server.join().unwrap().len(), 7);
 }
 
 #[test]

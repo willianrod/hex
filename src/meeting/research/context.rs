@@ -179,7 +179,7 @@ pub fn build_prompt(
     prompt.push_str(&format!(
         "\nInstructions:\n\
          - Answer in the same language as the meeting transcript{}.\n\
-         - Use only read-only local workspace tools and read-only web tools. Never send messages, post comments, create issues, edit files, or take any other write action.\n\
+         - Use only read-only local file tools (including files outside the workspace) and read-only web tools. Never send messages, post comments, create issues, edit files, or take any other write action.\n\
          - MCP tools and resources are excluded: do not use MCP tools or resources.\n\
          - Keep the answer concise and grounded in what you found.\n\
          - Start your reply with one line `{QUESTION_HEADER}: <the question you are answering>`, then give the answer.\n\

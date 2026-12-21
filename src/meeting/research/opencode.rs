@@ -11,13 +11,12 @@
 //! `POST /api/session/{id}/interrupt?resume=false` stops a run.
 //!
 //! Read-only enforcement is a default-deny session ruleset: every action is
-//! denied first, then only read-only local workspace search and web reads are
-//! allowed. Mutating tools (edits, shell, subagents, writes, sends, comments,
-//! issue creation) stay denied and need no promise from the prompt, and all
-//! MCP tools/resources stay denied in the first pass. After creating a
-//! session, Hex reads it back from `GET /api/session/{id}` and refuses to
-//! prompt unless the `plan` agent and the complete read-only ruleset were
-//! retained.
+//! denied first, then only read-only local file reads/search (including paths
+//! outside the workspace via `external_directory`) and web reads are allowed.
+//! Mutating tools (edits, shell, subagents, writes, sends, comments, issue
+//! creation) and all MCP tools/resources stay denied in the first pass. After
+//! creating a session, Hex reads it back from `GET /api/session/{id}` and
+//! refuses to prompt unless the `plan` agent and complete ruleset remain.
 
 use std::collections::HashSet;
 use std::path::Path;
@@ -54,6 +53,8 @@ struct PermissionRule {
 /// denies everything, so no MCP tool, skill, subagent, shell, or edit can
 /// run unless explicitly listed below. Sensitive env files inherit the base
 /// policy's protection without letting the broad read allow override it.
+/// `external_directory` lets only local read/search cross the workspace
+/// boundary; writes, shell, and MCP access stay denied.
 const READ_ONLY_PERMISSIONS: &[PermissionRule] = &[
     PermissionRule {
         action: "*",
@@ -101,6 +102,13 @@ const READ_ONLY_PERMISSIONS: &[PermissionRule] = &[
     },
     PermissionRule {
         action: "websearch",
+        resource: "*",
+        effect: "allow",
+    },
+    // Allow local read/search to reach paths outside the session workspace;
+    // the read deny rules above still protect env files.
+    PermissionRule {
+        action: "external_directory",
         resource: "*",
         effect: "allow",
     },
@@ -216,6 +224,10 @@ struct WireSession {
 struct WireTime {
     #[serde(default)]
     updated: u64,
+    #[serde(default)]
+    busy: Option<u64>,
+    #[serde(default)]
+    idle: Option<u64>,
     #[serde(default)]
     viewed: Option<u64>,
 }
@@ -367,6 +379,7 @@ struct SessionInfo {
 struct SessionBaseline {
     outcome: Option<SessionOutcome>,
     updated: u64,
+    idle: Option<u64>,
 }
 
 impl SessionBaseline {
@@ -374,14 +387,37 @@ impl SessionBaseline {
         Self {
             outcome: info.outcome,
             updated: info.time.updated,
+            idle: info.time.idle,
         }
     }
 
+    /// Reused sessions keep the previous outcome while the next prompt is
+    /// active (`busy` and `updated` advance, `idle` stays old). Require the
+    /// run to be idle and a matching outcome's idle time to advance; legacy
+    /// payloads without busy/idle fall back to `updated`.
     fn is_new_completion(&self, info: &SessionInfo) -> bool {
-        info.outcome.is_some()
-            && (self.outcome.is_none()
-                || info.outcome != self.outcome
-                || info.time.updated > self.updated)
+        let Some(outcome) = info.outcome else {
+            return false;
+        };
+        let time = &info.time;
+        let has_run_times = time.busy.is_some() || time.idle.is_some();
+        if has_run_times {
+            let Some(idle) = time.idle else {
+                return false;
+            };
+            if time.busy.is_some_and(|busy| idle < busy) {
+                return false;
+            }
+        }
+        match self.outcome {
+            None => true,
+            Some(baseline) if baseline != outcome => true,
+            Some(_) if has_run_times => match self.idle {
+                Some(baseline_idle) => time.idle.is_some_and(|idle| idle > baseline_idle),
+                None => true,
+            },
+            Some(_) => time.updated > self.updated,
+        }
     }
 }
 
@@ -805,3 +841,7 @@ mod tests;
 #[cfg(test)]
 #[path = "opencode_stream_tests.rs"]
 mod stream_tests;
+
+#[cfg(test)]
+#[path = "opencode_reuse_tests.rs"]
+mod reuse_tests;
