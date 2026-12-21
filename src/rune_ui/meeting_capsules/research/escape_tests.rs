@@ -7,7 +7,7 @@ use super::test_support::{frame_n, live_recording, research_size, test_controlle
 use crate::meeting::research::{Card, CardUpdate, LabGuard};
 
 #[test]
-fn capsule_keys_are_macos_dev_capable_and_escape_is_inert_while_off() {
+fn capsule_keys_are_dev_capable_and_escape_is_inert_while_off() {
     let size = research_size();
     let (mut rt, _, _) = runtime(live_recording(), false, true, size);
     rt.on_key = Some(super::overlay_key);
@@ -25,11 +25,17 @@ fn capsule_keys_are_macos_dev_capable_and_escape_is_inert_while_off() {
         rune::KeyPolicy::OnDemand,
         "dev macOS builds keep the capsules key-capable from launch so enabling the lab later works"
     );
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(target_os = "windows")]
     assert_eq!(
         super::capsule_key_policy(),
         rune::KeyPolicy::None,
-        "research is macOS-only so other OSes never request capsule keys"
+        "dev Windows builds keep the capsules non-activating while the lab is off"
+    );
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    assert_eq!(
+        super::capsule_key_policy(),
+        rune::KeyPolicy::None,
+        "other OSes never request capsule keys"
     );
     rt.key(rune::KeyEvent {
         key: rune::Key::Escape,
@@ -42,12 +48,27 @@ fn capsule_keys_are_macos_dev_capable_and_escape_is_inert_while_off() {
     );
 
     let _lab = LabGuard::enable();
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
+    assert_eq!(
+        super::capsule_key_policy(),
+        rune::KeyPolicy::OnDemand,
+        "a dev macOS or Windows build with the lab on makes the capsules key-capable"
+    );
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    assert_eq!(super::capsule_key_policy(), rune::KeyPolicy::None);
     rt.key(rune::KeyEvent {
         key: rune::Key::Escape,
         mods: rune::Mods::default(),
     });
     frame_n(&mut rt, 2);
     assert!(rt.state.research.card().is_none());
+}
+
+#[test]
+fn stable_builds_never_request_capsule_keys() {
+    let _lab = LabGuard::enable();
+    let _stable = crate::dev_build::pretend_stable();
+    assert_eq!(super::capsule_key_policy(), rune::KeyPolicy::None);
 }
 
 #[test]

@@ -89,9 +89,10 @@ fixed by reselecting the model; Hex does not guess an ID migration.
 
 ## Session research contract
 
-Live meeting research (Labs › Meeting research, macOS developer builds) uses
-OpenCode's V2 session API through the same verified loopback registration and
-authenticated HTTP transport above, never starting or probing anything:
+Live meeting research (Labs › Meeting research, macOS and Windows developer
+builds) uses OpenCode's V2 session API through the same verified loopback
+registration and authenticated HTTP transport above, never starting or
+probing anything:
 
 - `POST /api/session` with `title: "Hex research · <meeting title>"`,
   `agent: "plan"`, a `location.directory`, an optional `model` `Model.Ref`
@@ -100,7 +101,12 @@ authenticated HTTP transport above, never starting or probing anything:
   override when set — Hex checks it is an absolute, existing, readable folder
   before any request and fails with `WorkspaceUnavailable` otherwise — and
   otherwise the most recently active OpenCode workspace by latest
-  `max(viewed, updated)`. A configured `meetings.research_model`
+  `max(viewed, updated)`. A WSL service receives a pinned Windows folder as
+  the distribution's Linux path through its `[automount]` root (`C:\repo` →
+  `/mnt/c/repo` by default; a path outside a mounted drive fails with
+  `WorkspaceUnavailable`), while a Windows service keeps the Windows path;
+  the active workspace comes from OpenCode's own session list and is already
+  a server-side path. A configured `meetings.research_model`
   (`provider/model`) is sent as `model` on session creation; blank or
   malformed values are omitted so OpenCode's default model answers, and a
   model/unsupported-model error or failed outcome surfaces as the card's model

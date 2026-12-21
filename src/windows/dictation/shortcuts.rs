@@ -67,6 +67,7 @@ pub(super) struct Shortcuts {
     pub(super) second_dictation_hotkey: Option<WindowsHotkey>,
     pub(super) model_switch_hotkey: Option<WindowsHotkey>,
     pub(super) meeting_hotkey: Option<WindowsHotkey>,
+    pub(super) research_hotkey: Option<WindowsHotkey>,
     pub(super) screen_recording_hotkey: Option<WindowsHotkey>,
     pub(super) annotate_hotkey: Option<WindowsHotkey>,
     pub(super) cancel_hotkey: Option<WindowsHotkey>,
@@ -89,6 +90,7 @@ impl Shortcuts {
             second_dictation_hotkey: config.second_dictation_hotkey.clone(),
             model_switch_hotkey: config.model_switch_hotkey.clone(),
             meeting_hotkey: config.meeting_hotkey.clone(),
+            research_hotkey: config.research_hotkey.clone(),
             screen_recording_hotkey: config.screen_recording_hotkey.clone(),
             annotate_hotkey: config.annotate_hotkey.clone(),
             cancel_hotkey: config.cancel_hotkey.clone(),
@@ -112,6 +114,7 @@ impl Shortcuts {
             self.second_dictation_hotkey.clone(),
             self.model_switch_hotkey.clone(),
             self.meeting_hotkey.clone(),
+            self.research_hotkey.clone(),
             self.screen_recording_hotkey.clone(),
             self.annotate_hotkey.clone(),
             self.cancel_hotkey.clone(),
@@ -130,6 +133,40 @@ mod tests {
     use crate::app_settings::{AppSettings, HotkeyBinding, ScreenshotSettings};
     use crate::windows::dictation::WindowsDictationConfig;
     use crate::windows::input::WindowsHotkey;
+
+    #[test]
+    fn meeting_research_registers_only_while_its_lab_is_available() {
+        let binding = HotkeyBinding {
+            modifiers: crate::app_settings::HotkeyModifiers::control_option(),
+            key: Some(crate::app_settings::HotkeyKey::named("r")),
+        };
+        let mut settings = AppSettings {
+            meetings: crate::app_settings::MeetingSettings {
+                enabled: true,
+                research_hotkey: Some(binding.clone()),
+                ..Default::default()
+            },
+            ..AppSettings::default()
+        };
+        let registered = |settings: &AppSettings| {
+            Shortcuts::from_config(&WindowsDictationConfig::from_settings(settings))
+                .research_hotkey
+                .clone()
+        };
+
+        assert!(
+            registered(&settings).is_none(),
+            "the lab off registers nothing"
+        );
+        settings.labs.meeting_research = true;
+        assert_eq!(registered(&settings), Some(WindowsHotkey::from(&binding)));
+
+        settings.meetings.enabled = false;
+        assert!(registered(&settings).is_none());
+        settings.meetings.enabled = true;
+        let _stable = crate::dev_build::pretend_stable();
+        assert!(registered(&settings).is_none());
+    }
 
     #[test]
     fn screen_recording_registers_only_while_its_lab_is_on() {

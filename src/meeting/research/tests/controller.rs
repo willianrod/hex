@@ -57,6 +57,28 @@ fn configured_phrase_changes_apply_to_subsequent_controller_triggers() {
 }
 
 #[test]
+fn shortcut_gate_requires_the_lab_and_an_actively_recording_meeting() {
+    assert!(!crate::meeting::research::shortcut_active());
+    let recording = crate::meeting::active::test_recording();
+    assert!(
+        !crate::meeting::research::shortcut_active(),
+        "a recording with the lab off is not enough"
+    );
+    {
+        let _lab = LabGuard::enable();
+        assert!(
+            crate::meeting::research::shortcut_active(),
+            "an active recording with the lab on opens the shortcut gate"
+        );
+    }
+    assert!(
+        !crate::meeting::research::shortcut_active(),
+        "turning the lab off closes the gate during a recording"
+    );
+    drop(recording);
+}
+
+#[test]
 fn shortcut_trigger_shares_the_session_drives_inferred_question_and_supersedes_inflight() {
     let _lab = LabGuard::enable();
     let _recording = crate::meeting::active::test_recording();

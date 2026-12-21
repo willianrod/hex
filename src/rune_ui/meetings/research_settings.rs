@@ -205,7 +205,7 @@ mod tests {
         rt.frame(0.0);
     }
 
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
     fn tap(rt: &mut Runtime<Ui>, key: &str) {
         let (x, y) = rt.find(key).unwrap_or_else(|| panic!("missing {key}"));
         rt.pointer_down(x, y);
@@ -285,7 +285,7 @@ mod tests {
             rt_state.state.meetings.research_phrase.edit().text,
             crate::meeting::research::DEFAULT_PHRASE
         );
-        #[cfg(target_os = "macos")]
+        #[cfg(any(target_os = "macos", target_os = "windows"))]
         {
             assert!(rt_state.find("meeting-research-shortcut").is_some());
             assert!(rt_state.find("meeting-research-hotkey").is_some());
@@ -327,7 +327,7 @@ mod tests {
         );
 
         // The recorder starts for the new shortcut target.
-        #[cfg(target_os = "macos")]
+        #[cfg(any(target_os = "macos", target_os = "windows"))]
         {
             use crate::rune_ui::ShortcutTarget;
             tap(&mut rt_state, "meeting-research-hotkey");

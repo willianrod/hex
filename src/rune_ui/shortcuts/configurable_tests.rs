@@ -562,14 +562,22 @@ fn meeting_research_shortcut_row_follows_lab_meetings_and_platform() {
         get(&rows, "Start research during a recording").keys,
         binding("r").keycaps()
     );
-    for caps in [Capabilities::LINUX, Capabilities::WINDOWS] {
-        let rows = catalogue(&ui_for(
-            caps,
-            DesktopShortcuts::Registered,
-            settings.clone(),
-        ));
-        assert!(find(&rows, "Start research during a recording").is_none());
-    }
+    let rows = catalogue(&ui_for(
+        Capabilities::WINDOWS,
+        DesktopShortcuts::Registered,
+        settings.clone(),
+    ));
+    assert_eq!(
+        get(&rows, "Start research during a recording").keys,
+        binding("r").keycaps(),
+        "Windows developer builds show the configured research shortcut"
+    );
+    let rows = catalogue(&ui_for(
+        Capabilities::LINUX,
+        DesktopShortcuts::Registered,
+        settings.clone(),
+    ));
+    assert!(find(&rows, "Start research during a recording").is_none());
     settings.meetings.enabled = false;
     let rows = catalogue(&mac(settings.clone()));
     assert!(find(&rows, "Start research during a recording").is_none());

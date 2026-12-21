@@ -26,7 +26,7 @@ pub enum HotkeySlot {
     ModelSwitch,
     /// Labs › Meeting shortcut.
     Meeting,
-    /// Labs › Meeting research's global trigger shortcut (macOS).
+    /// Labs › Meeting research's global trigger shortcut (macOS and Windows).
     MeetingResearch,
     /// Labs › More dictation shortcuts (macOS): row `index`'s binding.
     ExtraDictation(usize),

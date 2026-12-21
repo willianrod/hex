@@ -384,7 +384,7 @@ mod tests {
     }
 
     #[test]
-    fn research_settings_follow_the_macos_dev_lab() {
+    fn research_settings_follow_the_macos_windows_dev_lab() {
         let json = serde_json::to_value(AppSettings::default()).unwrap();
         for os in [Os::Macos, Os::Windows, Os::Linux] {
             let capabilities = |name: &str| capability(os, name);
@@ -404,7 +404,7 @@ mod tests {
                     "meetings.research_model",
                 ] {
                     let key = keys().find(|key| key.key == name).expect(name);
-                    let expected = os == Os::Macos && dev_build;
+                    let expected = matches!(os, Os::Macos | Os::Windows) && dev_build;
                     let write = check_write(key, &env);
                     assert_eq!(
                         write.is_ok(),

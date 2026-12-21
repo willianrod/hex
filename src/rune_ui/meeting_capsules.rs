@@ -580,6 +580,11 @@ impl Capsule {
 
     /// The capsule's window size, for snapping a drag.
     fn window_size(&self) -> (f32, f32) {
+        // A card-only capsule always snaps to the card alone, even while a
+        // Windows recording window still holds the larger size it is leaving.
+        if let Some(size) = self.card_only_window_size() {
+            return size;
+        }
         // On Windows the recording window follows what it draws: snap by the
         // size it was last given, not the one the surface is heading to.
         #[cfg(target_os = "windows")]
@@ -588,9 +593,6 @@ impl Capsule {
             State::Recording { .. } | State::Finalizing { .. } | State::Ready { .. }
         ) && let Some(size) = self.recording_window.size()
         {
-            return size;
-        }
-        if let Some(size) = self.card_only_window_size() {
             return size;
         }
         if self.presentation.inherits_offer_window() {
@@ -819,10 +821,12 @@ impl MeetingCapsules {
                 // recording of the screen leaves them out, as far as the OS can.
                 .options(rune::OverlayOptions {
                     exclude_from_capture: capsule_exclude_from_capture(),
-                    // Dev macOS builds make both capsule windows able to take
-                    // keys on click so Escape can close the research card from
-                    // launch, including after the lab is enabled mid-session;
-                    // stable builds and other OSes keep KeyPolicy::None.
+                    // A dev macOS build makes both capsule windows able to
+                    // take keys on click so Escape can close the research
+                    // card from launch, including after the lab is enabled
+                    // mid-session. A dev Windows build does so only when the
+                    // lab was on at launch; lab-off launches, stable builds,
+                    // and other OSes keep KeyPolicy::None.
                     keys: research::capsule_key_policy(),
                     ..Default::default()
                 })

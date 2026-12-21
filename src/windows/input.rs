@@ -33,6 +33,7 @@ mod foreground;
 mod modifier_chord;
 mod modifiers;
 mod rearm;
+mod research;
 mod screen_recording;
 mod watchdog;
 
@@ -41,38 +42,7 @@ use self::disposition::Handled;
 use self::modifiers::{LeftControl, ModifierState, SideDownTimes, key_down};
 
 /// The executable of the process that owns `window`.
-pub fn window_process_path(
-    window: windows_sys::Win32::Foundation::HWND,
-) -> Option<std::path::PathBuf> {
-    use windows_sys::Win32::Foundation::CloseHandle;
-    use windows_sys::Win32::System::Threading::{
-        OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW,
-    };
-    use windows_sys::Win32::UI::WindowsAndMessaging::GetWindowThreadProcessId;
-
-    if window.is_null() {
-        return None;
-    }
-    unsafe {
-        let mut pid = 0_u32;
-        GetWindowThreadProcessId(window, &mut pid);
-        if pid == 0 {
-            return None;
-        }
-        let process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
-        if process.is_null() {
-            return None;
-        }
-        let mut buffer = [0_u16; 1024];
-        let mut length = buffer.len() as u32;
-        let ok = QueryFullProcessImageNameW(process, 0, buffer.as_mut_ptr(), &mut length);
-        CloseHandle(process);
-        if ok == 0 {
-            return None;
-        }
-        Some(String::from_utf16_lossy(&buffer[..length as usize]).into())
-    }
-}
+pub use self::activity::window_process_path;
 
 /// A shortcut as the keyboard hook matches it: the chord's modifier keys,
 /// each with its side, and the named key. Settings store it as a portable
@@ -219,6 +189,9 @@ pub enum HotkeyAction {
     ModelSwitch,
     /// Labs › Meeting shortcut: start or stop recording a meeting.
     Meeting,
+    /// Labs › Meeting research shortcut: start research while a meeting
+    /// actively records with the lab on; the hook consumes it only then.
+    MeetingResearch,
     /// Labs › Screen recording shortcut: toggles the standalone recording.
     ScreenRecording,
     /// The Annotate key went down, and came up (`CaptureUp`).
@@ -289,6 +262,10 @@ struct CallbackState {
     meeting: Option<WindowsHotkey>,
     meeting_vk: Option<u32>,
     meeting_down: bool,
+    /// Labs › Meeting research shortcut, while Meetings and its lab are on
+    /// and bound; matched only while a meeting actively records.
+    research: Option<WindowsHotkey>,
+    research_state: research::State,
     /// Labs › Screen recording shortcut, while its Lab is on and it is bound.
     screen_recording: Option<WindowsHotkey>,
     screen_recording_state: screen_recording::State,
@@ -458,6 +435,7 @@ pub(crate) fn set_capture_inhibited(inhibited: bool) {
         // read as that release and be swallowed (#3253).
         state.model_switch_down = false;
         state.meeting_down = false;
+        state.research_state.reset();
         state.screen_recording_state.reset();
         state.cancel_down = false;
         state.drawing_escape_down = false;
@@ -521,6 +499,7 @@ impl WindowsHotkeyMonitor {
         second: Option<WindowsHotkey>,
         model_switch: Option<WindowsHotkey>,
         meeting: Option<WindowsHotkey>,
+        research: Option<WindowsHotkey>,
         screen_recording: Option<WindowsHotkey>,
         annotate: Option<WindowsHotkey>,
         cancel: Option<WindowsHotkey>,
@@ -544,6 +523,7 @@ impl WindowsHotkeyMonitor {
         let second_trigger_vk = chord_virtual_key(second.as_ref(), "Second dictation shortcut")?;
         let model_switch_vk = chord_virtual_key(model_switch.as_ref(), "Model switch shortcut")?;
         let meeting_vk = chord_virtual_key(meeting.as_ref(), "Meeting shortcut")?;
+        let research_state = research::State::new(research.as_ref())?;
         let screen_recording_state = screen_recording::State::new(screen_recording.as_ref())?;
         let annotate_trigger_vk = chord_virtual_key(annotate.as_ref(), "Annotate")?;
         let label = binding.label();
@@ -573,6 +553,8 @@ impl WindowsHotkeyMonitor {
             meeting,
             meeting_vk,
             meeting_down: false,
+            research,
+            research_state,
             screen_recording,
             screen_recording_state,
             annotate,
@@ -1066,6 +1048,9 @@ fn process_button(
             if let Some(handled) = screen_recording::process(state, vk, is_down, is_up, time) {
                 return handled;
             }
+            if let Some(handled) = research::process(state, vk, is_down, is_up, time) {
+                return handled;
+            }
             // Escape stops Annotate's drawing, never its recording, when no
             // dictation takes it.
             if vk == u32::from(VK_ESCAPE)
@@ -1255,6 +1240,7 @@ fn send_event(state: &mut CallbackState, action: HotkeyAction, timestamp_ms: u32
         HotkeyAction::PasteLast
         | HotkeyAction::ModelSwitch
         | HotkeyAction::Meeting
+        | HotkeyAction::MeetingResearch
         | HotkeyAction::ScreenRecording
         | HotkeyAction::Capture
         | HotkeyAction::CaptureUp => {}
@@ -1498,7 +1484,7 @@ fn single_character(name: &str) -> Option<char> {
 
 #[cfg(test)]
 mod tests {
-    use windows_sys::Win32::UI::Input::KeyboardAndMouse::VK_LCONTROL;
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::{VK_LCONTROL, VK_LSHIFT};
 
     use super::*;
 
@@ -1585,6 +1571,8 @@ mod tests {
             meeting: None,
             meeting_vk: None,
             meeting_down: false,
+            research: None,
+            research_state: Default::default(),
             screen_recording: None,
             screen_recording_state: Default::default(),
             annotate: None,
@@ -2585,6 +2573,65 @@ mod tests {
             events.try_recv().map(|event| event.action),
             Ok(HotkeyAction::Finish)
         );
+
+        CALLBACK_STATE
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .take();
+    }
+
+    #[test]
+    fn meeting_research_shortcut_fires_only_while_recording_and_lab_on() {
+        let _state = state_lock();
+        let events = callback_state(ctrl_space(), false);
+        let key = u16::try_from(virtual_key("r").unwrap()).unwrap();
+        {
+            let mut guard = CALLBACK_STATE
+                .lock()
+                .unwrap_or_else(|error| error.into_inner());
+            let state = guard.as_mut().expect("installed");
+            let research = WindowsHotkey {
+                control: Some(ModifierSide::Either),
+                shift: Some(ModifierSide::Either),
+                key: Some("r".into()),
+                ..WindowsHotkey::default()
+            };
+            state.research_state =
+                super::research::State::new(Some(&research)).expect("research shortcut key");
+            state.research = Some(research);
+        }
+        let held = |name: u16| matches!(name, VK_LCONTROL | VK_LSHIFT);
+
+        // Lab off and idle: the chord reaches the app and starts nothing.
+        let press = process_button(u32::from(key), LeftControl::Other, true, 1_000, held);
+        assert_eq!(press.disposition, Disposition::Pass);
+        assert!(events.try_recv().is_err());
+
+        let _lab = crate::meeting::research::LabGuard::enable();
+        let _recording = crate::meeting::active::test_recording();
+        let press = process_button(u32::from(key), LeftControl::Other, true, 1_100, held);
+        assert_eq!(press.disposition, Disposition::Suppress);
+        assert_eq!(
+            events.try_recv().map(|event| event.action),
+            Ok(HotkeyAction::MeetingResearch)
+        );
+        let repeat = process_button(u32::from(key), LeftControl::Other, true, 1_150, held);
+        assert_eq!(repeat.disposition, Disposition::Suppress);
+        assert!(events.try_recv().is_err(), "a held chord fires once");
+        let release = process_button(u32::from(key), LeftControl::Other, false, 1_200, held);
+        assert_eq!(release.disposition, Disposition::Suppress);
+        assert!(events.try_recv().is_err());
+        // The release stays swallowed even if the recording stops first.
+        let press = process_button(u32::from(key), LeftControl::Other, true, 1_300, held);
+        assert_eq!(press.disposition, Disposition::Suppress);
+        assert_eq!(
+            events.try_recv().map(|event| event.action),
+            Ok(HotkeyAction::MeetingResearch)
+        );
+        drop(_recording);
+        let release = process_button(u32::from(key), LeftControl::Other, false, 1_350, held);
+        assert_eq!(release.disposition, Disposition::Suppress);
+        assert!(events.try_recv().is_err());
 
         CALLBACK_STATE
             .lock()

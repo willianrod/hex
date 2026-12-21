@@ -148,3 +148,7 @@ Final local verification (Linux, 2026-12-20, `HEX_NO_AUDIO=1`, `--test-threads=1
 - `cargo clippy --locked --workspace --all-targets --features onnx-benchmark` passed with only the two pre-existing baseline lints allowed (`clippy::manual_range_contains`, `clippy::field_reassign_with_default`).
 - Workspace tests: 4861 passed, 2 failed, 32 ignored. Both failures are the pre-existing environment connection-reset failures in `local_api::text_processing::tests::{a_malformed_request_is_invalid,the_gates_match_transcriptions}` (their `src/local_api/processing.rs` and `text_processing.rs` blobs are identical to base `4f0d7bc5`). No feature-caused failures.
 - macOS and Windows builds/tests were not run in this Linux environment.
+
+## Windows support
+
+Windows support was ported on `ticket/08-windows-support` (2026-12-21): Labs › Meeting research now lists for macOS and Windows developer builds (still Dev audience, off by default, stable builds excluded). Windows uses the shared settings rows, model picker, folder dialog, and a global shortcut gated to active recordings, plus WSL workspace mapping and capsule window sizing for the research card. Windows escape focus is available in developer builds launched with the lab on; lab-off launches and stable builds keep non-activating capsules (`KeyPolicy::None`) while Close remains available, and changing the lab after launch needs a restart for capsule focus to follow it. See ticket 08 and `docs/windows.md`.

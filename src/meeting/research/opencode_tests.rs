@@ -5,7 +5,7 @@ use serde_json::Value;
 
 use super::*;
 use crate::desktop::opencode_service::Missing;
-use crate::desktop::opencode_service::tests::{fixture, register, serve};
+use crate::desktop::opencode_service::tests::{fixture, register, serve, wsl_fixture};
 use crate::meeting::research::{Agent, Deadline, LabGuard, RequestContext, SessionId};
 
 use super::test_support::{EMPTY_MESSAGES, baseline_routes, completed_session, message, session};
@@ -462,6 +462,113 @@ fn create_session_uses_the_pinned_workspace_and_configured_model() {
 }
 
 #[test]
+fn wsl_workspace_overrides_map_to_the_distribution_and_native_paths_stay_windows() {
+    let wsl = wsl_fixture("http://127.0.0.1:1/", std::env::temp_dir(), "/home/user");
+    assert!(wsl.is_wsl());
+    assert_eq!(
+        workspace_for_service(&wsl, Path::new(r"C:\Users\user\repo")),
+        Ok("/mnt/c/Users/user/repo".into())
+    );
+    assert_eq!(
+        workspace_for_service(&wsl, Path::new(r"\\?\D:\code\hex")),
+        Ok("/mnt/d/code/hex".into())
+    );
+    assert_eq!(
+        workspace_for_service(&wsl, Path::new(r"\\server\share\repo")),
+        Err(Failure::WorkspaceUnavailable),
+        "a WSL distribution without that share fails instead of sending a Windows path"
+    );
+    let native = fixture("http://127.0.0.1:1/");
+    assert!(!native.is_wsl());
+    assert_eq!(
+        workspace_for_service(&native, Path::new(r"C:\Users\user\repo")),
+        Ok(r"C:\Users\user\repo".into())
+    );
+}
+
+#[test]
+fn active_workspace_resolution_uses_the_server_path_for_a_wsl_service() {
+    let _lab = LabGuard::enable();
+    let sessions = serde_json::json!({
+        "data": [
+            {
+                "id": "ses_wsl",
+                "time": {"updated": 700},
+                "location": {"directory": "/home/user/repos/hex"}
+            }
+        ],
+        "cursor": {"previous": null, "next": null}
+    })
+    .to_string();
+    let (url, server) = serve(vec![
+        ("GET /api/session?order=desc&limit=50".into(), 200, sessions),
+        (
+            "POST /api/session".into(),
+            200,
+            r#"{"data":{"id":"ses_research"}}"#.into(),
+        ),
+        verified_session("ses_research"),
+    ]);
+    let agent = OpenCodeAgent::new()
+        .with_service(wsl_fixture(&url, std::env::temp_dir(), "/home/user"))
+        .with_research_settings(None, None);
+    let id = agent
+        .create_for(
+            "Hex research · WSL workspace",
+            Deadline::after(Duration::from_secs(30)),
+            &AtomicBool::new(false),
+        )
+        .unwrap();
+    assert_eq!(id.as_str(), "ses_research");
+    let received = server.join().unwrap();
+    assert_eq!(received.len(), 3);
+    let body: Value = serde_json::from_slice(&received[1].1).unwrap();
+    assert_eq!(
+        body["location"]["directory"], "/home/user/repos/hex",
+        "the active OpenCode session already names a server-side workspace"
+    );
+    assert!(
+        received[1].0.starts_with("POST /api/session HTTP/1.1"),
+        "{:?}",
+        received[1].0
+    );
+}
+
+#[cfg(target_os = "windows")]
+#[test]
+fn pinned_windows_workspace_is_sent_as_a_wsl_linux_path() {
+    let _lab = LabGuard::enable();
+    let workspace = TempWorkspace::new("wsl-pinned");
+    let service = wsl_fixture("http://127.0.0.1:1/", std::env::temp_dir(), "/home/user");
+    let expected = service.wsl_directory(&workspace.0).unwrap();
+    let (url, server) = serve(vec![
+        (
+            "POST /api/session".into(),
+            200,
+            r#"{"data":{"id":"ses_research"}}"#.into(),
+        ),
+        verified_session("ses_research"),
+    ]);
+    let service = wsl_fixture(&url, std::env::temp_dir(), "/home/user");
+    let agent = OpenCodeAgent::new()
+        .with_service(service)
+        .with_research_settings(Some(workspace.0.clone()), None);
+    let id = agent
+        .create_for(
+            "Hex research · Pinned WSL",
+            Deadline::after(Duration::from_secs(30)),
+            &AtomicBool::new(false),
+        )
+        .unwrap();
+    assert_eq!(id.as_str(), "ses_research");
+    let received = server.join().unwrap();
+    assert_eq!(received.len(), 2);
+    let body: Value = serde_json::from_slice(&received[0].1).unwrap();
+    assert_eq!(body["location"]["directory"], expected.as_str());
+    assert!(expected.starts_with("/mnt/"), "{expected:?}");
+}
+
+#[test]
 fn invalid_or_empty_research_models_fall_back_to_opencodes_default() {
     let _lab = LabGuard::enable();
     let workspace = TempWorkspace::new("model-fallback");
@@ -502,7 +609,8 @@ fn missing_or_unreadable_pinned_workspaces_fail_without_contacting_opencode() {
     let file_root = TempWorkspace::new("file-parent");
     let file = file_root.0.join("plain.txt");
     std::fs::write(&file, "not a folder").unwrap();
-    for workspace in [missing, file] {
+    let relative = std::path::PathBuf::from("relative-research-workspace");
+    for workspace in [missing, file, relative] {
         let (url, server) = serve(vec![]);
         let agent = OpenCodeAgent::new()
             .with_service(fixture(&url))

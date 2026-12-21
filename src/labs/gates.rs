@@ -121,8 +121,9 @@ pub fn meeting_radar_terms() -> Vec<String> {
 /// Labs › Meeting research: while a meeting records, a spoken research
 /// trigger phrase asks the running OpenCode service a read-only question and
 /// shows the answer on a research card beside the recording capsule (macOS
-/// developer builds; read where transcript matching, research sessions, and
-/// the capsule draw). A managed Meetings, OpenCode, or Labs lock reads off.
+/// and Windows developer builds; read where transcript matching, research
+/// sessions, and the capsule draw). A managed Meetings, OpenCode, or Labs lock
+/// reads off.
 pub fn meeting_research() -> bool {
     meeting_research_under(crate::policy::Policy::current())
 }

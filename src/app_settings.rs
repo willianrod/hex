@@ -2795,7 +2795,7 @@ mod tests {
             modifiers: HotkeyModifiers::control_option(),
             key: None,
         };
-        let macos = cfg!(target_os = "macos");
+        let macos_or_windows = cfg!(any(target_os = "macos", target_os = "windows"));
         let mut settings = AppSettings::default();
         assert_eq!(settings.meetings.research_hotkey, None);
         assert_eq!(settings.active_meeting_research_hotkey(), None);
@@ -2803,16 +2803,16 @@ mod tests {
         settings.labs.meeting_research = true;
         settings.meetings.research_hotkey = Some(chord.clone());
 
-        // The configured shortcut reserves its chord on macOS only, even
-        // while idle, and activates only while a meeting records.
+        // The configured shortcut reserves its chord on macOS and Windows,
+        // even while idle, and activates only while a meeting records.
         assert_eq!(
             settings.hotkey_in_use(HotkeySlot::PasteLast, &chord),
-            macos,
-            "the bound research shortcut reserves its chord only on macOS"
+            macos_or_windows,
+            "the bound research shortcut reserves its chord on macOS and Windows"
         );
         assert_eq!(settings.active_meeting_research_hotkey(), None);
         assert_eq!(settings.runtime_hotkeys().meeting_research, None);
-        if macos {
+        if macos_or_windows {
             let _recording = crate::meeting::active::test_recording();
             assert_eq!(settings.active_meeting_research_hotkey(), Some(&chord));
             assert_eq!(
@@ -2824,7 +2824,7 @@ mod tests {
             assert_eq!(
                 settings.active_meeting_research_hotkey(),
                 None,
-                "other platforms never activate the macOS research shortcut"
+                "other platforms never activate the research shortcut"
             );
             assert_eq!(settings.runtime_hotkeys().meeting_research, None);
         }
@@ -2859,6 +2859,80 @@ mod tests {
         let decoded: AppSettings =
             serde_json::from_str(&serde_json::to_string(&settings).unwrap()).unwrap();
         assert_eq!(decoded.meetings.research_hotkey, Some(chord));
+    }
+
+    /// The configured research shortcut is platform-gated consistently on
+    /// every build: macOS and Windows release it while idle for listeners
+    /// that gate each press on an active recording, while other platforms,
+    /// stable builds, unset lab/Meetings, modifier-only bindings, and a
+    /// conflicting shortcut never expose it.
+    #[test]
+    fn meeting_research_shortcut_configuration_is_shared_across_platforms() {
+        let chord = HotkeyBinding {
+            modifiers: HotkeyModifiers::control_option(),
+            key: Some(HotkeyKey {
+                code: 15,
+                label: "R".into(),
+            }),
+        };
+        let modifier_only = HotkeyBinding {
+            modifiers: HotkeyModifiers::control_option(),
+            key: None,
+        };
+        let mut settings = AppSettings {
+            meetings: MeetingSettings {
+                enabled: true,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        settings.labs.meeting_research = true;
+        settings.meetings.research_hotkey = Some(chord.clone());
+        assert_eq!(
+            settings.meeting_research_hotkey_on(false),
+            None,
+            "platforms without the lab never register or match the research shortcut"
+        );
+        assert_eq!(
+            settings.meeting_research_hotkey_on(true),
+            Some(&chord),
+            "macOS and Windows keep the configured chord available while idle"
+        );
+        assert_eq!(
+            settings.active_meeting_research_hotkey(),
+            None,
+            "no key acts until a meeting actively records"
+        );
+
+        settings.meetings.enabled = false;
+        assert_eq!(settings.meeting_research_hotkey_on(true), None);
+        settings.meetings.enabled = true;
+        settings.labs.meeting_research = false;
+        assert_eq!(settings.meeting_research_hotkey_on(true), None);
+        settings.labs.meeting_research = true;
+
+        settings.meetings.research_hotkey = Some(modifier_only);
+        assert_eq!(
+            settings.meeting_research_hotkey_on(true),
+            None,
+            "Windows requires a key for the research shortcut"
+        );
+        settings.meetings.research_hotkey = Some(chord.clone());
+
+        {
+            let _stable = crate::dev_build::pretend_stable();
+            assert_eq!(settings.meeting_research_hotkey_on(true), None);
+        }
+        assert_eq!(settings.meeting_research_hotkey_on(true), Some(&chord));
+
+        settings.dictation_hotkey = chord.clone();
+        assert_eq!(
+            settings.meeting_research_hotkey_on(true),
+            None,
+            "a conflicting active shortcut wins the chord"
+        );
+        settings.dictation_hotkey = AppSettings::default().dictation_hotkey;
+        assert_eq!(settings.meeting_research_hotkey_on(true), Some(&chord));
     }
 
     #[test]

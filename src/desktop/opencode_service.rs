@@ -837,6 +837,15 @@ pub(crate) mod tests {
         }
     }
 
+    /// A fixture service whose registration lives in a WSL distribution's
+    /// home; `home` is where Windows reads that distribution's files.
+    pub(crate) fn wsl_fixture(url: &str, home: PathBuf, linux: &str) -> Service {
+        Service {
+            wsl: Some(WslHome::for_test(home, linux)),
+            ..fixture(url)
+        }
+    }
+
     pub(crate) fn state_root(label: &str) -> PathBuf {
         let root = std::env::temp_dir().join(format!(
             "hex-opencode-service-{label}-{}-{:?}",

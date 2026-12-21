@@ -1374,8 +1374,8 @@ pub struct RuntimeHotkeys {
     pub model_switch: Option<RuntimeHotkey>,
     /// Labs › Meeting shortcut, while Meetings and the lab are on and bound.
     pub meeting: Option<RuntimeHotkey>,
-    /// Labs › Meeting research's global shortcut (macOS), while Meetings and
-    /// the lab are on and bound.
+    /// Labs › Meeting research's global shortcut (macOS and Windows), while
+    /// Meetings and the lab are on, bound, and a meeting actively records.
     pub meeting_research: Option<RuntimeHotkey>,
     /// Labs › Translate (macOS), while it is available, the lab is on, and
     /// the shortcut is bound and shares no key.
