@@ -167,6 +167,25 @@ pub(super) fn call_ended_window_size() -> (f32, f32) {
     .fit_cards((CALL_ENDED_PANEL_WIDTH, MEETING_PANEL_HEIGHT))
 }
 
+/// The automatic-start notice's window, with room for the research card.
+pub(super) fn auto_started_window_size() -> (f32, f32) {
+    WindowLabs {
+        radar: false,
+        research: crate::meeting::research::lab_enabled(),
+    }
+    .fit_cards((AUTO_STARTED_PANEL_WIDTH, MEETING_PANEL_HEIGHT))
+}
+
+/// The calendar reminder's window, with room for the research card while a
+/// recording preserves it.
+pub(super) fn reminder_window_size() -> (f32, f32) {
+    WindowLabs {
+        radar: false,
+        research: crate::meeting::research::lab_enabled(),
+    }
+    .fit_cards((REMINDER_PANEL_WIDTH, MEETING_PANEL_HEIGHT))
+}
+
 /// The card-only capsule window shown while the recording indicator is off
 /// and a research card is active.
 pub(super) fn research_only_window_size() -> (f32, f32) {

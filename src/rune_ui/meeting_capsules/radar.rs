@@ -354,6 +354,7 @@ mod tests {
             commands,
             hide: None,
             show: None,
+            panel_hidden: None,
             keep_recording: None,
             open_meeting: Some(Arc::new(move |id| {
                 opened_sink.lock().unwrap().push(id);

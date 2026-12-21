@@ -21,6 +21,7 @@ use crate::meeting::research::{
 };
 
 mod card;
+mod panel_fit;
 
 pub(super) use card::{card, has_primary};
 
@@ -342,12 +343,6 @@ pub(super) fn overlay_key(capsule: &mut Capsule, event: &rune::KeyEvent, tx: &mu
 }
 
 impl Capsule {
-    pub(super) fn dismiss_research(&mut self, tx: &mut Tx) {
-        self.research.dismiss();
-        self.fit_research_window();
-        self.stir(tx);
-    }
-
     /// Copies the completed question, answer, and sources as readable text,
     /// showing brief feedback on the card.
     pub(super) fn copy_research(&mut self, tx: &mut Tx) {
@@ -395,7 +390,9 @@ impl Capsule {
     }
 
     /// Whether this capsule's drawn state can show the shared research card:
-    /// a live recording (not stopping) or the call-ended notice.
+    /// a live recording (not stopping), the call-ended notice, the
+    /// automatic-start notice, or a reminder/offer shown while a recording
+    /// preserves the card.
     pub(super) fn shows_research_card(&self) -> bool {
         matches!(
             self.drawn(),
@@ -404,8 +401,12 @@ impl Capsule {
                     stopping: false,
                     ..
                 } | CapsuleState::CallEnded { .. }
+                    | CapsuleState::AutoStarted { .. }
             )
-        )
+        ) || (matches!(
+            self.drawn(),
+            Some(CapsuleState::Reminder { .. } | CapsuleState::Offer { .. })
+        ) && crate::meeting::active::recording())
     }
 
     /// Applies a research card update shared by both capsule windows. The
@@ -459,7 +460,11 @@ impl Capsule {
                 stopping: false,
                 ..
             } | CapsuleState::CallEnded { .. }
-        )
+                | CapsuleState::AutoStarted { .. }
+        ) || (matches!(
+            self.state,
+            CapsuleState::Reminder { .. } | CapsuleState::Offer { .. }
+        ) && crate::meeting::active::recording())
     }
 
     /// Resizes this capsule's window to fit the research card for its current
@@ -469,7 +474,11 @@ impl Capsule {
         if !self.shows_research_card()
             || !matches!(
                 self.state,
-                CapsuleState::Recording { .. } | CapsuleState::CallEnded { .. }
+                CapsuleState::Recording { .. }
+                    | CapsuleState::CallEnded { .. }
+                    | CapsuleState::AutoStarted { .. }
+                    | CapsuleState::Reminder { .. }
+                    | CapsuleState::Offer { .. }
             )
         {
             return;

@@ -7,8 +7,8 @@ use rune::{Cursor, El, Tx, el, row, text};
 
 use super::super::controls::{CAPSULE, Paint};
 use super::super::glass;
-use super::call_ended::{BODY_GAP, BODY_PY, ICON_INSET, LINES_LIFT, app_icon};
-use super::{CAPSULE_INSET, Capsule, button, panel_radius, presence};
+use super::call_ended::{BODY_GAP, BODY_H, BODY_PY, ICON_INSET, LINES_LIFT, app_icon};
+use super::{CAPSULE_INSET, Capsule, button, panel_radius, presence, stack};
 use crate::desktop::i18n::tr;
 use crate::meeting::watcher::ControllerCommand;
 
@@ -81,7 +81,7 @@ pub(super) fn view(
             format!("{heading}, {subtitle}")
         })
         .w_full()
-        .h_full()
+        .h(BODY_H)
         .center_y()
         // The icon nests in the left corners: as far from the left wall as
         // from the top and bottom, its corners turning about the body's.
@@ -100,13 +100,12 @@ pub(super) fn view(
         .hit()
         .cursor(Cursor::Grab)
         .on_drag(|c: &mut Capsule, drag, tx| c.drag(drag, tx));
-    row()
-        .key("capsule")
+    let body = row()
+        .key("auto-started")
         .w_full()
-        .h_full()
-        .px(CAPSULE_INSET)
-        .py(BODY_PY)
-        .child(presence::anchored(capsule, body))
+        .py(BODY_PY - CAPSULE_INSET)
+        .child(presence::anchored(capsule, body));
+    stack::in_corner(p, capsule, Some(body), false)
 }
 
 /// The shared square ✕ used by capsule banners, panels, and the research
@@ -149,8 +148,7 @@ pub(super) fn close_button(
 /// The box rounds 8 pt, concentric with the capsule across its 6 pt inset.
 pub(super) fn dismiss_button(p: Paint, side: f32) -> El {
     close_button(p, side, "close-box", "dismiss", |c, tx| {
-        c.close();
-        c.stir(tx);
+        c.dismiss_panel_or_card(tx);
     })
 }
 

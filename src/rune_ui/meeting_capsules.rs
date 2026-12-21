@@ -162,6 +162,9 @@ struct PillModel {
     call_ended: bool,
     /// Stop was requested and capture is still closing.
     stopping: bool,
+    /// The panel window is showing a corner surface, so the recording pill
+    /// and card-only window yield to it rather than overlapping it.
+    panel_showing: bool,
     /// The recording the pill shows now.
     shown: Option<String>,
     /// Where this recording was last shown, kept through transcription for its
@@ -250,6 +253,9 @@ impl PillModel {
     /// and whether a research card is active: either the full recording pill
     /// or, with the indicator off, a card-only capsule for the research card.
     fn visible(&self, indicator: bool, research_card: bool) -> Option<PillVisibility<'_>> {
+        if self.panel_showing {
+            return None;
+        }
         if let Some(recording) = self.pill(indicator) {
             return Some(PillVisibility::Pill(recording));
         }
@@ -310,6 +316,9 @@ struct Capsule {
     commands: SyncSender<ControllerCommand>,
     hide: Option<Arc<dyn Fn() + Send + Sync>>,
     show: Option<Arc<dyn Fn() + Send + Sync>>,
+    /// Reports that this capsule's whole surface has left and its window
+    /// hidden, so the panel can yield the corner back to the recording pill.
+    panel_hidden: Option<Arc<dyn Fn() + Send + Sync>>,
     /// The call-ended prompt's Keep recording brings the recording capsule
     /// back.
     keep_recording: Option<Arc<dyn Fn() + Send + Sync>>,
@@ -491,6 +500,12 @@ impl Capsule {
         if let State::Offer { rearm, .. } = &mut state {
             *rearm = None;
         }
+        if state.is_empty()
+            && self.surface.ghost.is_none()
+            && let Some(hidden) = self.panel_hidden.clone()
+        {
+            hidden();
+        }
         self.surface.leave(state);
     }
 
@@ -599,9 +614,9 @@ impl Capsule {
             ),
             State::Ready { manifest, .. } => ready_window_size(manifest),
             State::Offer { .. } => self.presentation.window(),
-            State::Reminder { .. } => (REMINDER_PANEL_WIDTH, MEETING_PANEL_HEIGHT),
+            State::Reminder { .. } => reminder_window_size(),
             State::CallEnded { .. } => call_ended_window_size(),
-            State::AutoStarted { .. } => (AUTO_STARTED_PANEL_WIDTH, MEETING_PANEL_HEIGHT),
+            State::AutoStarted { .. } => auto_started_window_size(),
             State::Empty => (MEETING_PANEL_WIDTH, MEETING_PANEL_HEIGHT),
         }
     }
@@ -837,6 +852,7 @@ impl MeetingCapsules {
                     commands: commands.clone(),
                     hide: None,
                     show: None,
+                    panel_hidden: None,
                     keep_recording: None,
                     open_meeting: Some(open_meeting.clone()),
                     resize: None,
@@ -897,6 +913,7 @@ impl MeetingCapsules {
             model: Arc::default(),
         };
         let kept = pill.clone();
+        let hidden = pill.clone();
         let anchors = pill.model.clone();
         pill.handle.update(move |capsule, _| {
             capsule.save_anchor = Arc::new(move |corner, display| {
@@ -913,6 +930,7 @@ impl MeetingCapsules {
         });
         panel.update(move |capsule, _| {
             capsule.keep_recording = Some(Arc::new(move || kept.keep_recording()));
+            capsule.panel_hidden = Some(Arc::new(move || hidden.set_panel_showing(false)));
         });
         #[cfg(hex_capture)]
         let _ = MEETING_CAPSULES.set((panel.clone(), pill.handle.clone()));
@@ -1066,6 +1084,9 @@ impl MeetingCapsules {
             }
         }
         let panel = self.panel_handle().clone();
+        if !self.host.offer_on_pill() {
+            self.pill.set_panel_showing(true);
+        }
         let generation = self.generation.fetch_add(1, Ordering::SeqCst) + 1;
         // The call app whose icon the capsule's icon slot loads.
         let icon_app = match &kind {
@@ -1095,7 +1116,10 @@ impl MeetingCapsules {
             Kind::Offer(..) => presentation.window(),
             Kind::Ready(manifest) => ready_window_size(manifest),
             Kind::CallEnded { .. } => call_ended_window_size(),
-            kind => (panel_width(kind), MEETING_PANEL_HEIGHT),
+            Kind::Reminder { .. } => reminder_window_size(),
+            Kind::AutoStarted { .. } => auto_started_window_size(),
+            #[cfg(test)]
+            Kind::Recording(_) => (panel_width(&kind), MEETING_PANEL_HEIGHT),
         });
         let offer_id = match kind {
             Kind::Offer(id, _) => Some(id),
@@ -1191,6 +1215,7 @@ fn poll(capsule: &mut Capsule, now: f64, tx: &mut Tx) -> bool {
     capsule.dock();
     let mut changed = staged;
     changed |= capsule.poll_deadlines(Instant::now(), tx);
+    changed |= capsule.close_card_only_without_card(tx);
     changed |= waveform::poll(capsule, now, tx);
     changed |= radar::poll(capsule, tx);
     // Windows: once the surface has landed, a window kept large for a
@@ -1315,6 +1340,7 @@ fn view_body(capsule: &Capsule, cx: &mut Cx<Capsule>) -> El {
 
 /// The panel capsule's width for `kind`, room for its title beside its
 /// buttons.
+#[cfg(test)]
 fn panel_width(kind: &Kind) -> f32 {
     match kind {
         Kind::Reminder { .. } => REMINDER_PANEL_WIDTH,
@@ -1428,20 +1454,23 @@ fn pill(
     capsule: &Capsule,
     (dot, title, subtitle, actions): (rune::Color, String, String, Vec<El>),
 ) -> El {
-    // Only the body takes the pointer, not the window's margin around it.
-    let body = pill_body(p, status_dot(dot), &title, &subtitle)
+    let dot = status_dot(dot);
+    let body = pill_body(p, dot, &title, &subtitle)
         .w_full()
         .child(row().key("actions").gap(8.0).children(actions))
         .hit()
         .cursor(Cursor::Grab)
         .on_drag(|c: &mut Capsule, drag, tx| c.drag(drag, tx));
-    row()
-        .key("capsule")
-        .w_full()
-        .h_full()
-        .px(CAPSULE_INSET)
-        .py(CAPSULE_INSET)
-        .child(presence::anchored(capsule, body))
+    let body_primary = matches!(
+        &capsule.state,
+        State::Reminder { meeting, automatic } if !*automatic || meeting.link.is_some()
+    );
+    stack::in_corner(
+        p,
+        capsule,
+        Some(presence::anchored(capsule, body)),
+        body_primary,
+    )
 }
 
 /// The panel capsule's corners, concentric with its buttons' (`radius.md`)
@@ -1460,7 +1489,7 @@ fn pill_body(p: Paint, dot: El, title: &str, subtitle: &str) -> El {
         .key("pill")
         .role("status")
         .label(title)
-        .h_full()
+        .h(MEETING_PANEL_HEIGHT - 2.0 * CAPSULE_INSET)
         .gap(12.0)
         .pl(CAPSULE.text_rail())
         .pr(ACTIONS_INSET)
@@ -1601,6 +1630,7 @@ mod tests {
             commands,
             hide: None,
             show: None,
+            panel_hidden: None,
             keep_recording: None,
             open_meeting: None,
             resize: None,
@@ -3583,6 +3613,31 @@ mod tests {
             let file = format!("meeting-capsule-research-call-ended-{theme}");
             let path = folder.join(format!("{file}.png"));
             let (w, h, pixels) = render(&gpu, &mut rt, call_size);
+            if let Err(miss) =
+                crate::rune_ui::offscreen::compare_golden(&file, &path, w, h, &pixels)
+            {
+                misses.push(miss);
+            }
+
+            // AutoStarted notice with the still-open research card beneath it.
+            let auto_size = metrics::auto_started_window_size();
+            let (mut rt, _, _) = runtime(auto_started(), false, dark, auto_size);
+            rt.update(|c, _| {
+                fixture_scope(c);
+                c.research.set_meeting_id(Some("fixture"));
+                c.research.set_card(Some(crate::meeting::research::Card {
+                    question: Some("What did we decide about pricing?".into()),
+                    status: crate::meeting::research::CardStatus::Complete {
+                        answer: "We chose the annual plan.".into(),
+                        sources: Vec::new(),
+                        model: None,
+                    },
+                    save: crate::meeting::research::SaveState::Ready,
+                }));
+            });
+            let file = format!("meeting-capsule-research-auto-started-{theme}");
+            let path = folder.join(format!("{file}.png"));
+            let (w, h, pixels) = render(&gpu, &mut rt, auto_size);
             if let Err(miss) =
                 crate::rune_ui::offscreen::compare_golden(&file, &path, w, h, &pixels)
             {
