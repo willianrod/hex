@@ -25,10 +25,19 @@ impl Kind {
         }
     }
 
-    fn binding(self, state: &CallbackState) -> &Option<WindowsHotkey> {
+    fn binding(self, state: &CallbackState) -> Option<&WindowsHotkey> {
         match self {
-            Self::MeetingResearch => &state.research,
-            Self::ScreenRecording => &state.screen_recording,
+            Self::MeetingResearch => state.research.as_ref(),
+            Self::ScreenRecording => state.screen_recording.as_ref(),
+        }
+    }
+
+    /// Whether a press waits for the prior hold to end and its modifiers to
+    /// clear before firing. Meeting research does; screen recording does not.
+    fn waits_for_clean_press(self) -> bool {
+        match self {
+            Self::MeetingResearch => true,
+            Self::ScreenRecording => false,
         }
     }
 
@@ -95,11 +104,10 @@ pub(super) fn process(
         held.vk == Some(vk)
             && (held.down
                 || (is_down
-                    && !state.dirty
+                    && (!kind.waits_for_clean_press() || !state.dirty)
                     && gate()
                     && kind
                         .binding(state)
-                        .as_ref()
                         .is_some_and(|binding| state.holds(binding))))
     };
     if !matches {
