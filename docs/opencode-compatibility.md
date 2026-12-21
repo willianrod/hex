@@ -112,13 +112,17 @@ probing anything:
   malformed values are omitted so OpenCode's default model answers, and a
   model/unsupported-model error or failed outcome surfaces as the card's model
   failure. The ruleset denies
-  every action first and allows only read-only local workspace tools (`read`,
-  `glob`, `grep`) and read-only web tools (`webfetch`, `websearch`), so edits,
+  every action first and allows only read-only local file reads/search
+  (`read`, `glob`, `grep`) and read-only web tools (`webfetch`, `websearch`),
+  plus an `external_directory` allow (`resource: "*"`) appended after the
+  existing allows so local read/search tools can also reach files outside the
+  session workspace. Edits,
   shell, subagents, skills, and all MCP tools and resources stay unavailable
   in this first pass (the session API cannot classify read-only versus
   write-capable MCP tools). Because the broad `read` allow would otherwise
   override the base policy's `*.env` and `*.env.*` ask rules, later `read`
-  rules deny both sensitive env patterns and keep `*.env.example` allowed.
+  rules deny both sensitive env patterns and keep `*.env.example` allowed;
+  those env denies still apply to reads outside the workspace.
   When no session exposes a workspace directory, session creation fails with
   `WorkspaceUnavailable` instead of falling back to OpenCode's default
   workspace.
@@ -141,11 +145,23 @@ probing anything:
   /api/session/{id}/message?order=desc&limit=8&type=assistant` every 250 ms
   within the overall request deadline, so progress and answer text stream to
   the card instead of waiting for the run to finish. That session response is
-  `{"data": { ..., "time": { "created": ..., "updated": ..., ... }, "outcome": "succeeded" | "failed" | "interrupted" }}`;
-  `outcome` is absent while the session is running and `time.updated` moves
-  when a run finishes. Before prompting Hex snapshots the previous outcome,
-  update time, and assistant message ids, so a reused session's stale outcome
-  and earlier messages are ignored.
+  `{"data": { ..., "time": { "created": ..., "updated": ..., "busy": ..., "idle": ... }, "outcome": "succeeded" | "failed" | "interrupted" }}`;
+  `busy` and `idle` may be absent on a fresh session until its first prompt.
+  On a fresh session `outcome` is absent while the run is active. On a reused
+  session OpenCode keeps the previous run's outcome (stale `"succeeded"` or
+  `"failed"`), advances `updated` and `busy`, and leaves `idle` at the
+  previous run's timestamp (`idle < busy`) while the next prompt is active.
+  Hex only treats a response as the just-queued prompt's completion when
+  `outcome` is present; if either `busy` or `idle` is present, `idle` must be
+  present and (when `busy` is present) `idle >= busy`; and — when the outcome
+  matches the baseline outcome — `idle` has advanced past the baseline `idle`
+  (the legacy `updated > baseline.updated` fallback applies only when both
+  `busy` and `idle` are absent). A fresh session's first completion still
+  finishes once `outcome` is present and the run is idle. Before prompting Hex
+  snapshots the previous outcome, update time, idle time, and assistant
+  message ids, so a reused session's stale outcome (including a stale
+  `failed` outcome that must not surface `ModelFailed` while the new run is
+  active) and earlier messages are ignored until the new completion.
 - Assistant message reads yield newest-first messages (each with `id`,
   `time.created`, `content`, `finish`, optional `error`, and `model`) whose
   `content` parts are `text`, `reasoning`, or `tool`. Only messages newer than
@@ -183,8 +199,10 @@ probing anything:
   as the final answer.
 
 Verified against the published OpenAPI reference and a running OpenCode
-2.5.1 service: session creation with `agent`, `location`, `permissions`, and
-`model` (`Model.Ref`, `{providerID, id}`) was retained and returned by
+2.5.1 service (with the session completion and external-read contracts
+re-verified on OpenCode 2.6.4): session creation with `agent`, `location`,
+`permissions`, and `model` (`Model.Ref`, `{providerID, id}`) was retained and
+returned by
 `GET /api/session/{id}` (OpenCode also returned its resolved optional
 `variant` on the `model` object); the temporary verification session was
 deleted afterward. A live assistant message read exposed growing content with
@@ -195,7 +213,14 @@ completed `GET /api/session/{id}` returned `outcome: "succeeded"` with
 and interrupt requests answered as documented. The permission-evaluation
 endpoint confirmed the ordered read rules on that service: `.env`, `foo.env`,
 `.env.local`, `.env.production`, and `foo.env.test` resolve to `deny`, while
-`.env.example` and `README.md` resolve to `allow`.
+`.env.example` and `README.md` resolve to `allow`. On OpenCode 2.6.4, a
+reused session's active second prompt returned the stale previous outcome
+with `time.updated` and `time.busy` advanced while `time.idle` stayed at the
+old timestamp (`idle < busy`), and actual completion returned `idle >= busy`
+with a newer `idle`. A temporary 2.6.4 session verified that appending the
+`external_directory` allow let `read` succeed outside the session workspace
+while the session's `read` deny rules still rejected `.env` with
+`Permission denied: read`.
 
 ## Updating The Baseline
 

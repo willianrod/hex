@@ -74,7 +74,7 @@ fn prompt_carries_metadata_bounded_transcript_focus_and_language() {
         "Attendees: Dana, River",
         "Question from the user: What about pricing?",
         "Answer in the same language as the meeting transcript (en).",
-        "Use only read-only local workspace tools and read-only web tools",
+        "Use only read-only local file tools (including files outside the workspace) and read-only web tools",
         "Never send messages",
         "MCP tools and resources are excluded: do not use MCP tools or resources.",
         "Question: <the question you are answering>",
