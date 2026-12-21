@@ -27,6 +27,18 @@ pub(super) enum Os {
     Windows,
 }
 
+impl Os {
+    /// The Labs registry's name for this OS, for preview-aware feature
+    /// gating from [`crate::labs::Feature::on_os`].
+    pub(super) const fn labs(self) -> crate::labs::Os {
+        match self {
+            Self::Linux => crate::labs::Os::Linux,
+            Self::Macos => crate::labs::Os::Macos,
+            Self::Windows => crate::labs::Os::Windows,
+        }
+    }
+}
+
 /// What the runtime can do. A missing capability omits its pane or row; the
 /// window never shows an imitation of a feature the runtime cannot perform.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

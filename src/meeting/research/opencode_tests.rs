@@ -484,6 +484,11 @@ fn wsl_workspace_overrides_map_to_the_distribution_and_native_paths_stay_windows
         workspace_for_service(&native, Path::new(r"C:\Users\user\repo")),
         Ok(r"C:\Users\user\repo".into())
     );
+    assert_eq!(
+        workspace_for_service(&native, Path::new(r"\\?\C:\Users\user\repo")),
+        Ok(r"C:\Users\user\repo".into()),
+        "the verbatim prefix canonicalize adds is stripped for a native Windows service"
+    );
 }
 
 #[test]

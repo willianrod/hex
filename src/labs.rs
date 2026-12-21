@@ -843,10 +843,9 @@ mod tests {
         assert_eq!(feature.oses(), &[Os::Macos, Os::Windows]);
         assert_eq!(feature.added(), 20261218);
         assert!(!feature.on(&AppSettings::default()));
-        assert_eq!(
-            feature.on_this_os(),
-            cfg!(any(target_os = "macos", target_os = "windows"))
-        );
+        assert!(feature.on_os(Os::Macos) && feature.on_os(Os::Windows));
+        assert!(!feature.on_os(Os::Linux));
+        assert_eq!(feature.on_this_os(), feature.oses().contains(&Os::CURRENT));
         assert!(resolve(feature.name(), |f| f.audience().reaches(false)).is_err());
         assert_eq!(Feature::from_name("meeting-research"), Some(feature));
         assert_eq!(

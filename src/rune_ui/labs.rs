@@ -735,7 +735,7 @@ fn rows(ui: &Ui) -> Vec<Row> {
         if cfg!(target_os = "macos") {
             rows.push(row(Feature::MeetingRadar, None));
         }
-        if cfg!(any(target_os = "macos", target_os = "windows")) {
+        if Feature::MeetingResearch.on_os(caps.os.labs()) {
             rows.push(row(Feature::MeetingResearch, None));
         }
         // macOS's status item shows the elapsed time beside the mark.

@@ -235,8 +235,9 @@ fn configured_workspace(path: &Path) -> Result<&Path, Failure> {
 
 /// A validated research workspace override as the chosen service sees it:
 /// a WSL service gets its distribution's Linux path (for example
-/// `C:\repo` becomes `/mnt/c/repo`), while a Windows OpenCode service keeps
-/// the Windows path. A path the WSL distribution cannot reach fails with
+/// `C:\repo` becomes `/mnt/c/repo`), while a native Windows OpenCode service
+/// keeps the drive-form Windows path without canonicalize's verbatim
+/// `\\?\` prefix. A path the WSL distribution cannot reach fails with
 /// [`Failure::WorkspaceUnavailable`] instead of being sent as relative.
 fn workspace_for_service(service: &Service, host: &Path) -> Result<String, Failure> {
     if service.is_wsl() {
@@ -244,7 +245,7 @@ fn workspace_for_service(service: &Service, host: &Path) -> Result<String, Failu
             .wsl_directory(host)
             .ok_or(Failure::WorkspaceUnavailable)
     } else {
-        Ok(host.to_string_lossy().into_owned())
+        Ok(opencode_service::strip_verbatim_prefix(&host.to_string_lossy()).to_owned())
     }
 }
 

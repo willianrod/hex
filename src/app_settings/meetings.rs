@@ -555,18 +555,14 @@ pub(crate) fn refresh_meeting_research_hotkey() {
 }
 
 impl AppSettings {
-    /// Whether this platform can use the global research shortcut: macOS
-    /// and Windows developer builds.
-    const fn meeting_research_platform_supported() -> bool {
-        cfg!(any(target_os = "macos", target_os = "windows"))
-    }
-
     /// The platform, Meetings, and lab gate shared by the research
-    /// shortcut's binding and its chord reservation: macOS or Windows,
-    /// Meetings and the lab on, the lab shipped in this build, and no managed
-    /// lock holding it off.
+    /// shortcut's binding and its chord reservation: an OS its Labs feature
+    /// declares, Meetings and the lab on, the lab shipped in this build, and
+    /// no managed lock holding it off.
     fn meeting_research_shortcut_available(&self) -> bool {
-        self.meeting_research_shortcut_available_on(Self::meeting_research_platform_supported())
+        self.meeting_research_shortcut_available_on(
+            crate::labs::Feature::MeetingResearch.on_this_os(),
+        )
     }
 
     fn meeting_research_shortcut_available_on(&self, platform: bool) -> bool {
@@ -596,13 +592,14 @@ impl AppSettings {
     /// [`Self::meeting_research_hotkey_on`] for this platform's
     /// configuration, regardless of whether a meeting currently records.
     pub(crate) fn meeting_research_hotkey(&self) -> Option<&HotkeyBinding> {
-        self.meeting_research_hotkey_on(Self::meeting_research_platform_supported())
+        self.meeting_research_hotkey_on(crate::labs::Feature::MeetingResearch.on_this_os())
     }
 
-    /// Labs › Meeting research's shortcut while it takes effect: macOS or
-    /// Windows, the lab and Meetings on (and unlocked), a meeting actively
-    /// recording, bound with a key, and sharing no key with another active
-    /// shortcut. Otherwise nothing matches, suppresses, or registers it.
+    /// Labs › Meeting research's shortcut while it takes effect: an OS its
+    /// Labs feature declares, the lab and Meetings on (and unlocked), a
+    /// meeting actively recording, bound with a key, and sharing no key with
+    /// another active shortcut. Otherwise nothing matches, suppresses, or
+    /// registers it.
     pub fn active_meeting_research_hotkey(&self) -> Option<&HotkeyBinding> {
         if !crate::meeting::active::recording() {
             return None;
@@ -611,9 +608,9 @@ impl AppSettings {
     }
 
     /// Whether the research shortcut slot counts as an active shortcut that
-    /// reserves its chord against other bindings: macOS or Windows, the lab
-    /// and Meetings on (and unlocked), in a build that ships the lab, and
-    /// bound with a key.
+    /// reserves its chord against other bindings: an OS its Labs feature
+    /// declares, the lab and Meetings on (and unlocked), in a build that ships
+    /// the lab, and bound with a key.
     pub(super) fn meeting_research_shortcut_reserved(&self) -> bool {
         self.meeting_research_shortcut_available()
             && self

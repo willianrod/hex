@@ -342,7 +342,7 @@ fn linux_directory(automount: &Automount, host: &Path) -> Option<String> {
         return None;
     }
     let text = host.to_string_lossy();
-    let text = text.strip_prefix(r"\\?\").unwrap_or(&text);
+    let text = super::strip_verbatim_prefix(&text);
     let bytes = text.as_bytes();
     let drive = bytes.first().copied().filter(u8::is_ascii_alphabetic)?;
     if bytes.get(1) != Some(&b':') {

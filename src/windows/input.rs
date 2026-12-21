@@ -30,11 +30,10 @@ mod activity;
 mod capsule;
 mod disposition;
 mod foreground;
+mod held_shortcut;
 mod modifier_chord;
 mod modifiers;
 mod rearm;
-mod research;
-mod screen_recording;
 mod watchdog;
 
 pub(crate) use self::activity::foreground_window;
@@ -265,10 +264,10 @@ struct CallbackState {
     /// Labs › Meeting research shortcut, while Meetings and its lab are on
     /// and bound; matched only while a meeting actively records.
     research: Option<WindowsHotkey>,
-    research_state: research::State,
+    research_state: held_shortcut::State,
     /// Labs › Screen recording shortcut, while its Lab is on and it is bound.
     screen_recording: Option<WindowsHotkey>,
-    screen_recording_state: screen_recording::State,
+    screen_recording_state: held_shortcut::State,
     annotate: Option<WindowsHotkey>,
     annotate_trigger_vk: Option<u32>,
     annotate_trigger_down: bool,
@@ -523,8 +522,9 @@ impl WindowsHotkeyMonitor {
         let second_trigger_vk = chord_virtual_key(second.as_ref(), "Second dictation shortcut")?;
         let model_switch_vk = chord_virtual_key(model_switch.as_ref(), "Model switch shortcut")?;
         let meeting_vk = chord_virtual_key(meeting.as_ref(), "Meeting shortcut")?;
-        let research_state = research::State::new(research.as_ref())?;
-        let screen_recording_state = screen_recording::State::new(screen_recording.as_ref())?;
+        let research_state = held_shortcut::Kind::MeetingResearch.new_state(research.as_ref())?;
+        let screen_recording_state =
+            held_shortcut::Kind::ScreenRecording.new_state(screen_recording.as_ref())?;
         let annotate_trigger_vk = chord_virtual_key(annotate.as_ref(), "Annotate")?;
         let label = binding.label();
         let (event_sender, events) = mpsc::sync_channel(EVENT_CAPACITY);
@@ -1045,10 +1045,26 @@ fn process_button(
                 }
                 return Handled::own(Disposition::Suppress);
             }
-            if let Some(handled) = screen_recording::process(state, vk, is_down, is_up, time) {
+            if let Some(handled) = held_shortcut::process(
+                state,
+                held_shortcut::Kind::ScreenRecording,
+                vk,
+                is_down,
+                is_up,
+                time,
+                || true,
+            ) {
                 return handled;
             }
-            if let Some(handled) = research::process(state, vk, is_down, is_up, time) {
+            if let Some(handled) = held_shortcut::process(
+                state,
+                held_shortcut::Kind::MeetingResearch,
+                vk,
+                is_down,
+                is_up,
+                time,
+                crate::meeting::research::shortcut_active,
+            ) {
                 return handled;
             }
             // Escape stops Annotate's drawing, never its recording, when no
@@ -2596,8 +2612,9 @@ mod tests {
                 key: Some("r".into()),
                 ..WindowsHotkey::default()
             };
-            state.research_state =
-                super::research::State::new(Some(&research)).expect("research shortcut key");
+            state.research_state = super::held_shortcut::Kind::MeetingResearch
+                .new_state(Some(&research))
+                .expect("research shortcut key");
             state.research = Some(research);
         }
         let held = |name: u16| matches!(name, VK_LCONTROL | VK_LSHIFT);
@@ -2653,9 +2670,9 @@ mod tests {
                 key: Some("r".into()),
                 ..ctrl_space()
             });
-            state.screen_recording_state =
-                screen_recording::State::new(state.screen_recording.as_ref())
-                    .expect("recording shortcut key");
+            state.screen_recording_state = held_shortcut::Kind::ScreenRecording
+                .new_state(state.screen_recording.as_ref())
+                .expect("recording shortcut key");
         }
         let ctrl_held = |key: u16| key == VK_LCONTROL;
 

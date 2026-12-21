@@ -94,12 +94,15 @@ pub(crate) fn shortcut_rule(slot: HotkeySlot, binding: &HotkeyBinding) -> Result
         // key on macOS too.
         HotkeySlot::ModelSwitch => ShortcutTarget::ModelSwitch,
         HotkeySlot::Meeting => ShortcutTarget::Meeting,
-        #[cfg(any(target_os = "macos", target_os = "windows"))]
-        HotkeySlot::MeetingResearch => ShortcutTarget::MeetingResearch,
-        // Meeting research runs on macOS and Windows. Elsewhere a saved
-        // binding meets the dictation shortcut's rules.
-        #[cfg(not(any(target_os = "macos", target_os = "windows")))]
-        HotkeySlot::MeetingResearch => ShortcutTarget::Dictation,
+        // Meeting research runs where its Labs feature declares this OS.
+        // Elsewhere a saved binding meets the dictation shortcut's rules.
+        HotkeySlot::MeetingResearch => {
+            if crate::labs::Feature::MeetingResearch.on_this_os() {
+                ShortcutTarget::MeetingResearch
+            } else {
+                ShortcutTarget::Dictation
+            }
+        }
         // Labs › More dictation shortcuts (macOS): each row records under its
         // own shortcut's rules where they exist, the dictation shortcut's
         // everywhere else.
@@ -155,6 +158,23 @@ mod tests {
         assert_eq!(
             slot_of(ShortcutTarget::MeetingResearch),
             HotkeySlot::MeetingResearch
+        );
+    }
+
+    #[test]
+    fn meeting_research_shortcut_rules_follow_the_feature_os_declaration() {
+        let modifiers_only = HotkeyBinding {
+            modifiers: crate::app_settings::HotkeyModifiers::control_option(),
+            key: None,
+        };
+        let target = if crate::labs::Feature::MeetingResearch.on_this_os() {
+            ShortcutTarget::MeetingResearch
+        } else {
+            ShortcutTarget::Dictation
+        };
+        assert_eq!(
+            shortcut_rule(HotkeySlot::MeetingResearch, &modifiers_only),
+            host::validate_hotkey(target, &modifiers_only)
         );
     }
 

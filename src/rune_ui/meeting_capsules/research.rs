@@ -316,10 +316,14 @@ impl State {
 /// while the lab is off; toggling the lab after launch takes effect at the
 /// next launch. Stable builds and other OSes keep `KeyPolicy::None`.
 pub(super) fn capsule_keys_supported() -> bool {
-    if !crate::labs::Feature::MeetingResearch.shipped() {
+    let feature = crate::labs::Feature::MeetingResearch;
+    if !feature.shipped() || !feature.on_this_os() {
         return false;
     }
-    cfg!(target_os = "macos") || (cfg!(target_os = "windows") && lab_enabled())
+    // macOS enables capsule keys from launch so a lab enabled later works
+    // without a restart; Windows enables them only when the lab was on at
+    // launch, keeping the capsules non-activating while it is off.
+    cfg!(target_os = "macos") || lab_enabled()
 }
 
 pub(super) fn capsule_key_policy() -> rune::KeyPolicy {

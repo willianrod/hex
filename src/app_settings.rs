@@ -2795,7 +2795,7 @@ mod tests {
             modifiers: HotkeyModifiers::control_option(),
             key: None,
         };
-        let macos_or_windows = cfg!(any(target_os = "macos", target_os = "windows"));
+        let research_supported = crate::labs::Feature::MeetingResearch.on_this_os();
         let mut settings = AppSettings::default();
         assert_eq!(settings.meetings.research_hotkey, None);
         assert_eq!(settings.active_meeting_research_hotkey(), None);
@@ -2803,16 +2803,16 @@ mod tests {
         settings.labs.meeting_research = true;
         settings.meetings.research_hotkey = Some(chord.clone());
 
-        // The configured shortcut reserves its chord on macOS and Windows,
-        // even while idle, and activates only while a meeting records.
+        // The configured shortcut reserves its chord where Meeting research
+        // runs, even while idle, and activates only while a meeting records.
         assert_eq!(
             settings.hotkey_in_use(HotkeySlot::PasteLast, &chord),
-            macos_or_windows,
-            "the bound research shortcut reserves its chord on macOS and Windows"
+            research_supported,
+            "the bound research shortcut reserves its chord where the lab runs"
         );
         assert_eq!(settings.active_meeting_research_hotkey(), None);
         assert_eq!(settings.runtime_hotkeys().meeting_research, None);
-        if macos_or_windows {
+        if research_supported {
             let _recording = crate::meeting::active::test_recording();
             assert_eq!(settings.active_meeting_research_hotkey(), Some(&chord));
             assert_eq!(
@@ -2896,7 +2896,7 @@ mod tests {
         assert_eq!(
             settings.meeting_research_hotkey_on(true),
             Some(&chord),
-            "macOS and Windows keep the configured chord available while idle"
+            "supported platforms keep the configured chord available while idle"
         );
         assert_eq!(
             settings.active_meeting_research_hotkey(),
@@ -2915,7 +2915,7 @@ mod tests {
         assert_eq!(
             settings.meeting_research_hotkey_on(true),
             None,
-            "Windows requires a key for the research shortcut"
+            "the research shortcut requires a key"
         );
         settings.meetings.research_hotkey = Some(chord.clone());
 

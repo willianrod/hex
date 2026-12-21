@@ -404,7 +404,7 @@ mod tests {
                     "meetings.research_model",
                 ] {
                     let key = keys().find(|key| key.key == name).expect(name);
-                    let expected = matches!(os, Os::Macos | Os::Windows) && dev_build;
+                    let expected = Feature::MeetingResearch.on_os(os) && dev_build;
                     let write = check_write(key, &env);
                     assert_eq!(
                         write.is_ok(),

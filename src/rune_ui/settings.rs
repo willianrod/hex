@@ -1441,7 +1441,6 @@ mod erase_tests {
         assert_eq!(ui.settings.paste_last_hotkey, Some(chord));
     }
 
-    #[cfg(any(target_os = "macos", target_os = "windows"))]
     #[test]
     fn meeting_research_shortcut_requires_a_key_saves_and_clears_on_plain_erase() {
         let mut ui = recording(ShortcutTarget::MeetingResearch);
