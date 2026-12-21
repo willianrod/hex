@@ -1377,7 +1377,12 @@ impl ShortcutSuppression {
     }
 }
 
-fn paste_action(input: InputEvent, hotkeys: RuntimeHotkeys) -> Option<HotkeyAction> {
+/// One fresh key press matching `binding`, as `action`.
+fn action_on(
+    input: InputEvent,
+    binding: Option<RuntimeHotkey>,
+    action: HotkeyAction,
+) -> Option<HotkeyAction> {
     let InputEvent::Key {
         code,
         down: true,
@@ -1386,44 +1391,34 @@ fn paste_action(input: InputEvent, hotkeys: RuntimeHotkeys) -> Option<HotkeyActi
     else {
         return None;
     };
-    hotkeys
-        .paste_last
+    binding
         .filter(|binding| binding.matches_key_press(code, flags))
-        .map(|_| HotkeyAction::PasteLast)
+        .map(|_| action)
+}
+
+fn paste_action(input: InputEvent, hotkeys: RuntimeHotkeys) -> Option<HotkeyAction> {
+    action_on(input, hotkeys.paste_last, HotkeyAction::PasteLast)
 }
 
 /// Labs › Model switch shortcut, matched like Paste Last: its press is Hex's
 /// and nothing else acts on it.
 fn model_switch_action(input: InputEvent, hotkeys: RuntimeHotkeys) -> Option<HotkeyAction> {
-    let InputEvent::Key {
-        code,
-        down: true,
-        flags,
-    } = input
-    else {
-        return None;
-    };
-    hotkeys
-        .model_switch
-        .filter(|binding| binding.matches_key_press(code, flags))
-        .map(|_| HotkeyAction::ModelSwitch)
+    action_on(input, hotkeys.model_switch, HotkeyAction::ModelSwitch)
 }
 
 /// Labs › Meeting shortcut, matched like Paste Last: its press is Hex's and
 /// toggles meeting recording.
 fn meeting_action(input: InputEvent, hotkeys: RuntimeHotkeys) -> Option<HotkeyAction> {
-    let InputEvent::Key {
-        code,
-        down: true,
-        flags,
-    } = input
-    else {
-        return None;
-    };
-    hotkeys
-        .meeting
-        .filter(|binding| binding.matches_key_press(code, flags))
-        .map(|_| HotkeyAction::Meeting)
+    action_on(input, hotkeys.meeting, HotkeyAction::Meeting)
+}
+
+/// Labs › Meeting research shortcut, matched like Paste Last: its press is
+/// Hex's only while a meeting actively records with the lab on.
+fn meeting_research_action(input: InputEvent, hotkeys: RuntimeHotkeys) -> Option<HotkeyAction> {
+    let binding = hotkeys.meeting_research?;
+    crate::meeting::research::shortcut_active()
+        .then_some(binding)
+        .and_then(|binding| action_on(input, Some(binding), HotkeyAction::MeetingResearch))
 }
 
 #[cfg(test)]

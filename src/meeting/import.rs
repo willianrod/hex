@@ -130,6 +130,7 @@ pub(crate) fn import(request: &ImportRequest) -> Result<MeetingManifest> {
             // Hex is: notes never replace it.
             title_source: request.chosen_title().map(|_| super::TitleSource::User),
             chapters: Vec::new(),
+            saved_research: Vec::new(),
             tags: Vec::new(),
             chapters_refined: false,
             retention_applies: true,

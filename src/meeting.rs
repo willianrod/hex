@@ -75,6 +75,7 @@ pub mod query;
 pub mod radar;
 mod recording;
 mod recovery;
+pub mod research;
 mod retention;
 pub mod retranscribe;
 #[cfg(any(target_os = "linux", target_os = "windows"))]
@@ -287,6 +288,10 @@ pub struct MeetingManifest {
     /// Topic chapters in time order (Labs).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub chapters: Vec<Chapter>,
+    /// Completed research the user explicitly saved from the research card,
+    /// kept in trigger order. Older manifests without it read as empty.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub saved_research: Vec<research::SavedResearch>,
     /// The user's own labels, normalized by `tags::normalize`
     /// (Labs › Meeting tags).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -548,6 +553,7 @@ pub fn record(
         calendar: start.calendar,
         title_source: None,
         chapters: Vec::new(),
+        saved_research: Vec::new(),
         tags: Vec::new(),
         chapters_refined: false,
         retention_applies: true,
@@ -673,7 +679,6 @@ pub fn record(
         }
         drop(titles);
         drop(live_chapters);
-        keep_rename(&meeting_dir, &mut manifest);
         drop(system_capture);
         drop(microphone_capture);
         drop(sender);
@@ -694,7 +699,7 @@ pub fn record(
             // the folder to the Trash once this returns and frees its lock.
             drop(rolling.finish());
             manifest.status = MeetingStatus::Interrupted;
-            write_manifest(&meeting_dir, &manifest)?;
+            write_recording_manifest(&meeting_dir, &mut manifest)?;
             tracing::info!(meeting = manifest.id, "meeting recording discarded");
             return Ok(manifest);
         }
@@ -703,7 +708,7 @@ pub fn record(
             drop(rolling.finish());
             fs::write(meeting_dir.join(FINAL_PENDING_FILE), b"")?;
             manifest.status = MeetingStatus::Interrupted;
-            write_manifest(&meeting_dir, &manifest)?;
+            write_recording_manifest(&meeting_dir, &mut manifest)?;
             tracing::info!(
                 meeting = manifest.id,
                 "Hex quit while recording; the transcript finishes at the next launch"
@@ -731,11 +736,10 @@ pub fn record(
             Err(error) if crate::desktop::process_exit::quitting() => {
                 // Quitting cut the final pass short: like quitting while
                 // recording, the transcript finishes at the next launch.
-                keep_rename(&meeting_dir, &mut manifest);
                 fs::write(meeting_dir.join(FINAL_PENDING_FILE), b"")?;
                 manifest.status = MeetingStatus::Interrupted;
                 manifest.error = None;
-                write_manifest(&meeting_dir, &manifest)?;
+                write_recording_manifest(&meeting_dir, &mut manifest)?;
                 tracing::info!(
                     meeting = manifest.id,
                     %error,
@@ -744,15 +748,13 @@ pub fn record(
                 return Ok(manifest);
             }
             Err(error) => {
-                keep_rename(&meeting_dir, &mut manifest);
                 manifest.status = MeetingStatus::Failed;
                 manifest.error = Some(format!("{error:#}"));
-                write_manifest(&meeting_dir, &manifest)?;
+                write_recording_manifest(&meeting_dir, &mut manifest)?;
                 return Err(error);
             }
         }
-        keep_rename(&meeting_dir, &mut manifest);
-        write_manifest(&meeting_dir, &manifest)?;
+        write_recording_manifest(&meeting_dir, &mut manifest)?;
         println!("Saved meeting {}", meeting_dir.display());
         Ok(manifest)
     })();
@@ -768,9 +770,11 @@ fn record_provisional_title(
     title: String,
     updates: Option<&SyncSender<RecordingUpdate>>,
 ) {
-    keep_rename(directory, manifest);
-    manifest.provisional_title = Some(title);
-    if let Err(error) = write_manifest(directory, manifest) {
+    let written = update_adopted_manifest(directory, manifest, |manifest| {
+        manifest.provisional_title = Some(title);
+        Ok(())
+    });
+    if let Err(error) = written {
         tracing::warn!(%error, meeting = manifest.id, "could not record provisional meeting title");
         return;
     }
@@ -787,13 +791,18 @@ fn record_chapters(
     chapters: Vec<Chapter>,
     updates: Option<&SyncSender<RecordingUpdate>>,
 ) {
-    keep_rename(directory, manifest);
-    let previous_title = display_title(manifest);
-    manifest.chapters = chapters;
-    if let Err(error) = write_manifest(directory, manifest) {
-        tracing::warn!(%error, meeting = manifest.id, "could not record meeting chapters");
-        return;
-    }
+    let written = update_adopted_manifest(directory, manifest, |manifest| {
+        let previous = display_title(manifest);
+        manifest.chapters = chapters;
+        Ok(previous)
+    });
+    let previous_title = match written {
+        Ok(previous_title) => previous_title,
+        Err(error) => {
+            tracing::warn!(%error, meeting = manifest.id, "could not record meeting chapters");
+            return;
+        }
+    };
     if let Some(updates) = updates {
         let _ = updates.try_send(RecordingUpdate::Chapters(manifest.chapters.clone()));
         let title = display_title(manifest);
@@ -805,9 +814,10 @@ fn record_chapters(
 
 /// Saves the speaker table the in-call transcript's lines now point into.
 fn record_speakers(directory: &Path, manifest: &mut MeetingManifest, speakers: Speakers) {
-    keep_rename(directory, manifest);
-    manifest.speakers = speakers;
-    if let Err(error) = write_manifest(directory, manifest) {
+    if let Err(error) = update_adopted_manifest(directory, manifest, |manifest| {
+        manifest.speakers = speakers;
+        Ok(())
+    }) {
         tracing::warn!(%error, meeting = manifest.id, "could not record meeting speakers");
     }
 }
@@ -823,21 +833,29 @@ fn set_title_source(manifest: &mut MeetingManifest, source: TitleSource) {
     }
 }
 
-/// Keeps a rename made while recording.
-fn keep_rename(directory: &Path, manifest: &mut MeetingManifest) {
-    adopt_rename(directory, manifest);
+/// Reads the stored manifest and adopts its disk-authoritative fields before
+/// a final pass uses them (for example the exported headings).
+fn adopt_external(directory: &Path, manifest: &mut MeetingManifest) {
+    if let Ok(stored) = read_manifest(directory) {
+        adopt_stored(&stored, manifest);
+    }
 }
 
-/// The recorder rewrites the manifest from memory, so it adopts a user
-/// title written meanwhile.
-fn adopt_rename(directory: &Path, manifest: &mut MeetingManifest) {
-    if let Ok(stored) = read_manifest(directory)
-        && stored.title_source() == TitleSource::User
+fn adopt_title(stored: &MeetingManifest, manifest: &mut MeetingManifest) {
+    if stored.title_source() == TitleSource::User
         && (stored.title != manifest.title || manifest.title_source() != TitleSource::User)
     {
-        manifest.title = stored.title;
+        manifest.title = stored.title.clone();
         manifest.title_source = Some(TitleSource::User);
     }
+}
+
+/// Adopts the fields external writers own from the stored manifest, which is
+/// authoritative for them: a user-set title and the saved research list. The
+/// caller's in-memory copy remains authoritative for every recording field.
+fn adopt_stored(stored: &MeetingManifest, manifest: &mut MeetingManifest) {
+    adopt_title(stored, manifest);
+    manifest.saved_research = stored.saved_research.clone();
 }
 
 fn join_audio_writer(writer: thread::JoinHandle<Result<CaptureStats>>) -> Result<CaptureStats> {
@@ -856,13 +874,17 @@ fn stamp_ended(manifest: &mut MeetingManifest, ended_at_ms: u64) {
 
 fn persist_meeting_failure(directory: &Path, error: &color_eyre::Report) {
     let result = (|| -> Result<()> {
-        let mut manifest = read_manifest(directory)?;
-        if manifest.status != MeetingStatus::Complete {
-            manifest.status = MeetingStatus::Failed;
-            stamp_ended(&mut manifest, now_ms());
-            manifest.error = Some(format!("{error:#}"));
-            write_manifest(directory, &manifest)?;
+        if read_manifest(directory)?.status == MeetingStatus::Complete {
+            return Ok(());
         }
+        write::update_manifest(directory, |manifest| {
+            if manifest.status != MeetingStatus::Complete {
+                manifest.status = MeetingStatus::Failed;
+                stamp_ended(manifest, now_ms());
+                manifest.error = Some(format!("{error:#}"));
+            }
+            Ok(())
+        })?;
         Ok(())
     })();
     if let Err(persist_error) = result {
@@ -887,11 +909,11 @@ fn prepare_for_transcription(
 ) -> Result<()> {
     if !has_recorded_audio(manifest) {
         if let Some(error) = capture_error {
-            write_manifest(directory, manifest)?;
+            write_recording_manifest(directory, manifest)?;
             return Err(eyre!("meeting capture stopped unexpectedly: {error}"));
         }
         if let Err(error) = stop_result {
-            write_manifest(directory, manifest)?;
+            write_recording_manifest(directory, manifest)?;
             return Err(error);
         }
     } else {
@@ -916,7 +938,7 @@ fn prepare_for_transcription(
     }
     manifest.status = MeetingStatus::Transcribing;
     manifest.error = None;
-    write_manifest(directory, manifest)
+    write_recording_manifest(directory, manifest)
 }
 
 fn create_empty_track(path: PathBuf) -> Result<()> {
@@ -951,7 +973,7 @@ fn transcribe(
     );
     let named = Instant::now();
     // Transcription takes a while; the headings use a rename made meanwhile.
-    keep_rename(directory, manifest);
+    adopt_external(directory, manifest);
     publish_transcript_files(directory, manifest, &transcript)?;
     export_final_markdown(manifest, &transcript);
     let _ = fs::remove_file(directory.join(FINAL_PENDING_FILE));
@@ -1398,12 +1420,78 @@ fn read_manifest(directory: &Path) -> Result<MeetingManifest> {
 }
 
 fn write_manifest(directory: &Path, manifest: &MeetingManifest) -> Result<()> {
-    let mut data = serde_json::to_vec_pretty(manifest)?;
-    data.push(b'\n');
-    Ok(crate::durable::write_private(
-        &directory.join("manifest.json"),
-        &data,
-    )?)
+    let _guard = write::lock_manifest();
+    write::write_manifest_unlocked(directory, manifest)
+}
+
+/// Persists a manifest from memory under the manifest lock while adopting
+/// the stored manifest's disk-authoritative fields (the user's title and
+/// saved research), so concurrent renames and live saves are never clobbered.
+fn write_recording_manifest(directory: &Path, manifest: &mut MeetingManifest) -> Result<()> {
+    update_adopted_manifest(directory, manifest, |_| Ok(()))
+}
+
+/// Runs one locked manifest read-adopt-edit-write: adopts the stored
+/// manifest's disk-authoritative fields, applies `edit`, and writes the
+/// merged manifest. Used by the recorder and the final pass.
+fn update_adopted_manifest<T>(
+    directory: &Path,
+    manifest: &mut MeetingManifest,
+    edit: impl FnOnce(&mut MeetingManifest) -> Result<T>,
+) -> Result<T> {
+    let _guard = write::lock_manifest();
+    if let Ok(stored) = read_manifest(directory) {
+        adopt_stored(&stored, manifest);
+    }
+    let result = edit(manifest)?;
+    write::write_manifest_unlocked(directory, manifest)?;
+    Ok(result)
+}
+
+#[cfg(test)]
+pub(crate) fn test_manifest(
+    id: &str,
+    title: &str,
+    status: MeetingStatus,
+    created_at_ms: u64,
+) -> MeetingManifest {
+    MeetingManifest {
+        schema_version: 1,
+        id: id.into(),
+        title: title.into(),
+        status,
+        created_at_ms,
+        ended_at_ms: None,
+        duration_ms: None,
+        system: TrackManifest::default(),
+        microphone: TrackManifest::default(),
+        live_transcription_error: None,
+        error: None,
+        app: None,
+        export_path: None,
+        export_error: None,
+        echo_suppressed_utterances: 0,
+        provisional_title: None,
+        notes: None,
+        notes_error: None,
+        calendar: None,
+        title_source: None,
+        chapters: Vec::new(),
+        saved_research: Vec::new(),
+        tags: Vec::new(),
+        chapters_refined: false,
+        retention_applies: false,
+        export_sha256: None,
+        notes_export_path: None,
+        notes_export_sha256: None,
+        notes_export_removed: false,
+        audio_removed_at_ms: None,
+        transcript_language: None,
+        imported: false,
+        speakers: Speakers::default(),
+        diarizer_version: None,
+        warnings: Vec::new(),
+    }
 }
 
 pub fn format_duration(milliseconds: u64) -> String {

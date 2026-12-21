@@ -96,6 +96,7 @@ mod picker;
 mod platform;
 mod platform_settings;
 mod practice;
+mod research_source;
 mod scenes;
 #[cfg(hex_capture)]
 mod scrawl;
@@ -272,6 +273,21 @@ pub(crate) fn window_args() -> Vec<String> {
 /// Beside a setting an organization locked (`crate::policy`).
 fn managed_note() -> &'static str {
     tr("Managed by your organization")
+}
+
+/// Whether a Labs feature is on in the window's previewed OS, in this build,
+/// and not held off by a managed lock. The row gate shared by panes and
+/// settings search.
+pub(super) fn feature_shown(ui: &Ui, feature: crate::labs::Feature) -> bool {
+    let os = match ui.platform.caps.os {
+        platform::Os::Macos => crate::labs::Os::Macos,
+        platform::Os::Windows => crate::labs::Os::Windows,
+        platform::Os::Linux => crate::labs::Os::Linux,
+    };
+    feature.on(&ui.settings)
+        && feature.shipped()
+        && feature.managed().is_none()
+        && feature.on_os(os)
 }
 
 /// A `hex://` link the system opened with Hex; anything else is ignored.
@@ -689,10 +705,7 @@ impl Ui {
     fn with(settings: AppSettings, service: Service) -> Self {
         let modes = modes::ModesPane::new(&settings);
         let vocabulary = vocabulary::VocabularyEditor::new(&settings.vocabulary);
-        let mut meetings = meetings::MeetingsPane::default();
-        meetings
-            .radar_terms
-            .sync(&settings.labs.meeting_radar_terms);
+        let meetings = meetings::MeetingsPane::new(&settings);
         Self {
             #[cfg(hex_live_knobs)]
             knobs: Default::default(),
@@ -855,10 +868,7 @@ impl Ui {
             self.vocabulary.reload(&candidate.vocabulary);
         }
         self.lab_store.rebase_labs(&submitted.labs, &candidate.labs);
-        self.meetings.radar_terms.rebase(
-            &submitted.labs.meeting_radar_terms,
-            &candidate.labs.meeting_radar_terms,
-        );
+        self.meetings.rebase_drafts(&submitted, &candidate);
         self.settings = candidate;
         self.modes.committed(&self.settings);
         self.vocabulary.committed();
@@ -891,9 +901,7 @@ impl Ui {
             candidate.vocabulary = self.vocabulary.project();
         }
         self.lab_store.project(&mut candidate);
-        if let Some(terms) = self.meetings.radar_terms.project() {
-            candidate.labs.meeting_radar_terms = terms;
-        }
+        self.meetings.project(&mut candidate);
         candidate
     }
 
@@ -1102,16 +1110,7 @@ impl Ui {
             // elsewhere resyncs it, dropping a stale draft.
             self.lab_store
                 .follow_saved(&self.settings.labs, &service.labs, drafts.labs);
-            if !self
-                .meetings
-                .radar_terms
-                .dirty(&self.settings.labs.meeting_radar_terms)
-                && service.labs.meeting_radar_terms != self.settings.labs.meeting_radar_terms
-            {
-                self.meetings
-                    .radar_terms
-                    .sync(&service.labs.meeting_radar_terms);
-            }
+            self.meetings.follow_saved(&self.settings, &service);
             self.settings = service.clone();
             self.settings_changed();
         }
@@ -1305,33 +1304,6 @@ fn on_key(ui: &mut Ui, event: &rune::KeyEvent, tx: &mut Tx) -> bool {
     }
 }
 
-/// Linux and Windows: the listing and a chosen transcript folder, from the
-/// meetings the window keeps itself.
-#[cfg(not(target_os = "macos"))]
-fn local_meetings(ui: &mut Ui) -> bool {
-    let mut changed = false;
-    if ui.pane == Pane::Meetings
-        && meetings::available(ui)
-        && let Some(listed) = ui.meetings.local.meetings()
-    {
-        ui.meetings.adopt(listed);
-        changed = true;
-    }
-    match ui.meetings.local.chosen_folder() {
-        Some(Ok(folder)) => {
-            ui.platform.meeting_folder_error = None;
-            ui.update(|settings| settings.meetings.output_folder = Some(folder));
-            changed = true;
-        }
-        Some(Err(error)) => {
-            ui.platform.meeting_folder_error = Some(error);
-            changed = true;
-        }
-        None => {}
-    }
-    changed
-}
-
 fn setup(ui: &mut Ui, waker: Waker) {
     ui.modes.waker = Some(waker.clone());
     ui.modes.icon_cache = Some(rune::ImageCache::new(waker.clone()));
@@ -1373,10 +1345,13 @@ fn poll(ui: &mut Ui, clock: f64, tx: &mut Tx) -> bool {
     let mut changed = ui.save_drafts(now);
     changed |= paste_access::poll(ui);
     // The OpenCode catalog is read only while a pane that uses it shows:
-    // Modes, or Meetings › Settings while OpenCode writes the summaries.
+    // Modes, or Meetings › Settings while OpenCode writes the summaries or
+    // answers research.
     changed |= ui.models.poll(
         ui.live()
-            && (ui.pane == Pane::Modes || platform_settings::summary_model_shown(ui))
+            && (ui.pane == Pane::Modes
+                || platform_settings::summary_model_shown(ui)
+                || platform_settings::research_model_shown(ui))
             && on_screen,
     );
     changed |= history::poll(ui);
@@ -1454,7 +1429,7 @@ fn poll(ui: &mut Ui, clock: f64, tx: &mut Tx) -> bool {
     }
     #[cfg(not(target_os = "macos"))]
     if matches!(ui.host, platform::PlatformHost::Local(_)) {
-        changed |= local_meetings(ui);
+        changed |= meetings_host::local_meetings(ui);
     }
     changed |= ui
         .activity

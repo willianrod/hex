@@ -112,6 +112,7 @@ impl Feature {
             Self::LiquidGlassHud => "Liquid Glass HUD",
             Self::VoiceRemote => "Voice remote",
             Self::MeetingRadar => "Meeting radar",
+            Self::MeetingResearch => "Meeting research",
             Self::MeetingShortcut => "Meeting shortcut",
             Self::UnifiedCapture => "Unified capture",
             Self::ClassicIndicator => "Classic indicator",
@@ -459,6 +460,9 @@ impl Feature {
             }
             Self::MeetingRadar => {
                 "Mute call audio to your ears while Hex keeps transcribing, and tap your shoulder when someone mentions your watched names or topics"
+            }
+            Self::MeetingResearch => {
+                "Ask your running OpenCode agent a question during a meeting with a spoken phrase, and read a read-only answer card beside the recording capsule"
             }
             Self::MeetingShortcut => "Start or stop recording a meeting with a keyboard shortcut",
             Self::UnifiedCapture => {

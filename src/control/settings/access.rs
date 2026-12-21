@@ -70,6 +70,14 @@ fn recording_setting_on_os(name: &str, env: &Environment<'_>) -> bool {
         && (env.feature_on_os)(Feature::ScreenRecording)
 }
 
+/// Settings keys that follow their Labs feature's OS availability: the
+/// feature's own switch (`labs.*`) and its companion keys, except Screenshots'
+/// still-image keys, which the shared recording-folder check below handles.
+fn follows_feature_os(feature: Feature, name: &str) -> bool {
+    name.starts_with("labs.")
+        || (feature != Feature::Screenshots && feature.extra_settings_keys().contains(&name))
+}
+
 fn unsupported(key: &Key, env: &Environment<'_>) -> Option<ControlError> {
     let name = key.key;
     let feature = Feature::for_settings_key(name);
@@ -78,16 +86,7 @@ fn unsupported(key: &Key, env: &Environment<'_>) -> Option<ControlError> {
     {
         "belongs to a Labs feature that only dev builds have".to_owned()
     } else if let Some(feature) = feature
-        && (name.starts_with("labs.")
-            || matches!(
-                name,
-                "capture.replay_hotkey"
-                    | "meetings.hotkey"
-                    | "translate_hotkey"
-                    | "translate_target"
-                    | "translate_speak"
-            )
-            || feature == Feature::ScreenRecording)
+        && follows_feature_os(feature, name)
         && !(env.feature_on_os)(feature)
     {
         "belongs to a Labs feature this OS doesn't have".to_owned()
@@ -271,15 +270,8 @@ mod tests {
                             );
                         }
                         for key in keys().filter(|key| {
-                            key.key.starts_with("labs.")
-                                || matches!(
-                                    key.key,
-                                    "capture.replay_hotkey"
-                                        | "meetings.hotkey"
-                                        | "translate_hotkey"
-                                        | "translate_target"
-                                        | "translate_speak"
-                                )
+                            Feature::for_settings_key(key.key)
+                                .is_some_and(|feature| follows_feature_os(feature, key.key))
                         }) {
                             if let Some(feature) = Feature::for_settings_key(key.key)
                                 && (!features(feature) || !feature.audience().reaches(dev_build))
@@ -378,6 +370,41 @@ mod tests {
                 ] {
                     let key = keys().find(|key| key.key == name).expect(name);
                     let expected = os == Os::Macos && (!key.dev_build || dev_build);
+                    let write = check_write(key, &env);
+                    assert_eq!(
+                        write.is_ok(),
+                        expected,
+                        "{os:?} dev={dev_build} {name}: {:?}",
+                        write.err().map(|error| error.message)
+                    );
+                    assert_eq!(describe(key, &json, &env).available, expected, "{name}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn research_settings_follow_the_macos_dev_lab() {
+        let json = serde_json::to_value(AppSettings::default()).unwrap();
+        for os in [Os::Macos, Os::Windows, Os::Linux] {
+            let capabilities = |name: &str| capability(os, name);
+            let features = |feature: Feature| feature.oses().contains(&os);
+            for dev_build in [false, true] {
+                let env = Environment {
+                    os,
+                    dev_build,
+                    policy: Policy::default(),
+                    capability: &capabilities,
+                    feature_on_os: &features,
+                };
+                for name in [
+                    "meetings.research_phrase",
+                    "meetings.research_hotkey",
+                    "meetings.research_workspace",
+                    "meetings.research_model",
+                ] {
+                    let key = keys().find(|key| key.key == name).expect(name);
+                    let expected = os == Os::Macos && dev_build;
                     let write = check_write(key, &env);
                     assert_eq!(
                         write.is_ok(),

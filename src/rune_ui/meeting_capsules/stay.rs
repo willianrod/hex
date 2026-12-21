@@ -155,8 +155,12 @@ fn outline() -> Vec<[f32; 2]> {
 /// The ready panel's closing, timed by its stay.
 impl Capsule {
     /// Handles a panel timeout: a hovered Ready panel waits until the pointer
-    /// leaves; everything else closes at once.
+    /// leaves; an automatic-start notice with an open research card keeps the
+    /// same window as card-only; everything else closes at once.
     pub(super) fn expire_panel(&mut self) {
+        if self.enter_card_only_auto_started() {
+            return;
+        }
         if let State::Ready { hover, stay, .. } = &mut self.state {
             if *hover != ReadyHover::Idle {
                 *hover = ReadyHover::ExpiredWhileHovered;

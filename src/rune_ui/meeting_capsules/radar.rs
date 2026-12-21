@@ -3,12 +3,10 @@
 
 use std::time::{Duration, Instant};
 
-use rune::{Anim, Cursor, El, Spring, Transition, Tx, col, row, text};
-use rune_kit::{Button, ButtonVariant};
+use rune::{Anim, El, Spring, Transition, Tx, row, text};
 
-use super::super::controls::{CAPSULE, Paint, PushSize, status_dot};
-use super::super::glass;
-use super::metrics::{PANEL_PAD, PANEL_RADIUS, PANEL_WIDTH};
+use super::super::controls::Paint;
+use super::stack::{self, CardButtonState, CardEmphasis, card_button};
 use super::state::State;
 use super::stay::Stay;
 use super::{Capsule, ControllerCommand};
@@ -182,29 +180,18 @@ fn alert_header(alert: &RadarAlert) -> String {
     }
 }
 
-fn action_button(
-    p: Paint,
-    key: &'static str,
-    label: &str,
-    primary: bool,
-    on_press: impl Fn(&mut Capsule, &mut Tx) + 'static,
-) -> El {
-    Button::new(label)
-        .variant(if primary {
-            ButtonVariant::Contrast
-        } else {
-            ButtonVariant::Neutral
-        })
-        .build_small_push(p.k)
-        .key(key)
-        .radius(CAPSULE.inner(CAPSULE.button_inset))
-        .cursor(Cursor::Pointer)
-        .no_window_drag()
-        .on_press(on_press)
+/// Whether the Radar alert card is currently visible.
+pub(super) fn shows(capsule: &Capsule) -> bool {
+    crate::labs::meeting_radar()
+        && capsule
+            .radar
+            .active
+            .as_ref()
+            .is_some_and(|_| capsule.radar.opacity() > 0.0)
 }
 
 /// Renders the quiet "Tap on the Shoulder" alert card beside the recording pill.
-pub(super) fn card(p: Paint, capsule: &Capsule) -> Option<El> {
+pub(super) fn card(p: Paint, capsule: &Capsule, emphasis: CardEmphasis) -> Option<El> {
     if !crate::labs::meeting_radar() {
         return None;
     }
@@ -216,64 +203,70 @@ pub(super) fn card(p: Paint, capsule: &Capsule) -> Option<El> {
     let header = alert_header(&active.alert);
     let muted = crate::meeting::playback_muted();
     let primary = if muted {
-        action_button(p, "radar-unmute", tr("Unmute"), true, |c, tx| {
-            crate::meeting::radar::set_playback_muted(false);
-            c.send(ControllerCommand::SetPlaybackMuted(false));
-            c.radar.dismiss();
-            c.stir(tx);
-        })
+        card_button(
+            p,
+            "radar-unmute",
+            tr("Unmute"),
+            emphasis,
+            CardButtonState::Enabled,
+            |c, tx| {
+                crate::meeting::radar::set_playback_muted(false);
+                c.send(ControllerCommand::SetPlaybackMuted(false));
+                c.radar.dismiss();
+                c.stir(tx);
+            },
+        )
     } else {
-        action_button(p, "radar-open", tr("Open"), true, |c, tx| {
-            if let (Some(open), Some(State::Recording { recording, .. })) =
-                (&c.open_meeting, c.drawn())
-            {
-                open(recording.id.clone());
-            }
+        card_button(
+            p,
+            "radar-open",
+            tr("Open"),
+            emphasis,
+            CardButtonState::Enabled,
+            |c, tx| {
+                if let (Some(open), Some(State::Recording { recording, .. })) =
+                    (&c.open_meeting, c.drawn())
+                {
+                    open(recording.id.clone());
+                }
+                c.radar.dismiss();
+                c.stir(tx);
+            },
+        )
+    };
+    let dismiss = card_button(
+        p,
+        "radar-dismiss",
+        tr("Dismiss"),
+        CardEmphasis::Secondary,
+        CardButtonState::Enabled,
+        |c, tx| {
             c.radar.dismiss();
             c.stir(tx);
-        })
-    };
-    let dismiss = action_button(p, "radar-dismiss", tr("Dismiss"), false, |c, tx| {
-        c.radar.dismiss();
-        c.stir(tx);
-    });
+        },
+    );
 
-    let mut body = col()
-        .key("radar-alert")
+    let mut body = stack::card_body("radar-alert")
         .role("status")
         .label(&header)
-        .w(PANEL_WIDTH)
-        .padding(PANEL_PAD + 4.0)
         .gap(6.0)
-        .radius(PANEL_RADIUS)
-        .clip_rounded(PANEL_RADIUS)
         .opacity(opacity)
         .opacity_motion(Anim::INSTANT)
         .motion(Spring::NONE)
         .transition(Transition::none())
-        .hit()
         .on_hover_change(|c: &mut Capsule, inside, tx| {
             c.radar.set_hovered(inside);
             c.stir(tx);
         })
-        .child(
-            row()
-                .key("radar-header-row")
-                .gap(8.0)
-                .center_y()
-                .child(status_dot(p.accent()))
-                .child(
-                    text(header)
-                        .key("radar-header")
-                        .font(p.k.ty.ui_medium)
-                        .color(p.text())
-                        .max_lines(2)
-                        .wrap()
-                        .grow(1.0)
-                        .min_w(0.0)
-                        .a11y_hidden(),
-                ),
-        );
+        .child(stack::card_header(
+            p,
+            "radar-header-row",
+            "radar-header",
+            p.accent(),
+            header,
+            p.k.ty.ui_medium,
+            stack::HeaderWrap::Words,
+        ));
     if !active.alert.context.is_empty() {
         body = body.child(
             text(active.alert.context.clone())
@@ -293,13 +286,7 @@ pub(super) fn card(p: Paint, capsule: &Capsule) -> Option<El> {
             .child(dismiss)
             .child(primary),
     );
-    Some(glass::dress(body, glass::Lift::Card, |mut body| {
-        body = body.fill(p.k.c.bg_base).border(p.hair, p.k.c.border_base);
-        for shadow in &p.k.elevation.overlay {
-            body = body.box_shadow(*shadow);
-        }
-        body
-    }))
+    Some(super::stack::card_shell(p, body))
 }
 
 #[cfg(all(test, target_os = "macos"))]
@@ -359,11 +346,15 @@ mod tests {
             surface: presence::Surface::shown(),
             live: Live::default(),
             radar: Default::default(),
+            research: Default::default(),
+            research_seen: Default::default(),
+            card_only: false,
             waveform: None,
             deadlines: Default::default(),
             commands,
             hide: None,
             show: None,
+            panel_hidden: None,
             keep_recording: None,
             open_meeting: Some(Arc::new(move |id| {
                 opened_sink.lock().unwrap().push(id);

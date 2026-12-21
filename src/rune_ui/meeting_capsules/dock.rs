@@ -57,6 +57,9 @@ impl Capsule {
     /// What it draws now, with the window's inset: smaller than its window
     /// where the window stays at its largest.
     fn body(&self) -> (f32, f32) {
+        if let Some(size) = self.card_only_window_size() {
+            return size;
+        }
         if self.presentation.inherits_offer_window() {
             return self.window_size();
         }

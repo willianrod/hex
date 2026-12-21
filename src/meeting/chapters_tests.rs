@@ -1,4 +1,5 @@
 use super::*;
+use crate::meeting::research::{ResearchSource, SavedResearch};
 use crate::meeting::{MeetingSource, MeetingStatus};
 use std::fs;
 use std::sync::atomic::AtomicUsize;
@@ -790,6 +791,86 @@ fn a_chapter_retitle_rewrites_an_unedited_notes_file_heading() {
         Some(crate::meeting::text_sha256(written.as_bytes()))
     );
     fs::remove_dir_all(folder).unwrap();
+}
+
+#[test]
+fn chapter_refinement_retitle_preserves_saved_research_in_the_export() {
+    let directory = std::env::temp_dir().join(format!(
+        "hex-refine-research-{}-{}",
+        std::process::id(),
+        crate::desktop::events::now_ms()
+    ));
+    fs::create_dir_all(&directory).unwrap();
+    let fixture = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures/meetings-chapters/1790003000000-1005/manifest.json");
+    let mut manifest: MeetingManifest =
+        serde_json::from_slice(&fs::read(fixture).unwrap()).unwrap();
+    let entries = every_30s(21);
+    manifest.chapters = vec![
+        chapter("Alpha topic", 0),
+        chapter("Beta topic", 180_000),
+        chapter("Gamma topic", 360_000),
+        chapter("Delta topic", 540_000),
+    ];
+    manifest.chapters_refined = false;
+    manifest.duration_ms = Some(630_000);
+    manifest.saved_research = vec![SavedResearch {
+        question: Some("Which plan?".into()),
+        answer: "The annual plan.".into(),
+        sources: vec![ResearchSource {
+            service: "Workspace".into(),
+            title: "docs/plan.md".into(),
+            link: None,
+        }],
+        created_at_ms: 1_760_000_040_000,
+        model: Some("example/model".into()),
+        session_id: "ses_fixture".into(),
+    }];
+    let export = directory.join("Team sync.md");
+    let rendered = crate::meeting::markdown::render_document(&manifest, &entries);
+    fs::write(&export, &rendered).unwrap();
+    manifest.export_path = Some(export.clone());
+    manifest.export_sha256 = Some(crate::meeting::text_sha256(rendered.as_bytes()));
+    write_manifest(&directory, &manifest).unwrap();
+    assert_eq!(
+        display_title(&manifest),
+        "Team sync: Alpha topic, Beta topic, Gamma topic"
+    );
+
+    // Move the first boundary early so Alpha drops out of the top three
+    // chapters named in the title; the others keep their live boundaries.
+    let mut answers = vec![
+        (19..=21).collect::<Vec<i64>>(),
+        (13..=18).collect(),
+        (2..=12).collect(),
+    ];
+    refine_meeting_with(
+        &directory,
+        &entries,
+        10_000,
+        || true,
+        |_, _, _| Ok(answers.pop().unwrap()),
+    );
+    let refined = read_manifest(&directory).unwrap();
+    assert!(refined.chapters_refined);
+    assert_eq!(refined.chapters[1].start_ms, 30_000);
+    assert_eq!(
+        display_title(&refined),
+        "Team sync: Beta topic, Gamma topic, Delta topic"
+    );
+    let path = refined.export_path.clone().expect("export path");
+    let written = fs::read_to_string(&path).unwrap();
+    assert!(
+        written.starts_with("# Team sync: Beta topic, Gamma topic, Delta topic\n"),
+        "{written}"
+    );
+    let research = written.find("## Research").unwrap();
+    let transcript = written.find("## Transcript").unwrap();
+    assert!(research < transcript, "{written}");
+    assert!(written.contains("### Which plan?"), "{written}");
+    assert!(written.contains("The annual plan."), "{written}");
+    assert_eq!(refined.export_sha256, crate::meeting::file_sha256(&path));
+    fs::remove_dir_all(directory).unwrap();
 }
 
 fn chapter_with(title: &str, start_ms: u64) -> Chapter {

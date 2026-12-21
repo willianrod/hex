@@ -488,6 +488,79 @@ fn unreadable_launch_shows_a_note() {
 }
 
 #[test]
+fn research_settings_round_trip_and_older_files_leave_them_unset() {
+    let file = SettingsFile::new(br#"{"meetings":{"enabled":true}}"#);
+    let old = AppSettings::load_from(&file.path).unwrap();
+    assert_eq!(old.meetings.research_workspace, None);
+    assert_eq!(old.meetings.research_model, None);
+    let written = serde_json::to_value(&old).unwrap();
+    assert!(written["meetings"].get("research_workspace").is_none());
+    assert!(written["meetings"].get("research_model").is_none());
+
+    let mut pinned = old.clone();
+    pinned.meetings.research_workspace = Some("~/Research".into());
+    pinned.meetings.research_model = Some("openai/gpt-5.4-mini".into());
+    let saved = old
+        .update_at(&pinned, &file.path, Policy::default())
+        .unwrap();
+    assert_eq!(
+        saved.meetings.research_workspace.as_deref(),
+        Some(Path::new("~/Research"))
+    );
+    assert_eq!(
+        saved.meetings.research_model.as_deref(),
+        Some("openai/gpt-5.4-mini")
+    );
+    let on_disk: Value = serde_json::from_slice(&fs::read(&file.path).unwrap()).unwrap();
+    assert_eq!(on_disk["meetings"]["research_workspace"], "~/Research");
+    assert_eq!(on_disk["meetings"]["research_model"], "openai/gpt-5.4-mini");
+    let reloaded = AppSettings::load_from(&file.path).unwrap();
+    assert_eq!(
+        reloaded.meetings.research_workspace,
+        pinned.meetings.research_workspace
+    );
+    assert_eq!(
+        reloaded.meetings.research_model,
+        pinned.meetings.research_model
+    );
+
+    let mut cleared = saved.clone();
+    cleared.meetings.research_workspace = None;
+    cleared.meetings.research_model = None;
+    let cleared = saved
+        .update_at(&cleared, &file.path, Policy::default())
+        .unwrap();
+    assert_eq!(cleared.meetings.research_workspace, None);
+    assert_eq!(cleared.meetings.research_model, None);
+    let on_disk: Value = serde_json::from_slice(&fs::read(&file.path).unwrap()).unwrap();
+    assert!(on_disk["meetings"].get("research_workspace").is_none());
+    assert!(on_disk["meetings"].get("research_model").is_none());
+}
+
+#[test]
+fn research_settings_publish_to_runtime_and_restore_follow_active() {
+    let _restore = RestoredRuntime;
+    let mut settings = AppSettings::default();
+    let workspace = PathBuf::from("/tmp/hex-research-workspace");
+    settings.meetings.research_workspace = Some(workspace.clone());
+    settings.meetings.research_model = Some("anthropic/claude-sonnet-4-5".into());
+    settings.apply_runtime();
+    assert_eq!(
+        crate::app_settings::meeting_research_workspace(),
+        Some(workspace)
+    );
+    assert_eq!(
+        crate::app_settings::meeting_research_model().as_deref(),
+        Some("anthropic/claude-sonnet-4-5")
+    );
+    // Clearing the workspace and model restores the follow-active/default
+    // state the research session adapter reads.
+    AppSettings::default().apply_runtime();
+    assert_eq!(crate::app_settings::meeting_research_workspace(), None);
+    assert_eq!(crate::app_settings::meeting_research_model(), None);
+}
+
+#[test]
 fn unset_retention_saves_a_shape_older_hex_can_read() {
     // The meeting field in 46c3c762 was non-optional, defaulting to Forever.
     #[derive(Deserialize)]

@@ -22,6 +22,8 @@ pub enum HotkeyAction {
     ModelSwitch,
     /// Labs › Meeting shortcut: start or stop recording a meeting.
     Meeting,
+    /// Labs › Meeting research: start research while a meeting records.
+    MeetingResearch,
 }
 
 impl HotkeyAction {

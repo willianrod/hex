@@ -723,16 +723,30 @@ pub(super) fn row_button(
     kind: ButtonKind,
     press: impl Fn(&mut Ui, &mut rune::Tx) + 'static,
 ) -> El {
+    row_button_labeled(p, key, label, label, kind, press)
+}
+
+/// A [`row_button`] whose accessible name can be longer than its visible
+/// label, such as "Clear research workspace" shown as "Clear".
+pub(super) fn row_button_labeled(
+    p: Paint,
+    key: &str,
+    label: &str,
+    visible_label: &str,
+    kind: ButtonKind,
+    press: impl Fn(&mut Ui, &mut rune::Tx) + 'static,
+) -> El {
     let variant = match kind {
         ButtonKind::Primary => rune_kit::ButtonVariant::Contrast,
         ButtonKind::Secondary => rune_kit::ButtonVariant::Neutral,
         ButtonKind::Danger => rune_kit::ButtonVariant::Danger,
     };
-    let button = rune_kit::Button::new(label)
-        .variant(variant)
-        .on_press(press)
-        .build_small_push(p.k)
-        .key(key);
+    let mut button = rune_kit::Button::new(label).variant(variant);
+    if visible_label != label {
+        let visible = visible_label.to_owned();
+        button = button.label_with(move |font, ink| text(visible).font(font).color(ink));
+    }
+    let button = button.on_press(press).build_small_push(p.k).key(key);
     #[cfg(hex_live_knobs)]
     let button = p.action(button, true);
     button

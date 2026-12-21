@@ -161,8 +161,12 @@ impl Capsule {
         timer: Option<offer::After>,
         tx: &mut Tx,
     ) {
+        let preserve_research = matches!(&kind, Kind::CallEnded { .. } | Kind::AutoStarted { .. })
+            || (matches!(&kind, Kind::Reminder { .. } | Kind::Offer(..))
+                && crate::meeting::active::recording());
         self.deadlines = Default::default();
         self.state = State::from_kind(kind, false, timer);
+        self.card_only = false;
         self.presentation = presentation;
         self.stage = Default::default();
         // Windows: this window's size is the show's, not the last kind's.
@@ -171,6 +175,9 @@ impl Capsule {
         self.arm_offer_timeout();
         self.live = Live::default();
         self.radar.clear();
+        if !preserve_research {
+            self.research.stop();
+        }
         self.waveform = None;
         self.corner = anchor.corner;
         self.display = anchor.display;
@@ -245,12 +252,16 @@ impl Capsule {
             // Gone: nothing is drawn, and only now does the window hide.
             s.ghost = None;
             s.last = None;
+            self.card_only = false;
             self.stage = Default::default();
             self.live = Live::default();
             self.waveform = None;
             self.radar.clear();
             if let Some(hide) = &self.hide {
                 hide();
+            }
+            if let Some(hidden) = &self.panel_hidden {
+                hidden();
             }
             return true;
         }

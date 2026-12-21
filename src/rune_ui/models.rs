@@ -35,11 +35,15 @@ pub(super) enum Target {
     /// thinking variant, and its default entry clears it, so OpenCode's own
     /// default model writes them.
     MeetingSummary,
+    /// `meetings.research_model` (Meetings › Settings › Research): no
+    /// thinking variant, and its default entry clears it, so OpenCode's own
+    /// default model answers.
+    ResearchModel,
 }
 
-/// The meeting summary picker's default entry, and the field while it is
+/// The meeting settings pickers' default entry, and the field while it is
 /// chosen.
-pub(super) const SUMMARY_AUTOMATIC: &str = "OpenCode's default model";
+pub(super) const MEETING_DEFAULT_LABEL: &str = "OpenCode's default model";
 
 pub(super) struct Models {
     state: ModelCatalogState,
@@ -231,6 +235,14 @@ fn selected(settings: &AppSettings, target: Target) -> (Option<&str>, Option<&st
                 .filter(|model| !model.trim().is_empty()),
             None,
         ),
+        Target::ResearchModel => (
+            settings
+                .meetings
+                .research_model
+                .as_deref()
+                .filter(|model| !model.trim().is_empty()),
+            None,
+        ),
     }
 }
 
@@ -250,6 +262,7 @@ fn set_model(
             processing.variant = variant;
         }
         Target::MeetingSummary => settings.meetings.opencode_model = model,
+        Target::ResearchModel => settings.meetings.research_model = model,
     }
 }
 
@@ -294,16 +307,20 @@ fn close_menu(ui: &mut Ui) {
 /// The model row (and the thinking row when the model has variants).
 pub(super) fn rows(ui: &Ui, p: Paint, target: Target, layer: &mut Vec<El>) -> Vec<El> {
     let (model, variant) = selected(&ui.settings, target);
-    let meeting = target == Target::MeetingSummary;
-    // An unset meeting summary uses OpenCode's own default model, so the field
-    // names that instead of a mode's automatic or default presentation.
+    let meeting_summary = target == Target::MeetingSummary;
+    let meeting_research = target == Target::ResearchModel;
+    let meeting = meeting_summary || meeting_research;
+    // An unset meeting setting uses OpenCode's own default model, so the
+    // field names that instead of a mode's automatic or default presentation.
     let presentation = if meeting && model.is_none() {
         None
     } else {
         model_presentation(&ui.models.state, model)
     };
-    let field_label = if meeting {
+    let field_label = if meeting_summary {
         tr("Summary model")
+    } else if meeting_research {
+        tr("Research model")
     } else {
         tr("OpenCode model")
     };
@@ -346,7 +363,7 @@ pub(super) fn rows(ui: &Ui, p: Paint, target: Target, layer: &mut Vec<El>) -> Ve
                 .build(p.k)
             })),
         None if meeting => field.child(
-            text(tr(SUMMARY_AUTOMATIC))
+            text(tr(MEETING_DEFAULT_LABEL))
                 .key("name")
                 .font(p.k.ty.ui_medium)
                 .color(p.text())
@@ -386,14 +403,13 @@ pub(super) fn rows(ui: &Ui, p: Paint, target: Target, layer: &mut Vec<El>) -> Ve
         .child(picker)
         .children(refresh);
     if meeting {
-        let about = super::platform_settings::summary_model_problem(model.unwrap_or_default());
-        return vec![setting_row(
-            p,
-            "meeting-summary-model",
-            tr("Model"),
-            about,
-            control,
-        )];
+        let about = super::platform_settings::meeting_model_problem(model.unwrap_or_default());
+        let (key, title) = if meeting_research {
+            ("meeting-research-model", tr("Research model"))
+        } else {
+            ("meeting-summary-model", tr("Model"))
+        };
+        return vec![setting_row(p, key, title, about, control)];
     }
     let mut rows = vec![setting_row(
         p,
@@ -456,9 +472,9 @@ fn model_picker(ui: &Ui, p: Paint, target: Target, field: El, layer: &mut Vec<El
     let mut keys = Vec::new();
     let mut options = Vec::new();
     if let Some(catalog) = catalog {
-        if target == Target::MeetingSummary {
+        if matches!(target, Target::MeetingSummary | Target::ResearchModel) {
             keys.push(None);
-            options.push(ComboboxOption::new("0", tr(SUMMARY_AUTOMATIC)));
+            options.push(ComboboxOption::new("0", tr(MEETING_DEFAULT_LABEL)));
         } else if let Some(name) = &catalog.default_name {
             keys.push(None);
             let mut option = ComboboxOption::new("0", default_entry_label(catalog));

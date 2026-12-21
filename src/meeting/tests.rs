@@ -175,6 +175,7 @@ fn capture_failures_are_persisted_instead_of_looking_interrupted() {
         calendar: None,
         title_source: None,
         chapters: Vec::new(),
+        saved_research: Vec::new(),
         tags: Vec::new(),
         chapters_refined: false,
         retention_applies: false,
@@ -238,6 +239,7 @@ fn mid_meeting_capture_loss_proceeds_to_transcription_when_audio_was_recorded() 
         calendar: None,
         title_source: None,
         chapters: Vec::new(),
+        saved_research: Vec::new(),
         tags: Vec::new(),
         chapters_refined: false,
         retention_applies: false,
@@ -557,7 +559,7 @@ fn chapters_extend_every_title_but_one_the_user_typed() {
     let renamed = rename_meeting(&directory, "Budget").unwrap();
     assert_eq!(renamed.title_source, Some(TitleSource::User));
     assert_eq!(display_title(&read_manifest(&directory).unwrap()), "Budget");
-    adopt_rename(&directory, &mut manifest);
+    adopt_external(&directory, &mut manifest);
     assert_eq!(manifest.title, "Budget");
     assert_eq!(manifest.title_source(), TitleSource::User);
     assert_eq!(display_title(&manifest), "Budget");
@@ -567,7 +569,7 @@ fn chapters_extend_every_title_but_one_the_user_typed() {
     generated.title = "Calendar name".into();
     generated.title_source = Some(TitleSource::Calendar);
     write_manifest(&directory, &generated).unwrap();
-    adopt_rename(&directory, &mut manifest);
+    adopt_external(&directory, &mut manifest);
     assert_eq!(manifest.title, "Budget");
     fs::remove_dir_all(base).unwrap();
 }
@@ -710,6 +712,30 @@ fn a_meeting_with_speech_or_a_failure_is_never_discarded() {
     });
     assert!(refused.is_err());
     assert!(trashed.is_empty());
+    fs::remove_dir_all(base).unwrap();
+}
+
+fn saved_research_entry(answer: &str) -> crate::meeting::research::SavedResearch {
+    crate::meeting::research::SavedResearch {
+        question: Some("What did we decide?".into()),
+        answer: answer.into(),
+        sources: Vec::new(),
+        created_at_ms: now_ms(),
+        model: None,
+        session_id: "ses_fixture".into(),
+    }
+}
+
+#[test]
+fn a_meeting_with_saved_research_is_kept_even_without_speech() {
+    let (base, directory) = finished_meeting("discard-saved-research", "Design sync");
+    write_final_transcript(&directory, &[]);
+    let mut manifest = read_manifest(&directory).unwrap();
+    manifest
+        .saved_research
+        .push(saved_research_entry("We kept the annual plan."));
+    write_manifest(&directory, &manifest).unwrap();
+    assert_kept(&base, &manifest);
     fs::remove_dir_all(base).unwrap();
 }
 
@@ -1005,6 +1031,40 @@ fn audio_expiry_keeps_a_rename_that_lands_while_the_wavs_move() {
 }
 
 #[test]
+fn audio_expiry_preserves_a_timestamp_written_while_the_wavs_move() {
+    let (base, directory) = finished_meeting("audio-expiry-timestamp", "Design sync");
+    fs::write(directory.join("system.wav"), b"system").unwrap();
+    fs::write(directory.join("microphone.wav"), b"microphone").unwrap();
+    fs::write(directory.join("transcript.ndjson"), b"{}\n").unwrap();
+    fs::write(directory.join("transcript.md"), b"# Design sync\n").unwrap();
+    let stamped = 1_700_000_000_000_u64;
+    trash_audio_tracks(
+        &directory,
+        |_| false,
+        |path| {
+            if path
+                .file_name()
+                .is_some_and(|name| name == std::ffi::OsStr::new("system.wav"))
+            {
+                let mut stored = read_manifest(&directory).unwrap();
+                stored.audio_removed_at_ms = Some(stamped);
+                write_manifest(&directory, &stored).unwrap();
+            }
+            fs::remove_file(path)?;
+            Ok(())
+        },
+    )
+    .unwrap();
+    let manifest = read_manifest(&directory).unwrap();
+    assert_eq!(
+        manifest.audio_removed_at_ms,
+        Some(stamped),
+        "the first removal timestamp is kept instead of overwritten"
+    );
+    fs::remove_dir_all(base).unwrap();
+}
+
+#[test]
 fn audio_expiry_leaves_unfinished_pending_locked_or_annotated_meetings() {
     let (base, directory) = finished_meeting("audio-skip", "Design sync");
     fs::write(directory.join("system.wav"), b"system").unwrap();
@@ -1108,6 +1168,7 @@ fn retention_manifest(
         calendar: None,
         title_source: None,
         chapters: Vec::new(),
+        saved_research: Vec::new(),
         tags: Vec::new(),
         chapters_refined: false,
         retention_applies: false,

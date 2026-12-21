@@ -65,6 +65,10 @@ impl Presentation {
             departure.begun = Some(now);
         }
     }
+    #[cfg(test)]
+    pub(super) fn inherit_for_test(&mut self) {
+        self.inherited = true;
+    }
     /// The offer and "Starting…" have left a recording's surface: the
     /// recording draws itself from here.
     pub(super) fn arrived(&mut self, stage: &stage::Stage) {
@@ -323,6 +327,7 @@ fn draw(p: Paint, dark: Paint, c: &Capsule, id: OfferId, candidate: &MeetingCand
     let live = c.stage.presence(Layer::Meter);
     let (w, h) = (stage::grid(o.w), stage::grid(o.h));
     let (right, top_corner) = (c.corner.is_right(), c.corner.is_top());
+    let stacked = c.shows_research_card() && c.research.shows_card();
     let top = if top_corner {
         CAPSULE_INSET
     } else {
@@ -432,7 +437,10 @@ fn draw(p: Paint, dark: Paint, c: &Capsule, id: OfferId, candidate: &MeetingCand
         .key("pill")
         .role("status")
         .label(label)
-        .absolute(x(w), top)
+        .absolute(
+            if stacked { 0.0 } else { x(w) },
+            if stacked { 0.0 } else { top },
+        )
         .w(w)
         .h(h)
         .radius(o.radius)
@@ -451,7 +459,10 @@ fn draw(p: Paint, dark: Paint, c: &Capsule, id: OfferId, candidate: &MeetingCand
     // than claiming the clear window, including its transparent corners.
     let region = |y, h, inset| {
         rune::el()
-            .absolute(x(w) + inset, top + y)
+            .absolute(
+                if stacked { inset } else { x(w) + inset },
+                if stacked { y } else { top + y },
+            )
             .w(w - 2.0 * inset)
             .h(h)
             .motion(Spring::NONE)
@@ -463,18 +474,36 @@ fn draw(p: Paint, dark: Paint, c: &Capsule, id: OfferId, candidate: &MeetingCand
         let inset = (radius - (radius * radius - (radius - y).powi(2)).sqrt()).ceil();
         [region(y, 1., inset), region(h - y - 1., 1., inset)]
     });
-    row()
-        .key("capsule")
-        .w_full()
-        .h_full()
-        .child(shell)
-        .child(region(radius, h - 2. * radius, 0.))
-        .children(bands)
-        .on_pointer_move(|c: &mut Capsule, p| {
+    let regions: Vec<El> = std::iter::once(region(radius, h - 2. * radius, 0.))
+        .chain(bands)
+        .collect();
+    let wire = |el: El| {
+        el.on_pointer_move(|c: &mut Capsule, p| {
             if !c.presentation.inherits_offer_window() {
                 c.presentation.pointer = Some((p.x, p.y));
             }
         })
         .cursor(Cursor::Grab)
         .on_drag(|c: &mut Capsule, d, tx| c.drag(d, tx))
+    };
+    if stacked {
+        let body = wire(
+            row()
+                .key("offer-body")
+                .w(w)
+                .h(h)
+                .motion(Spring::NONE)
+                .child(shell)
+                .children(regions),
+        );
+        return super::stack::in_corner(p, c, Some(body), true);
+    }
+    wire(
+        row()
+            .key("capsule")
+            .w_full()
+            .h_full()
+            .child(shell)
+            .children(regions),
+    )
 }

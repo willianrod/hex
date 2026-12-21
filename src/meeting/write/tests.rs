@@ -5,7 +5,9 @@ use std::sync::{Arc, Barrier};
 use std::thread;
 
 use super::*;
-use crate::meeting::{MeetingNotes, MeetingStatus, file_sha256, notes, notes_file, text_sha256};
+use crate::meeting::{
+    MeetingNotes, MeetingStatus, file_sha256, notes, notes_file, text_sha256, write_manifest,
+};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) enum Window {
@@ -204,6 +206,7 @@ fn merge_preserves_an_editor_save_during_temporary_write_and_its_ownership() {
             &mut manifest.export_sha256,
             "Old title",
             "User title",
+            &manifest.saved_research,
         )
         .is_err()
     );

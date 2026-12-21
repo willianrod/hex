@@ -1,5 +1,6 @@
-//! A meeting's detail: its title, meta line and actions, the summary and
-//! chapters, the live or final transcript as turns, and the ⋯ menu.
+//! A meeting's detail: its title, meta line and actions, the summary,
+//! chapters, saved research, the live or final transcript as turns, and the
+//! ⋯ menu.
 
 use super::*;
 use crate::meeting::{Label, MeetingSource, Tracks};
@@ -155,11 +156,12 @@ pub(super) fn detail(ui: &Ui, p: Paint, meeting: &Meeting, layer: &mut Vec<El>) 
     ];
     // The title leads the document and scrolls with it; the bar stays.
     let mut body = col().key("detail-body").gap(24.0).pt(4.0).pb(16.0).child(
-        match super::tags::block(ui, p, meeting) {
+        col()
+            .key("heading")
+            .gap(10.0)
+            .child(title)
             // Labs › Meeting tags: the tags sit right under the title.
-            Some(tags) => col().key("heading").gap(10.0).child(title).child(tags),
-            None => title,
-        },
+            .children(super::tags::block(ui, p, meeting)),
     );
     for (key, title, error) in errors.into_iter().flatten() {
         body = body.child(error_panel(p, key, title, error, Tone::Danger));
@@ -221,6 +223,9 @@ pub(super) fn detail(ui: &Ui, p: Paint, meeting: &Meeting, layer: &mut Vec<El>) 
     if !meeting.chapters.is_empty() {
         body = body.child(chapters(p, meeting, &copied));
     }
+    if !meeting.saved_research.is_empty() {
+        body = body.child(research_section(p, meeting));
+    }
     let transcript_label = match meeting.status {
         Status::Starting | Status::Recording if !pane.stop_pending => tr("Live transcript"),
         Status::Starting | Status::Recording | Status::Transcribing => tr("Draft transcript"),
@@ -235,24 +240,29 @@ pub(super) fn detail(ui: &Ui, p: Paint, meeting: &Meeting, layer: &mut Vec<El>) 
             .children(selecting.then(|| selection::bar(ui, p, meeting)))
             .child(transcript(ui, p, meeting, pane.stop_pending, selecting)),
     );
+    let follow_live = follows_live_transcript(ui, meeting);
+    let mut scroll = ld::card_scroll_sticky(p, "meeting-transcript", body, follow_live);
+    if follow_live {
+        // Keep the title out of the clipped strip under the meta bar while
+        // still following the live transcript once the reader is at the end.
+        scroll = scroll.stick_bottom_stop_at("heading", 0.0);
+    }
     col()
         .key("meeting-detail")
         .grow(1.0)
         .shrink()
         .child(ld::utility_bar(meta, actions))
         .children(confirm)
-        .child(ld::card_scroll_sticky(
-            p,
-            "meeting-transcript",
-            body,
-            follows_live_transcript(ui, meeting),
-        ))
+        .child(scroll)
 }
 
 /// A recording meeting's transcript keeps its newest line in view while
-/// scrolled to the bottom. Any meeting not recording scrolls only by hand.
+/// scrolled to the bottom, unless saved research sits above it and would
+/// open pinned below the title. Any meeting not recording scrolls only by hand.
 pub(super) fn follows_live_transcript(ui: &Ui, meeting: &Meeting) -> bool {
-    matches!(meeting.status, Status::Starting | Status::Recording) && !ui.meetings.stop_pending
+    matches!(meeting.status, Status::Starting | Status::Recording)
+        && !ui.meetings.stop_pending
+        && meeting.saved_research.is_empty()
 }
 
 /// The meeting's chapters, each with its start, name, line, and Copy
@@ -318,6 +328,76 @@ pub(super) fn chapters(p: Paint, meeting: &Meeting, copied: &dyn Fn(&str) -> boo
                     .mt(-4.0),
                 ),
         );
+    }
+    list
+}
+
+/// Saved research in the meeting's detail, in trigger order: each entry's
+/// question, time, answer, and any source links, opening only on click.
+pub(super) fn research_section(p: Paint, meeting: &Meeting) -> El {
+    let mut list = col().key("research").gap(12.0).pb(16.0).child(body_heading(
+        p,
+        "research-label",
+        tr("Research"),
+    ));
+    for (index, entry) in meeting.saved_research.iter().enumerate() {
+        let question = entry
+            .question
+            .as_deref()
+            .map(str::trim)
+            .filter(|question| !question.is_empty());
+        let (question, question_color) = match question {
+            Some(question) => (question.to_owned(), p.text()),
+            None => (tr("No question recorded").to_owned(), p.muted()),
+        };
+        let mut item = col()
+            .key(format!("research-entry{index}"))
+            .gap(4.0)
+            .child(
+                row()
+                    .key("research-entry-head")
+                    .w_full()
+                    .gap(8.0)
+                    .items_start()
+                    .child(
+                        text(question)
+                            .key(format!("research-question-{index}"))
+                            .font(p.k.ty.body_medium)
+                            .color(question_color)
+                            .wrap()
+                            .grow(1.0)
+                            .shrink()
+                            .min_w(0.0),
+                    )
+                    .child(
+                        text(entry.time.clone())
+                            .key(format!("research-time-{index}"))
+                            .font(p.tabular(p.meta()))
+                            .color(p.muted()),
+                    ),
+            )
+            .child(
+                text(entry.answer.trim().to_owned())
+                    .key(format!("research-answer-{index}"))
+                    .font(p.k.ty.body)
+                    .color(p.text())
+                    .wrap(),
+            );
+        if !entry.sources.is_empty() {
+            item = item.child(crate::rune_ui::research_source::sources_group(
+                p,
+                &entry.sources,
+                crate::rune_ui::research_source::SourceGroup {
+                    key: format!("research-entry{index}-sources"),
+                    heading_key: format!("research-sources-label-{index}"),
+                    row_prefix: format!("research-entry{index}-source"),
+                    min_height: METRICS.row_h_compact,
+                    full_width: false,
+                    no_window_drag: false,
+                },
+            ));
+        }
+        list = list.child(item);
     }
     list
 }

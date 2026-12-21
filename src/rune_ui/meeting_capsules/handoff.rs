@@ -55,14 +55,16 @@ impl Capsule {
     pub(super) fn mark_stopping(&mut self) {
         if let State::Recording { stopping, .. } = &mut self.state {
             *stopping = true;
-            #[cfg(target_os = "windows")]
-            self.fit_recording_window();
         }
+        self.research.stop();
+        #[cfg(target_os = "windows")]
+        self.fit_recording_window();
     }
 
     pub(super) fn capture_stopped(&mut self) {
         self.presentation.hold_hover = false;
         self.radar.clear();
+        self.research.stop();
         if let State::Recording {
             recording, hovered, ..
         } = &self.state
@@ -93,6 +95,7 @@ impl Capsule {
         // that brought it (or is its offer's), not by the last recording.
         #[cfg(target_os = "windows")]
         self.recording_window.reset();
+        let same_recording = self.research.is_for(&recording.id);
         self.state = State::Recording {
             recording,
             hovered: false,
@@ -104,6 +107,9 @@ impl Capsule {
         self.waveform = Some(Box::new(waveform::Listening::new(Instant::now())));
         self.live = Live::default();
         self.radar.clear();
+        if !same_recording {
+            self.research.stop();
+        }
         self.throw.stop();
         // Nothing here mounts with an entrance of its own: the surface
         // carries the change.
@@ -115,6 +121,7 @@ impl Capsule {
         self.presentation.hold_hover = false;
         self.live = Live::default();
         self.radar.clear();
+        self.research.stop();
         let hover = if self.hovered() {
             ReadyHover::Hovered
         } else {
@@ -230,7 +237,7 @@ impl Pill {
         self.reconcile_locked(&mut model, inherit);
         drop(model);
         if let ControllerEvent::RecordingStarted { id, .. } = event {
-            self.tick(id.clone());
+            super::research::spawn_tick(self.clone(), id.clone());
         }
         retain
     }

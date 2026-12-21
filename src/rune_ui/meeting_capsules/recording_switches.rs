@@ -7,7 +7,10 @@
 use rune::{El, Tx};
 
 use super::super::controls::{PAUSE, Paint};
-use super::metrics::{CAPSULE_INSET, NOTICE_HEIGHT, RECORDING_WINDOW, ROW_GAP, ROW_HEIGHT};
+use super::metrics::{
+    CAPSULE_INSET, FixedWindowHeights, NOTICE_HEIGHT, RECORDING_WINDOW, ROW_GAP, ROW_HEIGHT,
+    WindowLabs, fixed_window_height,
+};
 use super::{Capsule, ControllerCommand};
 use crate::desktop::i18n::tr;
 
@@ -36,22 +39,27 @@ pub(super) fn room(pause: bool, mute: bool, radar: bool) -> f32 {
 /// notice, foot and switch rows) and a Labs › Meeting radar alert card
 /// stacked beside it would not fit. With the switch labs off it never grows.
 pub(super) fn fixed_window() -> (f32, f32) {
-    fixed_window_for(height(), crate::labs::meeting_radar())
+    fixed_window_with(height(), WindowLabs::current())
 }
 
-/// [`fixed_window`] with the switch rows' room and Meeting radar given.
-pub(super) fn fixed_window_for(switches: f32, radar: bool) -> (f32, f32) {
+/// [`fixed_window`] with the switch rows' room and the card labs given explicitly.
+pub(super) fn fixed_window_with(switches: f32, labs: WindowLabs) -> (f32, f32) {
     let open = super::panel::open_height_without_notice()
         + switches
         + NOTICE_HEIGHT
         + super::panel::LINK_FOOT
         + 2. * CAPSULE_INSET;
-    let card = if radar {
-        super::radar::WINDOW_EXTRA
-    } else {
-        0.
-    };
-    (RECORDING_WINDOW.0, RECORDING_WINDOW.1.max(open + card))
+    (
+        RECORDING_WINDOW.0,
+        fixed_window_height(
+            FixedWindowHeights {
+                open,
+                base: RECORDING_WINDOW.1,
+                rest: super::panel::rest_window(None).1,
+            },
+            labs,
+        ),
+    )
 }
 
 /// The switch rows the open pill draws over its copies, in order.
@@ -137,6 +145,7 @@ mod tests {
 
     use super::*;
     use crate::rune_ui::meeting_capsules::Recording;
+    use crate::rune_ui::meeting_capsules::metrics::{DOCK, MENU_BAR, WINDOW_MARGIN};
 
     fn noticed() -> Recording {
         Recording {
@@ -165,26 +174,68 @@ mod tests {
                 super::super::panel::LINK_FOOT,
                 switches,
             );
-            let card = if radar {
-                super::super::radar::WINDOW_EXTRA
-            } else {
-                0.
+            let labs = WindowLabs {
+                radar,
+                research: false,
             };
-            let window = fixed_window_for(switches, radar);
+            let card = labs.radar_extra();
+            let window = fixed_window_with(switches, labs);
             assert!(open.1 + card <= window.1, "{pause} {mute} {radar}");
             assert_eq!(window.0, RECORDING_WINDOW.0);
         }
+    }
+
+    /// With pause, mute, radar, and research all on, the fixed window still
+    /// fits above the top margin (and the dock margin) of a 768 pt-tall work
+    /// area, with every card inside it.
+    #[test]
+    fn every_capsule_lab_fits_a_768_point_tall_work_area() {
+        let noticed = noticed();
+        let switches = room(true, true, true);
+        let labs = WindowLabs {
+            radar: true,
+            research: true,
+        };
+        let open = super::super::panel::open_window_with(
+            Some(&noticed),
+            super::super::panel::LINK_FOOT,
+            switches,
+        );
+        let window = fixed_window_with(switches, labs);
+        assert!(open.1 + labs.reserved_height() <= window.1 + 0.5);
+        assert!(window.1 <= super::super::metrics::MAX_WINDOW_HEIGHT);
+        assert!(
+            window.1 + WINDOW_MARGIN + MENU_BAR <= 768.0,
+            "top corner {window:?}"
+        );
+        assert!(
+            window.1 + WINDOW_MARGIN + DOCK <= 768.0,
+            "bottom corner {window:?}"
+        );
+        assert_eq!(window.0, RECORDING_WINDOW.0);
     }
 
     /// With the switch labs off, the window is the one it always was.
     #[test]
     fn the_window_is_unchanged_with_the_switch_labs_off() {
         assert_eq!(
-            fixed_window_for(room(false, false, false), false),
+            fixed_window_with(
+                room(false, false, false),
+                WindowLabs {
+                    radar: false,
+                    research: false,
+                }
+            ),
             RECORDING_WINDOW
         );
         assert_eq!(
-            fixed_window_for(room(false, false, true), true),
+            fixed_window_with(
+                room(false, false, true),
+                WindowLabs {
+                    radar: true,
+                    research: false,
+                }
+            ),
             RECORDING_WINDOW
         );
     }

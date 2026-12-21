@@ -891,6 +891,11 @@ pub(super) const KEYS: &[Key] = &[
         "Labs: mute call playback to your ears while Hex keeps recording and transcribing, and alert on watched names or topics in remote speech (macOS, developer builds)",
     ),
     key(
+        "labs.meeting_research",
+        Kind::Bool,
+        "Labs: while a meeting records, saying the research trigger phrase asks the running OpenCode service a read-only question and shows the answer on a card beside the recording capsule (macOS, developer builds)",
+    ),
+    key(
         "labs.meeting_radar_terms",
         Kind::Json,
         "Labs: watched names or topics for Meeting radar, as a JSON list of strings or comma-separated text (macOS, developer builds)",
@@ -1137,9 +1142,29 @@ pub(super) const KEYS: &[Key] = &[
         "Labs: shortcut to start or stop recording a meeting (with meetings.enabled and labs.meeting_shortcut); none (the default) leaves it unbound",
     ),
     optional(
+        "meetings.research_hotkey",
+        Kind::Shortcut(HotkeySlot::MeetingResearch),
+        "Labs: global shortcut to start meeting research while a meeting records (macOS, developer builds, with meetings.enabled and labs.meeting_research); none (the default) leaves it unbound",
+    ),
+    key(
+        "meetings.research_phrase",
+        Kind::Text,
+        "Labs: the spoken phrase that starts meeting research when heard on the microphone during a recording, at least two words and six letters; \"let me take a look\" by default (macOS, developer builds)",
+    ),
+    optional(
         "meetings.output_folder",
         Kind::Path,
         "Folder for meeting Markdown; none uses ~/Documents/Hex Meetings",
+    ),
+    optional(
+        "meetings.research_workspace",
+        Kind::Path,
+        "Labs: folder research sessions use; none follows the most recently active OpenCode workspace (macOS, developer builds)",
+    ),
+    optional(
+        "meetings.research_model",
+        Kind::Text,
+        "Labs: the OpenCode provider/model research sessions use; none uses OpenCode's default model (macOS, developer builds)",
     ),
     key(
         "meetings.summaries",

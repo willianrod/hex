@@ -9,8 +9,11 @@ mod knobs_preview;
 mod lab_fixtures;
 pub(super) use self::base_fixtures::{fixture, mac_fixture, portal_fixture};
 use find_popover::sidebar::scene as sidebar_search;
-use lab_fixtures::{auto_languages, backup_microphone_lab, labs_with_some_on};
-use lab_fixtures::{settings_current, settings_ready, settings_window};
+use lab_fixtures::{
+    auto_languages, backup_microphone_lab, labs_with_some_on, research_settings,
+    research_settings_error, research_settings_unavailable, research_settings_unset,
+    settings_current, settings_ready, settings_window,
+};
 use onboarding_kit::scenes::{FirstRun, first_run, mac_first_run};
 
 /// A named starting state for `--scene`.
@@ -889,6 +892,24 @@ pub(super) const SCENES: &[Scene] = &[
     ("meetings-summary-model-not-running", |ui| {
         summary_model_scene(ui, models::Models::fixture_not_running())
     }),
+    // Labs › Meeting research's Meetings › Settings section: the trigger
+    // phrase, the bound global research shortcut (in the preview's macOS
+    // caps), a pinned workspace with Clear, and a chosen research model. The
+    // same scene with the lab off is every other Meetings settings scene.
+    ("meetings-research-settings", research_settings),
+    // The unset research settings: an empty stored workspace renders as
+    // Choose folder… with no Clear, no shortcut row binding, and OpenCode's
+    // default model.
+    ("meetings-research-settings-unset", research_settings_unset),
+    // A phrase validation error stays in the field with its reason, and the
+    // field describes itself with that error.
+    ("meetings-research-settings-error", research_settings_error),
+    // OpenCode isn't running: the saved research model row stays visible with
+    // the retry and explanation.
+    (
+        "meetings-research-settings-unavailable",
+        research_settings_unavailable,
+    ),
     // System Audio not yet allowed: tap Allow to wait, again to grant.
     ("meetings-allow", |ui| {
         *ui = mac_fixture();

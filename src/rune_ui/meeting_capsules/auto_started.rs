@@ -3,12 +3,12 @@
 //! as the call-ended capsule's is, then "● Recording" over the call and its time, then a calm
 //! Stop and ✕. Keeping the recording is the happy path, so nothing is loud.
 
-use rune::{Cursor, El, el, row, text};
+use rune::{Cursor, El, Tx, el, row, text};
 
 use super::super::controls::{CAPSULE, Paint};
 use super::super::glass;
-use super::call_ended::{BODY_GAP, BODY_PY, ICON_INSET, LINES_LIFT, app_icon};
-use super::{CAPSULE_INSET, Capsule, button, panel_radius, presence};
+use super::call_ended::{BODY_GAP, BODY_H, BODY_PY, ICON_INSET, LINES_LIFT, app_icon};
+use super::{CAPSULE_INSET, Capsule, button, panel_radius, presence, stack};
 use crate::desktop::i18n::tr;
 use crate::meeting::watcher::ControllerCommand;
 
@@ -81,7 +81,7 @@ pub(super) fn view(
             format!("{heading}, {subtitle}")
         })
         .w_full()
-        .h_full()
+        .h(BODY_H)
         .center_y()
         // The icon nests in the left corners: as far from the left wall as
         // from the top and bottom, its corners turning about the body's.
@@ -100,22 +100,27 @@ pub(super) fn view(
         .hit()
         .cursor(Cursor::Grab)
         .on_drag(|c: &mut Capsule, drag, tx| c.drag(drag, tx));
-    row()
-        .key("capsule")
+    let body = row()
+        .key("auto-started")
         .w_full()
-        .h_full()
-        .px(CAPSULE_INSET)
-        .py(BODY_PY)
-        .child(presence::anchored(capsule, body))
+        .py(BODY_PY - CAPSULE_INSET)
+        .child(presence::anchored(capsule, body));
+    stack::in_corner(p, capsule, Some(body), false)
 }
 
-/// The ✕ that closes a capsule whose actions have no way to, in a square
-/// box `side` wide: a panel's 28 pt close box, or a banner's 32 pt action
-/// row. It only hides the capsule: nothing is sent to the controller (#996).
-/// The box rounds 8 pt, concentric with the capsule across its 6 pt inset.
-pub(super) fn dismiss_button(p: Paint, side: f32) -> El {
+/// The shared square ✕ used by capsule banners, panels, and the research
+/// card, `side` wide (`CAPSULE.close` for panels and cards). Its role,
+/// label, focus ring, rounded hover/press fill, and icon are the one capsule
+/// close; `on_press` decides what closing does.
+pub(super) fn close_button(
+    p: Paint,
+    side: f32,
+    key: &'static str,
+    icon_key: &'static str,
+    on_press: impl Fn(&mut Capsule, &mut Tx) + 'static,
+) -> El {
     row()
-        .key("close-box")
+        .key(key)
         .size(side, side)
         .center()
         .radius(CAPSULE.inner(CAPSULE.button_inset))
@@ -128,16 +133,23 @@ pub(super) fn dismiss_button(p: Paint, side: f32) -> El {
         .cursor(Cursor::Pointer)
         .no_window_drag()
         .hit()
-        .on_press(|c: &mut Capsule, tx: &mut rune::Tx| {
-            c.close();
-            c.stir(tx);
-        })
+        .on_press(on_press)
         .child(
             rune::icon(&rune_theme_opencode::icons::CLOSE_SMALL, 16.0)
-                .key("dismiss")
+                .key(icon_key)
                 .color(p.muted())
                 .a11y_hidden(),
         )
+}
+
+/// The ✕ that closes a capsule whose actions have no way to, in a square
+/// box `side` wide: a panel's 28 pt close box, or a banner's 32 pt action
+/// row. It only hides the capsule: nothing is sent to the controller (#996).
+/// The box rounds 8 pt, concentric with the capsule across its 6 pt inset.
+pub(super) fn dismiss_button(p: Paint, side: f32) -> El {
+    close_button(p, side, "close-box", "dismiss", |c, tx| {
+        c.dismiss_panel_or_card(tx);
+    })
 }
 
 /// The live recording dot before "Recording", on its own line rather than

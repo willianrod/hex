@@ -27,6 +27,7 @@ mod meeting_folder;
 mod meetings;
 mod microphone_key;
 mod persistence;
+mod phrase;
 mod screenshots;
 #[cfg(target_os = "linux")]
 pub(crate) use persistence::LaunchLoad;
@@ -82,15 +83,6 @@ pub const TRANSLATE_TARGETS: &[&str] = &[
 ];
 /// The target language Labs › Translate starts with.
 pub const DEFAULT_TRANSLATE_TARGET: &str = "ja";
-
-fn translate_target<'de, D: serde::Deserializer<'de>>(d: D) -> Result<String, D::Error> {
-    let code = String::deserialize(d)?;
-    if TRANSLATE_TARGETS.contains(&code.as_str()) {
-        Ok(code)
-    } else {
-        Err(serde::de::Error::unknown_variant(&code, TRANSLATE_TARGETS))
-    }
-}
 
 static RECORDING_DUCK_VOLUME: AtomicU32 = AtomicU32::new(DEFAULT_RECORDING_DUCK_VOLUME.to_bits());
 // Until settings load, "While dictating" is its default, not Mute: the
@@ -355,7 +347,7 @@ pub struct AppSettings {
     pub translate_hotkey: Option<HotkeyBinding>,
     /// Labs › Translate: the language a translation is written and spoken in;
     /// one of [`TRANSLATE_TARGETS`].
-    #[serde(deserialize_with = "translate_target")]
+    #[serde(deserialize_with = "labs::translate_target")]
     pub translate_target: String,
     /// Labs › Translate: speak each finished translation aloud.
     pub translate_speak: bool,
@@ -934,6 +926,7 @@ impl AppSettings {
             self.experimental.hex_microphone_comfort_noise,
             self.experimental.hex_microphone_strength,
         );
+        self.meetings.apply_runtime_phrase();
         MEETING_SUMMARIES.store(self.meetings.summaries as u8, Ordering::Release);
         crate::meeting::generator::set_summary_model(self.meetings.opencode_model.as_deref());
         MEETING_INDICATOR_ENABLED.store(self.meetings.show_recording_indicator, Ordering::Release);
@@ -967,6 +960,7 @@ impl AppSettings {
             .write()
             .unwrap_or_else(|error| error.into_inner()) =
             Some(self.meetings.resolved_output_folder());
+        meetings::set_meeting_research_runtime(&self.meetings);
         *MEETING_PROVIDERS
             .get_or_init(Default::default)
             .write()
@@ -1443,8 +1437,13 @@ pub fn runtime_hotkeys() -> RuntimeHotkeys {
         hotkeys.capture = None;
         hotkeys.capture_replay = None;
     }
+    if hotkeys.meeting_research.is_some() && !crate::meeting::active::recording() {
+        hotkeys.meeting_research = None;
+    }
     hotkeys
 }
+
+pub(crate) use meetings::refresh_meeting_research_hotkey;
 
 /// Paste Last's keycaps, from the settings last applied; none while it is
 /// unbound.
@@ -2695,6 +2694,171 @@ mod tests {
             serde_json::from_str(&serde_json::to_string(&settings).unwrap()).unwrap();
         assert_eq!(decoded.meetings.hotkey, Some(chord));
         assert!(decoded.labs.meeting_shortcut);
+    }
+
+    #[test]
+    fn meeting_research_phrase_persists_falls_back_and_applies_live() {
+        let dir = TestSettingsDir::new("research-phrase");
+        let valid = r#"{"meetings":{"enabled":true,"research_phrase":"check the docs"}}"#;
+        fs::write(&dir.path, valid).unwrap();
+        let settings = AppSettings::load_from(&dir.path).unwrap();
+        assert_eq!(settings.meetings.research_phrase, "check the docs");
+        assert!(settings.meetings.enabled);
+        settings.apply_runtime();
+        assert_eq!(
+            crate::app_settings::meeting_research_phrase(),
+            "check the docs"
+        );
+        AppSettings::default().apply_runtime();
+
+        for (index, invalid) in ["", "nope", "   "].into_iter().enumerate() {
+            let path = dir.directory.join(format!("invalid-{index}.json"));
+            let file = format!(
+                r#"{{"sound_effects":false,"meetings":{{"enabled":true,"research_phrase":"{invalid}"}}}}"#
+            );
+            fs::write(&path, &file).unwrap();
+            let settings = AppSettings::load_from(&path).unwrap();
+            assert_eq!(
+                settings.meetings.research_phrase,
+                crate::meeting::research::DEFAULT_PHRASE,
+                "{invalid:?} fell back to the default"
+            );
+            assert!(settings.meetings.enabled, "{invalid:?}: other fields load");
+            assert!(!settings.sound_effects);
+            assert_eq!(
+                fs::read_to_string(&path).unwrap(),
+                file,
+                "an invalid phrase never rewrites the file"
+            );
+        }
+        let fallback = AppSettings {
+            meetings: MeetingSettings {
+                research_phrase: String::new(),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        fallback.apply_runtime();
+        assert_eq!(
+            crate::app_settings::meeting_research_phrase(),
+            crate::meeting::research::DEFAULT_PHRASE
+        );
+        AppSettings::default().apply_runtime();
+    }
+
+    #[test]
+    fn runtime_hotkeys_masks_meeting_research_outside_active_recordings() {
+        struct Reset;
+        impl Drop for Reset {
+            fn drop(&mut self) {
+                install_test_hotkeys(RuntimeHotkeys::default());
+            }
+        }
+        let _reset = Reset;
+        let chord = HotkeyBinding {
+            modifiers: HotkeyModifiers::control_option(),
+            key: Some(HotkeyKey {
+                code: 15,
+                label: "R".into(),
+            }),
+        }
+        .runtime();
+        install_test_hotkeys(RuntimeHotkeys {
+            meeting_research: Some(chord),
+            ..RuntimeHotkeys::default()
+        });
+        assert_eq!(
+            runtime_hotkeys().meeting_research,
+            None,
+            "an idle process never matches the research shortcut"
+        );
+        let recording = crate::meeting::active::test_recording();
+        assert_eq!(runtime_hotkeys().meeting_research, Some(chord));
+        drop(recording);
+        assert_eq!(
+            runtime_hotkeys().meeting_research,
+            None,
+            "stopping the recording makes the shortcut inert again"
+        );
+    }
+
+    #[test]
+    fn meeting_research_hotkey_conflicts_and_gates_on_platform_lab_and_meetings() {
+        let chord = HotkeyBinding {
+            modifiers: HotkeyModifiers::control_option(),
+            key: Some(HotkeyKey {
+                code: 46,
+                label: "R".into(),
+            }),
+        };
+        let modifier_only = HotkeyBinding {
+            modifiers: HotkeyModifiers::control_option(),
+            key: None,
+        };
+        let macos = cfg!(target_os = "macos");
+        let mut settings = AppSettings::default();
+        assert_eq!(settings.meetings.research_hotkey, None);
+        assert_eq!(settings.active_meeting_research_hotkey(), None);
+        settings.meetings.enabled = true;
+        settings.labs.meeting_research = true;
+        settings.meetings.research_hotkey = Some(chord.clone());
+
+        // The configured shortcut reserves its chord on macOS only, even
+        // while idle, and activates only while a meeting records.
+        assert_eq!(
+            settings.hotkey_in_use(HotkeySlot::PasteLast, &chord),
+            macos,
+            "the bound research shortcut reserves its chord only on macOS"
+        );
+        assert_eq!(settings.active_meeting_research_hotkey(), None);
+        assert_eq!(settings.runtime_hotkeys().meeting_research, None);
+        if macos {
+            let _recording = crate::meeting::active::test_recording();
+            assert_eq!(settings.active_meeting_research_hotkey(), Some(&chord));
+            assert_eq!(
+                settings.runtime_hotkeys().meeting_research,
+                Some(chord.runtime())
+            );
+        } else {
+            let _recording = crate::meeting::active::test_recording();
+            assert_eq!(
+                settings.active_meeting_research_hotkey(),
+                None,
+                "other platforms never activate the macOS research shortcut"
+            );
+            assert_eq!(settings.runtime_hotkeys().meeting_research, None);
+        }
+
+        // Another active shortcut holding the chord wins and deactivates it.
+        settings.dictation_hotkey = chord.clone();
+        assert!(settings.hotkey_in_use(HotkeySlot::MeetingResearch, &chord));
+        assert_eq!(settings.active_meeting_research_hotkey(), None);
+        settings.dictation_hotkey = AppSettings::default().dictation_hotkey;
+
+        settings.meetings.research_hotkey = Some(modifier_only);
+        assert_eq!(settings.active_meeting_research_hotkey(), None);
+        assert!(!settings.hotkey_in_use(HotkeySlot::PasteLast, &chord));
+
+        settings.meetings.research_hotkey = Some(chord.clone());
+        settings.meetings.enabled = false;
+        assert_eq!(settings.active_meeting_research_hotkey(), None);
+        assert!(!settings.hotkey_in_use(HotkeySlot::PasteLast, &chord));
+        settings.meetings.enabled = true;
+        settings.labs.meeting_research = false;
+        assert_eq!(settings.active_meeting_research_hotkey(), None);
+        assert!(!settings.hotkey_in_use(HotkeySlot::PasteLast, &chord));
+        settings.labs.meeting_research = true;
+
+        let _recording = crate::meeting::active::test_recording();
+        let _stable = crate::dev_build::pretend_stable();
+        assert_eq!(settings.active_meeting_research_hotkey(), None);
+        assert!(!settings.hotkey_in_use(HotkeySlot::PasteLast, &chord));
+        drop(_stable);
+        drop(_recording);
+
+        let decoded: AppSettings =
+            serde_json::from_str(&serde_json::to_string(&settings).unwrap()).unwrap();
+        assert_eq!(decoded.meetings.research_hotkey, Some(chord));
     }
 
     #[test]

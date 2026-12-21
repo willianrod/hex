@@ -118,3 +118,45 @@ pub(super) fn auto_languages(ui: &mut Ui, model: TranscriptionModelId) {
     };
     ui.picker.installed = Some(vec![model]);
 }
+
+/// Meetings › Settings with Labs › Meeting research on and its rows unscoped.
+fn research_settings_scene(ui: &mut Ui) {
+    *ui = mac_fixture();
+    ui.settings.labs.meeting_research = true;
+    ui.meetings.view = meetings::View::Settings;
+    ui.pane = Pane::Meetings;
+}
+
+/// The pinned research settings: a bound shortcut, a pinned workspace, and
+/// OpenCode's default-off model picker with a chosen model.
+pub(super) fn research_settings(ui: &mut Ui) {
+    research_settings_scene(ui);
+    ui.settings.meetings.research_hotkey = Some(HotkeyBinding {
+        modifiers: HotkeyModifiers::option_command(),
+        key: Some(HotkeyKey {
+            code: 15,
+            label: "R".into(),
+        }),
+    });
+    ui.settings.meetings.research_workspace = Some("~/Documents/Research".into());
+    ui.settings.meetings.research_model = Some("anthropic/claude-sonnet-4-5".into());
+}
+
+/// An empty stored research workspace renders as unset with no Clear.
+pub(super) fn research_settings_unset(ui: &mut Ui) {
+    research_settings_scene(ui);
+    ui.settings.meetings.research_workspace = Some("".into());
+}
+
+/// A validation error in the research trigger phrase draft.
+pub(super) fn research_settings_error(ui: &mut Ui) {
+    research_settings_scene(ui);
+    ui.meetings.show_research_phrase_draft("rewrite");
+}
+
+/// OpenCode isn't running: the saved research model row keeps its retry note.
+pub(super) fn research_settings_unavailable(ui: &mut Ui) {
+    research_settings_scene(ui);
+    ui.models = models::Models::fixture_not_running();
+    ui.settings.meetings.research_model = Some("anthropic/claude-sonnet-4-5".into());
+}

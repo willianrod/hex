@@ -51,6 +51,42 @@ pub(crate) struct Response {
     pub(crate) body: Vec<u8>,
 }
 
+/// A transport stop with a typed cause so callers can distinguish a deadline
+/// from an ordinary connection failure without matching error text.
+#[derive(Debug)]
+pub(crate) struct RequestError {
+    timed_out: bool,
+    message: String,
+}
+
+impl RequestError {
+    fn cancelled(path: &str) -> Self {
+        Self {
+            timed_out: false,
+            message: format!("OpenCode {path} was cancelled"),
+        }
+    }
+
+    fn timed_out(path: &str, deadline: Duration) -> Self {
+        Self {
+            timed_out: true,
+            message: format!("OpenCode {path} exceeded {} seconds", deadline.as_secs()),
+        }
+    }
+
+    pub(crate) fn is_timed_out(&self) -> bool {
+        self.timed_out
+    }
+}
+
+impl std::fmt::Display for RequestError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(&self.message)
+    }
+}
+
+impl std::error::Error for RequestError {}
+
 /// Why no service was found.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Missing {
@@ -414,13 +450,10 @@ impl Service {
         let remaining = || deadline.saturating_sub(started.elapsed());
         let check = |remaining: Duration| -> Result<()> {
             if cancelled.load(Ordering::Acquire) {
-                return Err(eyre!("OpenCode {path} was cancelled"));
+                return Err(RequestError::cancelled(path).into());
             }
             if remaining.is_zero() {
-                return Err(eyre!(
-                    "OpenCode {path} exceeded {} seconds",
-                    deadline.as_secs()
-                ));
+                return Err(RequestError::timed_out(path, deadline).into());
             }
             Ok(())
         };
@@ -804,7 +837,7 @@ pub(crate) mod tests {
         }
     }
 
-    fn state_root(label: &str) -> PathBuf {
+    pub(crate) fn state_root(label: &str) -> PathBuf {
         let root = std::env::temp_dir().join(format!(
             "hex-opencode-service-{label}-{}-{:?}",
             std::process::id(),
@@ -815,7 +848,7 @@ pub(crate) mod tests {
         root
     }
 
-    fn register(state: &Path, name: &str, url: &str, pid: u32) {
+    pub(crate) fn register(state: &Path, name: &str, url: &str, pid: u32) {
         let path = state.join(name);
         fs::write(
             &path,

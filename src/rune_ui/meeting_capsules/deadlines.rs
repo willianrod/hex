@@ -40,7 +40,7 @@ impl Pending {
 #[derive(Default)]
 pub(super) struct Deadlines {
     pub(super) offer: Option<Pending>,
-    panel: Option<Pending>,
+    pub(super) panel: Option<Pending>,
     label: Option<Instant>,
     #[cfg(target_os = "linux")]
     unavailable: Option<(Instant, Box<dyn FnOnce() + Send>)>,

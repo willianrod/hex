@@ -733,6 +733,20 @@ mod tests {
         }
         assert!(unavailable_under("sound_effects", policy).is_none());
         assert!(unavailable_under("labs.live_text", policy).is_none());
+        let opencode = Policy::default().with(Lock::OpenCodeProcessing);
+        for name in [
+            "labs.meeting_research",
+            "meetings.research_workspace",
+            "meetings.research_model",
+        ] {
+            let error = unavailable_under(name, opencode).expect(name);
+            assert_eq!(error.code, "managed", "{name}");
+            assert!(
+                error.message.contains("OpenCode processing is managed"),
+                "{name}: {}",
+                error.message
+            );
+        }
         let labs = Policy::default().with(Lock::Labs);
         assert_eq!(
             unavailable_under("labs.live_text", labs).map(|error| error.code),
@@ -1098,6 +1112,8 @@ mod tests {
                 audio_retention: Some(crate::app_settings::MeetingRetention::Day),
                 opencode_model: Some("anthropic/claude-haiku".into()),
                 recording_indicator_display: Some(r"\\.\DISPLAY2".into()),
+                research_workspace: Some("/tmp/research".into()),
+                research_model: Some("openai/gpt-5.4-mini".into()),
                 ..Default::default()
             },
             ..Default::default()
@@ -1966,6 +1982,102 @@ mod tests {
     }
 
     #[test]
+    fn meeting_research_trigger_settings_validate_phrase_and_hotkey_in_cli() {
+        let settings = AppSettings {
+            meetings: crate::app_settings::MeetingSettings {
+                enabled: true,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        assert_eq!(
+            get(&settings, "meetings.research_phrase").unwrap()[0].value,
+            Value::String(crate::meeting::research::DEFAULT_PHRASE.into())
+        );
+        let phrase = apply(
+            &settings,
+            "meetings.research_phrase",
+            "  check the docs ",
+            &rules(),
+        )
+        .unwrap()
+        .settings;
+        assert_eq!(phrase.meetings.research_phrase, "check the docs");
+        assert_eq!(
+            get(&phrase, "meetings.research_phrase").unwrap()[0].value,
+            Value::String("check the docs".into())
+        );
+        for (raw, reason) in [
+            ("rewrite", "two words"),
+            ("a b c", "six letters"),
+            ("", "two words"),
+        ] {
+            let error = apply(&phrase, "meetings.research_phrase", raw, &rules()).unwrap_err();
+            assert_eq!(error.code, "invalid-value", "{raw}");
+            assert!(error.message.contains(reason), "{raw}: {}", error.message);
+        }
+        assert_eq!(
+            phrase.meetings.research_phrase, "check the docs",
+            "a refused draft leaves the saved phrase"
+        );
+
+        let enabled = apply(&phrase, "labs.meeting_research", "on", &rules())
+            .unwrap()
+            .settings;
+        assert!(enabled.labs.meeting_research);
+        assert_eq!(
+            get(&enabled, "meetings.research_hotkey").unwrap()[0].value,
+            Value::Null
+        );
+        let bound = apply(
+            &enabled,
+            "meetings.research_hotkey",
+            "ctrl+shift+r",
+            &rules(),
+        )
+        .unwrap()
+        .settings;
+        assert_eq!(
+            get(&bound, "meetings.research_hotkey").unwrap()[0].value,
+            Value::String("control+shift+r".into())
+        );
+        assert!(
+            bound
+                .meetings
+                .research_hotkey
+                .as_ref()
+                .is_some_and(|binding| binding.key.is_some())
+        );
+        let cleared = apply(&bound, "meetings.research_hotkey", "none", &rules())
+            .unwrap()
+            .settings;
+        assert_eq!(cleared.meetings.research_hotkey, None);
+
+        let taken = apply(&enabled, "paste_last_hotkey", "ctrl+shift+r", &rules())
+            .unwrap()
+            .settings;
+        let conflict =
+            apply(&taken, "meetings.research_hotkey", "ctrl+shift+r", &rules()).unwrap_err();
+        assert_eq!(conflict.code, "shortcut-in-use");
+        let host_rules = ShortcutRules {
+            rule: crate::rune_ui::shortcut_rules().rule,
+            ..rules()
+        };
+        assert_eq!(
+            apply(
+                &enabled,
+                "meetings.research_hotkey",
+                "ctrl+shift",
+                &host_rules
+            )
+            .unwrap_err()
+            .code,
+            "invalid-value",
+            "modifier-only research shortcut is refused"
+        );
+    }
+
+    #[test]
     fn settings_read_by_key_and_prefix() {
         let settings = AppSettings::default();
         let all = list(&settings);
@@ -1978,6 +2090,77 @@ mod tests {
         let retention = get(&settings, "history_retention").unwrap();
         assert_eq!(retention[0].value, Value::String("week".into()));
         assert_eq!(retention[0].choices.len(), 5);
+    }
+
+    #[test]
+    fn research_workspace_and_model_are_optional_meeting_settings() {
+        let settings = AppSettings::default();
+        let change = apply(
+            &settings,
+            "meetings.research_workspace",
+            "~/Projects/research",
+            &rules(),
+        )
+        .unwrap();
+        let workspace = change.settings.meetings.research_workspace.clone().unwrap();
+        assert!(workspace.is_absolute());
+        assert!(workspace.ends_with("Projects/research"));
+        assert_eq!(
+            get(&change.settings, "meetings.research_workspace").unwrap()[0].value,
+            Value::String(workspace.to_string_lossy().into_owned())
+        );
+        let cleared = apply(
+            &change.settings,
+            "meetings.research_workspace",
+            "none",
+            &rules(),
+        )
+        .unwrap();
+        assert_eq!(cleared.settings.meetings.research_workspace, None);
+        assert!(
+            get(&cleared.settings, "meetings.research_workspace").unwrap()[0]
+                .value
+                .is_null()
+        );
+
+        let change = apply(
+            &settings,
+            "meetings.research_model",
+            "anthropic/claude-sonnet-4-5",
+            &rules(),
+        )
+        .unwrap();
+        assert_eq!(
+            change.settings.meetings.research_model.as_deref(),
+            Some("anthropic/claude-sonnet-4-5")
+        );
+        assert_eq!(change.settings.meetings.opencode_model, None);
+        // Malformed text stays saved for the picker to correct and falls back
+        // to OpenCode's default model at session creation.
+        let invalid = apply(
+            &change.settings,
+            "meetings.research_model",
+            "not-a-model",
+            &rules(),
+        )
+        .unwrap();
+        assert_eq!(
+            invalid.settings.meetings.research_model.as_deref(),
+            Some("not-a-model")
+        );
+        let cleared = apply(
+            &invalid.settings,
+            "meetings.research_model",
+            "none",
+            &rules(),
+        )
+        .unwrap();
+        assert_eq!(cleared.settings.meetings.research_model, None);
+        assert!(
+            get(&cleared.settings, "meetings.research_model").unwrap()[0]
+                .value
+                .is_null()
+        );
     }
 
     #[test]
@@ -2021,6 +2204,7 @@ mod tests {
             ("shortcut_mode", "tap"),
             ("meetings.calendar.lead_minutes", "3"),
             ("meetings.output_folder", "relative/path"),
+            ("meetings.research_workspace", "relative/path"),
             ("labs.caps_lock_light", "fast"),
             ("labs.appearance_theme", "sepia"),
             ("dictation_processing.modes", "[{"),

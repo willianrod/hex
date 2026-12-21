@@ -290,6 +290,7 @@ define_features! {
     LiquidGlassHud => labs(liquid_glass_hud), "liquid-glass-hud", Dictation, Everyone, MACOS, 20261130;
     VoiceRemote => labs(voice_remote), "voice-remote", Dictation, Dev, MACOS, 20261201;
     MeetingRadar => labs(meeting_radar), "meeting-radar", Meetings, Dev, MACOS, 20261201, extra: ["labs.meeting_radar_terms"];
+    MeetingResearch => labs(meeting_research), "meeting-research", Meetings, Dev, MACOS, 20261218, extra: ["meetings.research_phrase", "meetings.research_hotkey", "meetings.research_workspace", "meetings.research_model"];
     MeetingShortcut => labs(meeting_shortcut), "meeting-shortcut", Meetings, Everyone, EVERY, 20261202, extra: ["meetings.hotkey"];
     UnifiedCapture => labs(unified_capture), "unified-capture", Annotate, Everyone, MACOS, 20261202;
     ClassicIndicator => labs(classic_indicator), "classic-indicator", Dictation, Everyone, EVERY, 20261202;
@@ -368,7 +369,6 @@ impl Feature {
     }
 
     /// Companion `hex settings` keys that belong to this feature.
-    #[cfg(test)]
     pub const fn extra_settings_keys(self) -> &'static [&'static str] {
         self.descriptor().extra_keys
     }
@@ -387,11 +387,15 @@ impl Feature {
     }
 
     /// Whether this OS has the feature at all, in any build: one of its
-    /// [`Self::oses`], unless this session or build leaves it out.
-    pub fn on_this_os(self) -> bool {
+    /// [`Self::oses`], unless this session or build leaves it out. A preview
+    /// of another OS follows only its declared [`Self::oses`].
+    pub fn on_os(self, os: Os) -> bool {
+        if os != Os::CURRENT {
+            return self.oses().contains(&os);
+        }
         match self {
             Self::KeyboardModelSwitching => crate::keyboard_input_sources::available(),
-            Self::Translate => crate::translate::available() && Os::CURRENT == Os::Macos,
+            Self::Translate => crate::translate::available() && os == Os::Macos,
             Self::AnnotateReplay => {
                 #[cfg(hex_capture)]
                 {
@@ -403,8 +407,14 @@ impl Feature {
                 }
             }
             Self::ScreenRecording => cfg!(hex_capture),
-            _ => self.oses().contains(&Os::CURRENT),
+            _ => self.oses().contains(&os),
         }
+    }
+
+    /// Whether this OS has the feature at all, in any build: one of its
+    /// [`Self::oses`], unless this session or build leaves it out.
+    pub fn on_this_os(self) -> bool {
+        self.on_os(Os::CURRENT)
     }
 
     /// Why turning this feature off is refused now: Parakeet Ultra stays on

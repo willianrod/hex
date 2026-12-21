@@ -1,13 +1,49 @@
-//! Process-local read/edit/publish ownership for finished-meeting writers.
+//! Process-local write ownership and manifest-lock coordination for
+//! recording, finalization, and finished-meeting writers.
 
 use std::path::Path;
+use std::sync::{Mutex, MutexGuard};
 
 use color_eyre::eyre::{Result, eyre};
 
 use super::notes::InProgress;
-use super::{MeetingManifest, read_manifest, write_manifest};
+use super::{MeetingManifest, read_manifest};
 
 pub(super) mod markdown;
+
+/// Serializes manifest read-modify-write transactions that take this lock:
+/// recorder/final-pass adoption, [`MeetingWrite::update`], and
+/// [`update_manifest`]. Finished-meeting writers that edit through their
+/// process-local [`InProgress`] claim still take this lock for their writes.
+static MANIFEST_LOCK: Mutex<()> = Mutex::new(());
+
+pub(super) fn lock_manifest() -> MutexGuard<'static, ()> {
+    MANIFEST_LOCK
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+pub(super) fn write_manifest_unlocked(directory: &Path, manifest: &MeetingManifest) -> Result<()> {
+    let mut data = serde_json::to_vec_pretty(manifest)?;
+    data.push(b'\n');
+    Ok(crate::durable::write_private(
+        &directory.join("manifest.json"),
+        &data,
+    )?)
+}
+
+/// Runs one locked manifest read-modify-write. The caller is responsible for
+/// any writer claim that distinguishes busy finished-meeting authors.
+pub(super) fn update_manifest<T>(
+    directory: &Path,
+    edit: impl FnOnce(&mut MeetingManifest) -> Result<T>,
+) -> Result<(MeetingManifest, T)> {
+    let _guard = lock_manifest();
+    let mut manifest = read_manifest(directory)?;
+    let result = edit(&mut manifest)?;
+    write_manifest_unlocked(directory, &manifest)?;
+    Ok((manifest, result))
+}
 
 pub(super) struct MeetingWrite<'a> {
     directory: &'a Path,
@@ -39,13 +75,14 @@ impl<'a> MeetingWrite<'a> {
         &mut self,
         edit: impl FnOnce(&mut MeetingManifest) -> Result<T>,
     ) -> Result<(MeetingManifest, T)> {
+        let _guard = lock_manifest();
         let mut manifest = read_manifest(self.directory)?;
         #[cfg(test)]
         tests::publication_window(self.directory, tests::Window::Read);
         let result = edit(&mut manifest)?;
         #[cfg(test)]
         tests::publication_window(self.directory, tests::Window::Publish);
-        write_manifest(self.directory, &manifest)?;
+        write_manifest_unlocked(self.directory, &manifest)?;
         Ok((manifest, result))
     }
 }
@@ -76,6 +113,7 @@ pub(super) fn rename(
                 &mut manifest.export_sha256,
                 &previous,
                 &next,
+                &manifest.saved_research,
             )
         {
             tracing::warn!(%error, meeting = manifest.id, "could not retitle meeting Markdown");

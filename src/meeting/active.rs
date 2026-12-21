@@ -32,10 +32,49 @@ pub(crate) fn capturing() -> bool {
     )
 }
 
-/// Mirrors one controller event into [`state`].
+/// Whether capture is actively recording (not starting, stopping, or
+/// transcribing), without cloning chapters on every input event.
+pub(crate) fn recording() -> bool {
+    matches!(
+        *STATE.lock().unwrap_or_else(|error| error.into_inner()),
+        MeetingMenuState::Recording {
+            stopping: false,
+            ..
+        }
+    )
+}
+
+/// Mirrors one controller event into [`state`] and refreshes the shortcuts
+/// whose availability depends on whether a recording is active.
 pub(crate) fn mirror_event(event: &ControllerEvent) {
-    let mut state = STATE.lock().unwrap_or_else(|error| error.into_inner());
-    mirror(&mut state, event);
+    {
+        let mut state = STATE.lock().unwrap_or_else(|error| error.into_inner());
+        mirror(&mut state, event);
+    }
+    crate::app_settings::refresh_meeting_research_hotkey();
+}
+
+#[cfg(test)]
+pub(crate) struct TestRecording;
+
+#[cfg(test)]
+impl Drop for TestRecording {
+    fn drop(&mut self) {
+        mirror_event(&ControllerEvent::Discarded("test-recording".into()));
+    }
+}
+
+/// Makes the process see an active recording for a test until dropped.
+#[cfg(test)]
+pub(crate) fn test_recording() -> TestRecording {
+    mirror_event(&ControllerEvent::RecordingStarted {
+        id: "test-recording".into(),
+        title: "Test meeting".into(),
+        automatic: false,
+        app: "Test".into(),
+        application: None,
+    });
+    TestRecording
 }
 
 /// Moves `state` as the controller's `event` does.

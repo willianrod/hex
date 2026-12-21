@@ -49,6 +49,7 @@ mod meeting_menu_bar_timer;
 mod meeting_mute;
 mod meeting_pause;
 mod meeting_radar;
+mod meeting_research;
 mod meeting_retranscribe;
 mod meeting_shortcut;
 mod meeting_tags;
@@ -363,6 +364,7 @@ pub(super) fn all_translations() -> impl Iterator<Item = &'static (&'static str,
         meeting_exclude_dictation::TRANSLATIONS,
         windows_proxy_sign_in::TRANSLATIONS,
         meeting_radar::TRANSLATIONS,
+        meeting_research::TRANSLATIONS,
         meeting_shortcut::TRANSLATIONS,
         confirm_cancel::TRANSLATIONS,
         middle_mouse::TRANSLATIONS,
@@ -760,13 +762,17 @@ mod tests {
         include_str!("../rune_ui/list_detail.rs"),
         include_str!("../rune_ui/lists.rs"),
         include_str!("../rune_ui/macos_host.rs"),
+        include_str!("../rune_ui/macos_host/folders.rs"),
         include_str!("../rune_ui/meeting_capsules.rs"),
         include_str!("../rune_ui/meeting_capsules/call_ended.rs"),
         include_str!("../rune_ui/meeting_capsules/panel.rs"),
         include_str!("../rune_ui/meeting_capsules/radar.rs"),
+        include_str!("../rune_ui/meeting_capsules/research.rs"),
+        include_str!("../rune_ui/meeting_capsules/research/card.rs"),
         include_str!("../rune_ui/meetings.rs"),
         include_str!("../rune_ui/meetings/detail.rs"),
         include_str!("../rune_ui/meetings/radar_terms.rs"),
+        include_str!("../rune_ui/meetings/research_settings.rs"),
         include_str!("../rune_ui/meetings/selection.rs"),
         include_str!("../rune_ui/meetings/setup.rs"),
         include_str!("../rune_ui/meetings/tags.rs"),
@@ -790,6 +796,7 @@ mod tests {
         include_str!("../rune_ui/onboarding_kit/stories.rs"),
         include_str!("../rune_ui/onboarding_kit/versus.rs"),
         include_str!("../rune_ui/output.rs"),
+        include_str!("../rune_ui/research_source.rs"),
         include_str!("../rune_ui/screenshot_history.rs"),
         include_str!("../rune_ui/screenshot_history/actions.rs"),
         include_str!("../rune_ui/screenshot_history/view.rs"),

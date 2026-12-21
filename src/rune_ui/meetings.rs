@@ -1,10 +1,11 @@
 //! The Meetings pane: recorded calls by day with their status, search, a
-//! detail with notes, the live or final transcript as turns, Copy transcript,
-//! Rename, an overflow menu (copy summary, reveal, summarize, delete), and the
-//! two-step trash confirmation. Recording is started and stopped from the
-//! header, whose `Recordings | Settings` switch also shows the feature's
-//! settings (When a call starts, After a meeting, Export, Advanced). With
-//! Meetings off, the pane shows its one-screen setup.
+//! detail with notes, chapters, saved research, the live or final transcript
+//! as turns, Copy transcript, Rename, an overflow menu (copy summary, reveal,
+//! summarize, delete), and the two-step trash confirmation. Recording is
+//! started and stopped from the header, whose `Recordings | Settings` switch
+//! also shows the feature's settings (When a call starts, Recording,
+//! After a meeting, Export, and Labs › Meeting research's trigger, workspace,
+//! and model rows). With Meetings off, the pane shows its one-screen setup.
 //!
 //! The pane reads [`Meeting`] values the host or window loads (formatted with
 //! `meeting::day_label`, `meeting::clock`, and the coalesced transcript) and
@@ -29,8 +30,10 @@ use crate::desktop::i18n::{tr, tr_fill, tr_named};
 mod again;
 pub(in crate::rune_ui) mod audio_source;
 mod detail;
+mod draft;
 mod fixture;
 pub(in crate::rune_ui) mod radar_terms;
+pub(in crate::rune_ui) mod research_settings;
 mod selection;
 mod setup;
 mod tags;
@@ -59,6 +62,16 @@ impl Status {
     pub(super) fn is_active(self) -> bool {
         matches!(self, Self::Starting | Self::Recording | Self::Transcribing)
     }
+}
+
+/// One saved research entry shown in a meeting's Research section.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct SavedResearch {
+    pub(super) question: Option<String>,
+    pub(super) answer: String,
+    pub(super) sources: Vec<crate::meeting::research::ResearchSource>,
+    /// The local trigger display time of the saved entry, already formatted.
+    pub(super) time: String,
 }
 
 /// One speaker turn. `mine` is the microphone side ("You").
@@ -176,6 +189,9 @@ pub(super) struct Meeting {
     pub(super) microphone_warning: Option<crate::meeting::TrackWarning>,
     pub(super) transcript: Transcript,
     pub(super) chapters: std::sync::Arc<[Chapter]>,
+    /// Completed research the user saved from the card while the meeting was
+    /// recording (including its call-ended notice), in trigger order.
+    pub(super) saved_research: Vec<SavedResearch>,
     /// Imported from an audio file (Labs › Import audio): its one track is
     /// labelled Speaker.
     pub(super) imported: bool,
@@ -308,6 +324,7 @@ pub(super) struct MeetingsPane {
     pub(super) start_pending: bool,
     pub(super) stop_pending: bool,
     pub(in crate::rune_ui) radar_terms: radar_terms::RadarTermsDraft,
+    pub(in crate::rune_ui) research_phrase: research_settings::ResearchPhraseDraft,
     /// Where Linux and Windows perform meeting requests.
     #[cfg(not(target_os = "macos"))]
     pub(super) local: super::meetings_host::LocalMeetings,
@@ -1325,10 +1342,16 @@ mod tests {
         let live = pane.meeting("preview-live").unwrap();
         let finished = pane.meeting("preview-notes").unwrap();
         let mut ui = Ui::with(settings, Service::Fixture(Vec::new()));
-        assert!(follows_live_transcript(&ui, live));
+        assert!(
+            !follows_live_transcript(&ui, live),
+            "saved research above the live transcript keeps the title visible"
+        );
         assert!(!follows_live_transcript(&ui, finished));
+        let mut plain_live = live.clone();
+        plain_live.saved_research.clear();
+        assert!(follows_live_transcript(&ui, &plain_live));
         ui.meetings.stop_pending = true;
-        assert!(!follows_live_transcript(&ui, live));
+        assert!(!follows_live_transcript(&ui, &plain_live));
     }
 
     /// Off a Mac the notes are written by OpenCode, so the progress line

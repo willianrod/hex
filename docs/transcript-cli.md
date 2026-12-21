@@ -90,8 +90,12 @@ from a saved cursor and deduplicate by id
 `meetings show` accepts an exact ID, an unambiguous prefix of at least six
 characters, or `latest` (the newest readable meeting, including one in progress).
 The default and `--md` return full Markdown with metadata, stored notes, and
-speaker turns. `--json` returns transcript entries with relative millisecond
-offsets. No notes or transcripts are generated.
+speaker turns. When **saved research** exists, its `## Research` section
+follows the chapters (or notes) and precedes the transcript, listing each
+entry in trigger order with its question, time, answer, and **research
+sources**; meetings with no saved research omit it. `--json` returns
+transcript entries with relative millisecond offsets and no saved-research
+field. No notes or transcripts are generated.
 
 `--from` and `--to` limit `show` to part of the meeting, with either output.
 They take offsets into the meeting as `mm:ss` (minutes may exceed 59, as in
@@ -210,7 +214,8 @@ is omitted without `--from` or `--to`, `chapters`, which is omitted when a
 meeting has none, `chapter`, which is omitted without `--chapter`, and a
 meeting's `speakers` and an entry's `speaker`, which are omitted unless the
 meeting has named speakers (macOS and Windows, `meetings.speaker_names`), and a
-meeting's `tags`, which is omitted while Labs › Meeting tags is off. `yearly`
+meeting's `tags`, which is omitted while Labs › Meeting tags is off. Saved
+research appears only in Markdown output, never as a JSON field. `yearly`
 is always present in `hex history stats` output, which refuses while Labs ›
 Dictation stats is off.
 JSON goes to stdout; errors go to stderr with a nonzero exit status. Empty

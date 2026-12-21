@@ -137,16 +137,19 @@ pub(super) fn ready_summary(manifest: &MeetingManifest) -> Option<(String, bool)
         .map(|error| (tr_fill("Markdown not saved: {}", error), false))
 }
 
-fn copied_hint(p: Paint) -> El {
+pub(super) fn copied_hint(p: Paint, key: &'static str) -> El {
     row()
-        .key("hint")
+        .key(key)
+        .role("status")
+        .label(tr("Copied"))
         .gap(4.0)
         .center_y()
-        .child(icon(&icons::CHECK, 12.0).color(p.success()))
+        .child(icon(&icons::CHECK, 12.0).color(p.success()).a11y_hidden())
         .child(
             text(tr("Copied").to_owned())
                 .font(p.k.ty.small)
-                .color(p.success()),
+                .color(p.success())
+                .a11y_hidden(),
         )
 }
 
@@ -240,7 +243,7 @@ fn pressed(row_el: El, press: impl Fn(&mut Capsule, &mut Tx) + 'static) -> El {
 fn copy_rows(p: Paint, capsule: &Capsule, recording: bool, ready: bool) -> Vec<El> {
     let live = &capsule.live;
     let presence = |row| capsule.action_presence(row).opacity;
-    let copied = |kind| live.copied(kind).then(|| copied_hint(p));
+    let copied = |kind| live.copied(kind).then(|| copied_hint(p, "hint"));
     let gate = |e: El| if ready { e } else { e.cursor(Cursor::Default) };
     vec![
         gate(panel_row(
@@ -326,29 +329,6 @@ pub(super) fn show_anchor(
             .unwrap_or_else(saved);
     }
     saved()
-}
-
-/// Places a capsule's body in its window's corner, with any active Labs ›
-/// Meeting radar alert card stacked quietly beside the recording pill.
-fn in_corner(capsule: &Capsule, body: El) -> El {
-    let alert = matches!(capsule.drawn(), Some(State::Recording { .. }))
-        .then(|| super::radar::card(glass::paint(true, capsule.scale.get()), capsule))
-        .flatten();
-    let column = col()
-        .key("capsule")
-        .w_full()
-        .h_full()
-        .padding(CAPSULE_INSET);
-    let column = if capsule.corner.is_right() {
-        column.items_end()
-    } else {
-        column.items_start()
-    };
-    if capsule.corner.is_top() {
-        column.justify_start().gap(8.0).child(body).children(alert)
-    } else {
-        column.justify_end().gap(8.0).children(alert).child(body)
-    }
 }
 
 pub(super) fn finalizing(p: Paint, capsule: &Capsule, duration_ms: u64) -> El {
@@ -553,7 +533,7 @@ fn result(
                 .child(contents),
         )
         .on_hover_change(|c: &mut Capsule, inside, _| c.set_hovered(inside));
-    in_corner(capsule, presence::anchored(capsule, body))
+    super::stack::in_corner(p, capsule, Some(presence::anchored(capsule, body)), false)
 }
 
 /// A fast worker can report every phase within a few frames. Keep one text
@@ -1185,7 +1165,8 @@ pub(super) fn recording(p: Paint, capsule: &Capsule, shown: &Recording, held: Op
     } else {
         body
     };
-    let surface = in_corner(capsule, presence::anchored(capsule, body));
+    let surface =
+        super::stack::in_corner(p, capsule, Some(presence::anchored(capsule, body)), false);
     // Windows sizes this window to what it draws, so it is only as large as
     // the pill at rest: the drawn pill opens the recording, and the whole
     // window keeps it open. A pointer that outruns the opening pill, or
@@ -1313,15 +1294,11 @@ pub(super) fn agent_prompt(hex: &str, id: &str, title: &str, recording: Option<u
 /// stays at its largest, and only the `.hit()` pill takes the pointer.
 pub(super) fn recording_window_size(open: Option<f32>, shown: Option<&Recording>) -> (f32, f32) {
     if cfg!(target_os = "windows") {
-        let (w, h) = match open {
+        let base = match open {
             Some(foot) => open_window(shown, foot),
             None => rest_window(shown),
         };
-        if crate::labs::meeting_radar() {
-            (w.max(RECORDING_WINDOW.0), h + super::radar::WINDOW_EXTRA)
-        } else {
-            (w, h)
-        }
+        WindowLabs::current().fit_cards(base)
     } else {
         super::recording_switches::fixed_window()
     }
@@ -1452,13 +1429,6 @@ impl Capsule {
     }
 
     fn ask_recording_window(&mut self, at_rest: bool) {
-        // A recording an offer opened keeps that window while it records;
-        // once capture ends the finished panel sizes its own.
-        if matches!(self.state, State::Recording { .. })
-            && self.presentation.inherits_offer_window()
-        {
-            return;
-        }
         let Some(want) = self.recording_window_want() else {
             return;
         };
@@ -1473,6 +1443,14 @@ impl Capsule {
     /// The window this capsule's surface needs: the pill, the open panel,
     /// the finalizing panel, or the ready panel.
     fn recording_window_want(&self) -> Option<(f32, f32)> {
+        if let Some(size) = self.card_only_window_size() {
+            return Some(size);
+        }
+        if matches!(self.state, State::Recording { .. })
+            && self.presentation.inherits_offer_window()
+        {
+            return Some(WindowLabs::current().fit_inherited(self.presentation.window()));
+        }
         match &self.state {
             State::Recording {
                 recording: shown,

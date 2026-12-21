@@ -631,6 +631,47 @@ fn meetings(ui: &Ui, c: &mut Catalog) {
             .about(tr("Start or stop recording a meeting"))
             .keywords("meeting shortcut hotkey keybind record");
     }
+    if on && super::super::feature_shown(ui, Feature::MeetingResearch) {
+        let research = Some(tr("Research"));
+        c.add(
+            m,
+            "meeting-research-phrase-row",
+            research,
+            tr_both("Research phrase"),
+        )
+        .about(tr(
+            "Say this on your microphone during a meeting to start research",
+        ))
+        .keywords("meeting research trigger phrase spoken opencode");
+        if ui.records_shortcuts() {
+            c.add(
+                m,
+                "meeting-research-shortcut",
+                research,
+                tr_both("Shortcut"),
+            )
+            .about(tr("Start research during a recording"))
+            .keywords("meeting research shortcut hotkey keybind trigger");
+        }
+        c.add(
+            m,
+            "meeting-research-workspace",
+            research,
+            tr_both("Research workspace"),
+        )
+        .about(tr(
+            "Follows your most recently active OpenCode workspace when unset",
+        ))
+        .keywords("research workspace folder directory repository opencode");
+        c.add(
+            m,
+            "meeting-research-model",
+            research,
+            tr_both("Research model"),
+        )
+        .about(tr("OpenCode's default model"))
+        .keywords("research model opencode ai llm");
+    }
     if caps.os == platform::Os::Macos || !platform_settings::opencode_managed() {
         c.add(m, "meeting-summaries", after, tr_both("Summaries"))
             .about(tr("After a meeting"))

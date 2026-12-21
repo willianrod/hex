@@ -8,7 +8,7 @@ use color_eyre::eyre::{Result, eyre};
 use super::{
     FINAL_PENDING_FILE, MeetingManifest, MeetingStatus, final_transcript_exists, list_all,
     meeting_is_active, notes_in_progress, now_ms, os, pending_final_transcripts, read_manifest,
-    root, write_manifest,
+    root,
 };
 use crate::app_settings::MeetingRetention;
 
@@ -239,8 +239,12 @@ pub(super) fn trash_audio_tracks(
             move_to_trash(&path)?;
         }
     }
-    // Re-read so concurrent manifest updates are not lost.
-    let mut manifest = read_manifest(directory)?;
-    manifest.audio_removed_at_ms = Some(now_ms());
-    write_manifest(directory, &manifest)
+    // Re-read under the manifest lock so concurrent manifest updates are not
+    // lost. Keep the first removal timestamp if another writer stamped one
+    // while the tracks were moving.
+    super::write::update_manifest(directory, |manifest| {
+        manifest.audio_removed_at_ms.get_or_insert_with(now_ms);
+        Ok(())
+    })?;
+    Ok(())
 }

@@ -336,6 +336,9 @@ pub(super) fn feed(
     now: Instant,
     levels: impl FnOnce() -> [f32; 2],
 ) -> Option<(bool, bool)> {
+    if c.is_card_only() {
+        return None;
+    }
     let recording = matches!(c.state, State::Recording { .. });
     let cooling = matches!(c.state, State::Finalizing { .. } | State::Ready { .. });
     if !recording && !cooling {

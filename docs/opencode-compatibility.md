@@ -87,6 +87,109 @@ catalog request's directory header. Existing saved selections whose catalog and
 upstream IDs match need no migration. Previously broken alias selections can be
 fixed by reselecting the model; Hex does not guess an ID migration.
 
+## Session research contract
+
+Live meeting research (Labs › Meeting research, macOS developer builds) uses
+OpenCode's V2 session API through the same verified loopback registration and
+authenticated HTTP transport above, never starting or probing anything:
+
+- `POST /api/session` with `title: "Hex research · <meeting title>"`,
+  `agent: "plan"`, a `location.directory`, an optional `model` `Model.Ref`
+  (`{providerID, id}`), and a per-session `permissions` ruleset applied over
+  the agent's rules. `location.directory` is the saved `Research workspace`
+  override when set — Hex checks it is an absolute, existing, readable folder
+  before any request and fails with `WorkspaceUnavailable` otherwise — and
+  otherwise the most recently active OpenCode workspace by latest
+  `max(viewed, updated)`. A configured `meetings.research_model`
+  (`provider/model`) is sent as `model` on session creation; blank or
+  malformed values are omitted so OpenCode's default model answers, and a
+  model/unsupported-model error or failed outcome surfaces as the card's model
+  failure. The ruleset denies
+  every action first and allows only read-only local workspace tools (`read`,
+  `glob`, `grep`) and read-only web tools (`webfetch`, `websearch`), so edits,
+  shell, subagents, skills, and all MCP tools and resources stay unavailable
+  in this first pass (the session API cannot classify read-only versus
+  write-capable MCP tools). Because the broad `read` allow would otherwise
+  override the base policy's `*.env` and `*.env.*` ask rules, later `read`
+  rules deny both sensitive env patterns and keep `*.env.example` allowed.
+  When no session exposes a workspace directory, session creation fails with
+  `WorkspaceUnavailable` instead of falling back to OpenCode's default
+  workspace.
+  Session ids from this route start with `ses_`. Immediately after
+  creation Hex reads `GET /api/session/{id}`, whose `data` carries the session
+  (`agent` string and the ordered `permissions` array of
+  `{action, resource, effect}` rules; `permissions` is omitted when none are
+  set), and verifies `agent == "plan"` and that the returned permissions
+  exactly match the ordered read-only ruleset before any prompt is queued. A
+  missing/mismatched agent or ruleset, a non-200 or unparseable read-back
+  surfaces "Hex couldn't confirm the research session is read-only, so it stopped. Trigger research again to retry.",
+  leaves the session uncached, and runs no prompt.
+  A cancelled or timed-out read-back keeps its own failure state. A later
+  trigger creates a fresh session.
+- `POST /api/session/{id}/prompt` accepts `{"text": ...}` and returns once the
+  prompt is queued. A model/unsupported-model error body (`_tag` containing
+  `Model`, or a `Model not found` / `Model unavailable` message) surfaces as
+  the card's model failure. While the run is active Hex polls `GET
+  /api/session/{id}` and `GET
+  /api/session/{id}/message?order=desc&limit=8&type=assistant` every 250 ms
+  within the overall request deadline, so progress and answer text stream to
+  the card instead of waiting for the run to finish. That session response is
+  `{"data": { ..., "time": { "created": ..., "updated": ..., ... }, "outcome": "succeeded" | "failed" | "interrupted" }}`;
+  `outcome` is absent while the session is running and `time.updated` moves
+  when a run finishes. Before prompting Hex snapshots the previous outcome,
+  update time, and assistant message ids, so a reused session's stale outcome
+  and earlier messages are ignored.
+- Assistant message reads yield newest-first messages (each with `id`,
+  `time.created`, `content`, `finish`, optional `error`, and `model`) whose
+  `content` parts are `text`, `reasoning`, or `tool`. Only messages newer than
+  the pre-prompt baseline count. The newest new message whose `finish` is not
+  `tool-calls` and that carries no error supplies the answer: its `text`
+  parts grow while the model streams, and intermediate `tool-calls` messages,
+  errored messages, reasoning parts, and all tool inputs/outputs are ignored.
+  `tool` parts carry `name` and
+  `state.status` (observed as `streaming`, then `pending`/`running`/
+  `completed`/`error`); Hex maps only the tool name to friendly activity lines
+  and never sends tool names, inputs, payloads, or logs to the card. A message
+  with `error` or `finish: "error"` maps to a model failure, and an empty final
+  answer maps to no answer. The final assistant message's `model`
+  `Model.Ref` is reported as the answering model reference; Save records it
+  with the question, answer, sources, timestamp, and research session id in the
+  meeting manifest's additive `saved_research` list. Saved entries render under
+  `## Research` in exported meeting Markdown and `hex meetings show --md` in
+  trigger order, omitted when the list is empty, and never add a field to the
+  JSON or MCP response contracts.
+- The reply prompt asks for a `Question: <question>` first line and, when
+  sources were used, a trailing `Sources:` list of `- <Service>: <Title> —
+  <link>` lines. Hex parses that list into structured research sources
+  (service, title, optional http(s) link); an unrecognized trailing section
+  stays readable in the answer instead of being discarded. Links are never
+  fetched or opened by Hex while rendering or parsing: clicking one calls the
+  existing system browser-open path, and Copy produces plain text with the
+  interpreted question, final answer, and sources.
+- `POST /api/session/{id}/interrupt?resume=false` cancels a running request.
+  Interrupts are best effort, bounded by a short transport deadline, and still
+  attempt the loopback POST while the lab is off or Hex is quitting. A 404
+  `SessionNotFoundError` clears the cached session so a later trigger creates a
+  new one. A `failed` outcome maps to a model failure, `interrupted` to a
+  cancelled request, and a timeout interrupts and forgets the session so the
+  next trigger recreates it. Earlier `tool-calls` messages are never returned
+  as the final answer.
+
+Verified against the published OpenAPI reference and a running OpenCode
+2.5.1 service: session creation with `agent`, `location`, `permissions`, and
+`model` (`Model.Ref`, `{providerID, id}`) was retained and returned by
+`GET /api/session/{id}` (OpenCode also returned its resolved optional
+`variant` on the `model` object); the temporary verification session was
+deleted afterward. A live assistant message read exposed growing content with
+`tool` parts in `state.status: "streaming"` while the run was active; a
+completed `GET /api/session/{id}` returned `outcome: "succeeded"` with
+`time.updated`; assistant message reads returned `model` as a `Model.Ref`
+(`{providerID, id}` plus optional `variant`), required by the OpenAPI schema;
+and interrupt requests answered as documented. The permission-evaluation
+endpoint confirmed the ordered read rules on that service: `.env`, `foo.env`,
+`.env.local`, `.env.production`, and `foo.env.test` resolve to `deny`, while
+`.env.example` and `README.md` resolve to `allow`.
+
 ## Updating The Baseline
 
 Pin an exact CLI version and source commit for isolated release-validation runs,

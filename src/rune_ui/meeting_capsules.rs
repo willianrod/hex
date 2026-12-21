@@ -70,7 +70,9 @@ mod placement;
 mod presence;
 mod radar;
 mod recording_switches;
+mod research;
 mod screen;
+mod stack;
 mod stage;
 mod state;
 mod stay;
@@ -129,6 +131,26 @@ struct Recording {
     warning: Option<crate::meeting::TrackWarning>,
 }
 
+/// The recording the pill window should show: the full recording pill or,
+/// with the indicator off, only the research card beside the recording.
+#[derive(Clone, Copy)]
+enum PillVisibility<'a> {
+    Pill(&'a Recording),
+    CardOnly(&'a Recording),
+}
+
+impl<'a> PillVisibility<'a> {
+    fn recording(self) -> &'a Recording {
+        match self {
+            Self::Pill(recording) | Self::CardOnly(recording) => recording,
+        }
+    }
+
+    fn card_only(self) -> bool {
+        matches!(self, Self::CardOnly(_))
+    }
+}
+
 /// What the recording capsule is a function of, besides the live Show
 /// recording indicator setting: the controller's current recording, and
 /// whether the call-ended prompt stands in for it.
@@ -138,6 +160,11 @@ struct PillModel {
     /// The call-ended prompt shows instead of the pill until Keep recording,
     /// or until another panel capsule replaces it.
     call_ended: bool,
+    /// Stop was requested and capture is still closing.
+    stopping: bool,
+    /// The panel window is showing a corner surface, so the recording pill
+    /// and card-only window yield to it rather than overlapping it.
+    panel_showing: bool,
     /// The recording the pill shows now.
     shown: Option<String>,
     /// Where this recording was last shown, kept through transcription for its
@@ -162,6 +189,7 @@ impl PillModel {
                     warning: None,
                 });
                 self.call_ended = false;
+                self.stopping = false;
             }
             ControllerEvent::Retitled { title } => {
                 if let Some(recording) = &mut self.recording {
@@ -187,10 +215,11 @@ impl PillModel {
             | ControllerEvent::Failed { .. } => {
                 self.recording = None;
                 self.call_ended = false;
+                self.stopping = false;
             }
+            ControllerEvent::Stopping => self.stopping = true,
             ControllerEvent::OfferWithdrawn(_)
             | ControllerEvent::ReminderWithdrawn { .. }
-            | ControllerEvent::Stopping
             | ControllerEvent::Chapters(_)
             | ControllerEvent::ImportFailed { .. }
             | ControllerEvent::TranscriptEditFailed { .. }
@@ -201,6 +230,16 @@ impl PillModel {
 
     fn keep_recording(&mut self) {
         self.call_ended = false;
+        self.stopping = false;
+    }
+
+    /// Whether the recording `id` is still closing after Stop.
+    fn stopping(&self, id: &str) -> bool {
+        self.stopping
+            && self
+                .recording
+                .as_ref()
+                .is_some_and(|recording| recording.id == id)
     }
 
     /// The recording the pill shows with the indicator setting `indicator`.
@@ -208,6 +247,28 @@ impl PillModel {
         self.recording
             .as_ref()
             .filter(|_| indicator && !self.call_ended)
+    }
+
+    /// The recording the pill window should show, with the indicator setting
+    /// and whether a research card is active: either the full recording pill
+    /// or, with the indicator off, a card-only capsule for the research card.
+    fn visible(&self, indicator: bool, research_card: bool) -> Option<PillVisibility<'_>> {
+        if self.panel_showing {
+            return None;
+        }
+        if let Some(recording) = self.pill(indicator) {
+            return Some(PillVisibility::Pill(recording));
+        }
+        (research_card && !self.call_ended)
+            .then(|| self.recording.as_ref().map(PillVisibility::CardOnly))
+            .flatten()
+    }
+
+    /// The recording title the model holds, while any recording is known.
+    fn title(&self) -> Option<&str> {
+        self.recording
+            .as_ref()
+            .map(|recording| recording.title.as_str())
     }
 }
 
@@ -243,11 +304,21 @@ struct Capsule {
     surface: presence::Surface,
     live: Live,
     radar: radar::CardState,
+    research: research::State,
+    /// This window's last applied research card, so shared updates announce
+    /// and scroll once on the visible window regardless of apply order.
+    research_seen: research::Seen,
+    /// The indicator is off and only the research card is shown, without the
+    /// recording pill.
+    card_only: bool,
     waveform: Option<Box<waveform::Listening>>,
     deadlines: deadlines::Deadlines,
     commands: SyncSender<ControllerCommand>,
     hide: Option<Arc<dyn Fn() + Send + Sync>>,
     show: Option<Arc<dyn Fn() + Send + Sync>>,
+    /// Reports that this capsule's whole surface has left and its window
+    /// hidden, so the panel can yield the corner back to the recording pill.
+    panel_hidden: Option<Arc<dyn Fn() + Send + Sync>>,
     /// The call-ended prompt's Keep recording brings the recording capsule
     /// back.
     keep_recording: Option<Arc<dyn Fn() + Send + Sync>>,
@@ -313,6 +384,22 @@ impl Capsule {
 
     fn is_shown(&self) -> bool {
         !self.state.is_empty()
+    }
+
+    /// The indicator is off and only the research card is shown, without the
+    /// recording pill.
+    fn is_card_only(&self) -> bool {
+        self.card_only
+    }
+
+    /// The window size of a card-only capsule.
+    fn card_only_window_size(&self) -> Option<(f32, f32)> {
+        self.is_card_only().then(research_only_window_size)
+    }
+
+    /// Whether this capsule draws the recording pill beside any card.
+    fn shows_recording_pill(&self) -> bool {
+        !self.is_card_only() && matches!(self.drawn(), Some(State::Recording { .. }))
     }
 
     fn hovered(&self) -> bool {
@@ -406,10 +493,18 @@ impl Capsule {
     }
 
     /// Closed from this moment; the window hides once the surface has gone.
+    /// Research work is stopped by the lifecycle events that actually end the
+    /// recording, so a call-ended prompt hiding the pill does not kill it.
     fn close(&mut self) {
         let mut state = std::mem::replace(&mut self.state, State::Empty);
         if let State::Offer { rearm, .. } = &mut state {
             *rearm = None;
+        }
+        if state.is_empty()
+            && self.surface.ghost.is_none()
+            && let Some(hidden) = self.panel_hidden.clone()
+        {
+            hidden();
         }
         self.surface.leave(state);
     }
@@ -495,8 +590,16 @@ impl Capsule {
         {
             return size;
         }
+        if let Some(size) = self.card_only_window_size() {
+            return size;
+        }
         if self.presentation.inherits_offer_window() {
-            return self.presentation.window();
+            let size = self.presentation.window();
+            return if matches!(self.state, State::Recording { .. }) {
+                WindowLabs::current().fit_inherited(size)
+            } else {
+                size
+            };
         }
         match &self.state {
             State::Finalizing { .. } => finalizing_window_size(),
@@ -511,9 +614,9 @@ impl Capsule {
             ),
             State::Ready { manifest, .. } => ready_window_size(manifest),
             State::Offer { .. } => self.presentation.window(),
-            State::Reminder { .. } => (REMINDER_PANEL_WIDTH, MEETING_PANEL_HEIGHT),
-            State::CallEnded { .. } => (CALL_ENDED_PANEL_WIDTH, MEETING_PANEL_HEIGHT),
-            State::AutoStarted { .. } => (AUTO_STARTED_PANEL_WIDTH, MEETING_PANEL_HEIGHT),
+            State::Reminder { .. } => reminder_window_size(),
+            State::CallEnded { .. } => call_ended_window_size(),
+            State::AutoStarted { .. } => auto_started_window_size(),
             State::Empty => (MEETING_PANEL_WIDTH, MEETING_PANEL_HEIGHT),
         }
     }
@@ -534,6 +637,19 @@ fn float_on_xwayland(capsule: &OverlayHandle<Capsule>) {
 #[cfg(hex_capture)]
 static MEETING_CAPSULES: std::sync::OnceLock<(OverlayHandle<Capsule>, OverlayHandle<Capsule>)> =
     std::sync::OnceLock::new();
+
+/// Whether the meeting capsule overlay — including the research card attached
+/// to it — is excluded from screen sharing and Hex captures by default.
+fn capsule_exclude_from_capture() -> bool {
+    #[cfg(hex_capture)]
+    {
+        !crate::capture_host::own_windows_recorded()
+    }
+    #[cfg(not(hex_capture))]
+    {
+        true
+    }
+}
 
 /// Follows `capture.show_overlays_in_recordings` on the meeting capsule overlays.
 #[cfg(hex_capture)]
@@ -562,6 +678,9 @@ pub(crate) struct MeetingCapsules {
 #[derive(Clone)]
 struct Pill {
     handle: OverlayHandle<Capsule>,
+    /// The panel capsule shares the recording's research card state.
+    panel: OverlayHandle<Capsule>,
+    research: research::State,
     model: Arc<Mutex<PillModel>>,
 }
 
@@ -582,22 +701,34 @@ impl Pill {
     }
 
     fn reconcile_locked(&self, model: &mut PillModel, inherit: bool) -> Option<String> {
-        let Some(recording) = model
-            .pill(crate::app_settings::meeting_indicator_enabled())
-            .cloned()
-        else {
+        let indicator = crate::app_settings::meeting_indicator_enabled();
+        let research_card = self.research.shows_card();
+        let visible = model.visible(indicator, research_card);
+        let Some(visible) = visible else {
             if model.shown.take().is_some() || inherit {
-                self.handle.update(|capsule, tx| capsule.dismiss(tx));
+                self.handle.update(|capsule, tx| {
+                    capsule.card_only = false;
+                    capsule.dismiss(tx);
+                });
             }
             return None;
         };
+        let recording = visible.recording().clone();
+        let card_only = visible.card_only();
         let id = recording.id.clone();
         if model.shown.as_ref() == Some(&id) {
             self.handle.update(move |capsule, _| {
+                let changed = capsule.card_only != card_only;
                 capsule.update_recording(recording);
+                capsule.card_only = card_only;
+                if changed {
+                    capsule.fit_research_window();
+                }
                 // A notice coming or going changes the resting pill's width.
                 #[cfg(target_os = "windows")]
-                capsule.fit_recording_window();
+                if !card_only && !changed {
+                    capsule.fit_recording_window();
+                }
             });
             return Some(id);
         }
@@ -618,18 +749,27 @@ impl Pill {
                     corner: c.corner,
                     display: c.display.clone(),
                 };
+                c.card_only = card_only;
                 c.start_recording(recording, anchor, tx);
+                if WindowLabs::current().research {
+                    c.fit_research_window();
+                }
             });
             return Some(id);
         }
         place_on(&self.handle, anchor.display.as_deref());
         place_capsule(&self.handle, corner, 0.0, 0.0);
         // Windows: a shown pill starts at rest.
-        self.handle
-            .resize(recording_window_size(None, Some(&recording)));
+        let size = if card_only {
+            research_only_window_size()
+        } else {
+            recording_window_size(None, Some(&recording))
+        };
+        self.handle.resize(size);
         #[cfg(target_os = "windows")]
         self.handle.set_input(rune::OverlayInput::All);
         self.handle.update(move |capsule, tx| {
+            capsule.card_only = card_only;
             capsule.presentation = Default::default();
             capsule.stage = Default::default();
             capsule.start_recording(recording, anchor, tx);
@@ -645,62 +785,6 @@ impl Pill {
             .recording
             .as_ref()
             .is_some_and(|recording| recording.id == id)
-    }
-
-    /// While recording `id`: each second, reconciles the pill (the elapsed
-    /// time, the indicator setting) and, while it shows, reads the in-call
-    /// transcript here rather than on the main thread.
-    fn tick(&self, id: String) {
-        let pill = self.clone();
-        std::thread::spawn(move || {
-            let mut reader = meeting::TranscriptReader::default();
-            let mut radar_session = meeting::radar::RadarSession::new();
-            while pill.records(&id) {
-                std::thread::sleep(Duration::from_secs(1));
-                if pill.reconcile().as_ref() != Some(&id) {
-                    continue;
-                }
-                let (entries, changed) = match reader.read_shared(&id) {
-                    Ok(read) => read,
-                    Err(error) => {
-                        tracing::debug!(%error, "could not read the in-call transcript");
-                        continue;
-                    }
-                };
-                let radar_update = radar_session.observe(&id, &entries, changed);
-                if !changed && radar_update.is_none() {
-                    continue;
-                }
-                let id = id.clone();
-                pill.handle.update(move |capsule, tx| {
-                    if matches!(&capsule.state, State::Recording { recording: Recording { id: shown, .. }, .. } if *shown == id)
-                    {
-                        if changed {
-                            capsule.live.entries = entries;
-                        }
-                        match radar_update {
-                            Some(meeting::radar::RadarUpdate::Triggered(alert)) => {
-                                capsule.radar.show(alert);
-                                capsule.stir(tx);
-                            }
-                            Some(meeting::radar::RadarUpdate::PreviewUpdated {
-                                term,
-                                speaker,
-                                context,
-                            }) => {
-                                if capsule.radar.update_preview(&term, speaker, context) {
-                                    capsule.stir(tx);
-                                }
-                            }
-                            None => {}
-                        }
-                        // The call's first words make the open panel's foot taller.
-                        #[cfg(target_os = "windows")]
-                        capsule.fit_recording_window();
-                    }
-                });
-            }
-        });
     }
 }
 
@@ -719,6 +803,10 @@ impl MeetingCapsules {
         let choose: Choose = Arc::new(choose);
         let open_meeting: OpenMeeting = Arc::new(open_meeting);
         let save_anchor: SaveAnchor = Arc::new(save_anchor);
+        // The pill and panel windows share one research card state so the
+        // card stays visible beside the call-ended notice and returns with
+        // Keep recording.
+        let research_state = research::State::default();
         let overlay = |app: &mut rune::App<S>, name, size: (f32, f32), recording: bool| {
             let spec = OverlaySpec::new(name, size, view)
                 .edge(ScreenEdge::Top)
@@ -730,21 +818,18 @@ impl MeetingCapsules {
                 // lines, a finished meeting's summary): a screen share or a
                 // recording of the screen leaves them out, as far as the OS can.
                 .options(rune::OverlayOptions {
-                    exclude_from_capture: {
-                        #[cfg(hex_capture)]
-                        {
-                            !crate::capture_host::own_windows_recorded()
-                        }
-                        #[cfg(not(hex_capture))]
-                        {
-                            true
-                        }
-                    },
+                    exclude_from_capture: capsule_exclude_from_capture(),
+                    // Dev macOS builds make both capsule windows able to take
+                    // keys on click so Escape can close the research card from
+                    // launch, including after the lab is enabled mid-session;
+                    // stable builds and other OSes keep KeyPolicy::None.
+                    keys: research::capsule_key_policy(),
                     ..Default::default()
                 })
                 // Hidden meeting capsules hold no GPU surface, swapchain, or HWND
                 // at rest (same as every other Hex overlay).
                 .release_gpu_when_hidden();
+            let spec = research::configure_overlay(spec);
             let spec = if recording {
                 spec.compositor(waveform::Ink::default())
             } else {
@@ -759,11 +844,15 @@ impl MeetingCapsules {
                     surface: Default::default(),
                     live: Live::default(),
                     radar: Default::default(),
+                    research: research_state.clone(),
+                    research_seen: Default::default(),
+                    card_only: false,
                     waveform: None,
                     deadlines: Default::default(),
                     commands: commands.clone(),
                     hide: None,
                     show: None,
+                    panel_hidden: None,
                     keep_recording: None,
                     open_meeting: Some(open_meeting.clone()),
                     resize: None,
@@ -819,9 +908,12 @@ impl MeetingCapsules {
                 recording_window_size(None, None),
                 true,
             ),
+            panel: panel.clone(),
+            research: research_state,
             model: Arc::default(),
         };
         let kept = pill.clone();
+        let hidden = pill.clone();
         let anchors = pill.model.clone();
         pill.handle.update(move |capsule, _| {
             capsule.save_anchor = Arc::new(move |corner, display| {
@@ -838,6 +930,7 @@ impl MeetingCapsules {
         });
         panel.update(move |capsule, _| {
             capsule.keep_recording = Some(Arc::new(move || kept.keep_recording()));
+            capsule.panel_hidden = Some(Arc::new(move || hidden.set_panel_showing(false)));
         });
         #[cfg(hex_capture)]
         let _ = MEETING_CAPSULES.set((panel.clone(), pill.handle.clone()));
@@ -991,6 +1084,9 @@ impl MeetingCapsules {
             }
         }
         let panel = self.panel_handle().clone();
+        if !self.host.offer_on_pill() {
+            self.pill.set_panel_showing(true);
+        }
         let generation = self.generation.fetch_add(1, Ordering::SeqCst) + 1;
         // The call app whose icon the capsule's icon slot loads.
         let icon_app = match &kind {
@@ -1019,7 +1115,11 @@ impl MeetingCapsules {
         panel.resize(match &kind {
             Kind::Offer(..) => presentation.window(),
             Kind::Ready(manifest) => ready_window_size(manifest),
-            kind => (panel_width(kind), MEETING_PANEL_HEIGHT),
+            Kind::CallEnded { .. } => call_ended_window_size(),
+            Kind::Reminder { .. } => reminder_window_size(),
+            Kind::AutoStarted { .. } => auto_started_window_size(),
+            #[cfg(test)]
+            Kind::Recording(_) => (panel_width(&kind), MEETING_PANEL_HEIGHT),
         });
         let offer_id = match kind {
             Kind::Offer(id, _) => Some(id),
@@ -1115,6 +1215,7 @@ fn poll(capsule: &mut Capsule, now: f64, tx: &mut Tx) -> bool {
     capsule.dock();
     let mut changed = staged;
     changed |= capsule.poll_deadlines(Instant::now(), tx);
+    changed |= capsule.close_card_only_without_card(tx);
     changed |= waveform::poll(capsule, now, tx);
     changed |= radar::poll(capsule, tx);
     // Windows: once the surface has landed, a window kept large for a
@@ -1168,6 +1269,9 @@ fn view_body(capsule: &Capsule, cx: &mut Cx<Capsule>) -> El {
     let Some(state) = capsule.drawn() else {
         return row().key("empty");
     };
+    if capsule.is_card_only() {
+        return stack::in_corner(p, capsule, None, false);
+    }
     let parts = match state {
         State::Empty => return row().key("empty"),
         State::Recording {
@@ -1236,6 +1340,7 @@ fn view_body(capsule: &Capsule, cx: &mut Cx<Capsule>) -> El {
 
 /// The panel capsule's width for `kind`, room for its title beside its
 /// buttons.
+#[cfg(test)]
 fn panel_width(kind: &Kind) -> f32 {
     match kind {
         Kind::Reminder { .. } => REMINDER_PANEL_WIDTH,
@@ -1349,20 +1454,23 @@ fn pill(
     capsule: &Capsule,
     (dot, title, subtitle, actions): (rune::Color, String, String, Vec<El>),
 ) -> El {
-    // Only the body takes the pointer, not the window's margin around it.
-    let body = pill_body(p, status_dot(dot), &title, &subtitle)
+    let dot = status_dot(dot);
+    let body = pill_body(p, dot, &title, &subtitle)
         .w_full()
         .child(row().key("actions").gap(8.0).children(actions))
         .hit()
         .cursor(Cursor::Grab)
         .on_drag(|c: &mut Capsule, drag, tx| c.drag(drag, tx));
-    row()
-        .key("capsule")
-        .w_full()
-        .h_full()
-        .px(CAPSULE_INSET)
-        .py(CAPSULE_INSET)
-        .child(presence::anchored(capsule, body))
+    let body_primary = matches!(
+        &capsule.state,
+        State::Reminder { meeting, automatic } if !*automatic || meeting.link.is_some()
+    );
+    stack::in_corner(
+        p,
+        capsule,
+        Some(presence::anchored(capsule, body)),
+        body_primary,
+    )
 }
 
 /// The panel capsule's corners, concentric with its buttons' (`radius.md`)
@@ -1381,7 +1489,7 @@ fn pill_body(p: Paint, dot: El, title: &str, subtitle: &str) -> El {
         .key("pill")
         .role("status")
         .label(title)
-        .h_full()
+        .h(MEETING_PANEL_HEIGHT - 2.0 * CAPSULE_INSET)
         .gap(12.0)
         .pl(CAPSULE.text_rail())
         .pr(ACTIONS_INSET)
@@ -1514,11 +1622,15 @@ mod tests {
             surface: presence::Surface::shown(),
             live: Live::default(),
             radar: Default::default(),
+            research: Default::default(),
+            research_seen: Default::default(),
+            card_only: false,
             waveform: None,
             deadlines: Default::default(),
             commands,
             hide: None,
             show: None,
+            panel_hidden: None,
             keep_recording: None,
             open_meeting: None,
             resize: None,
@@ -2706,6 +2818,20 @@ mod tests {
     }
 
     #[test]
+    fn stopping_marks_the_model_stopping_until_a_new_recording_starts() {
+        let mut model = PillModel::default();
+        let now = Instant::now();
+        model.apply(&started("m"), now);
+        assert!(!model.stopping("m"));
+        model.apply(&ControllerEvent::Stopping, now);
+        assert!(model.stopping("m"));
+        assert!(!model.stopping("other"));
+        model.apply(&started("m2"), now);
+        assert!(!model.stopping("m"));
+        assert!(!model.stopping("m2"));
+    }
+
+    #[test]
     fn a_withdrawn_stop_brings_back_the_recording_capsule_and_closes_its_notice() {
         let mut model = PillModel::default();
         let start = Instant::now();
@@ -3248,6 +3374,270 @@ mod tests {
                 });
             }
             let (w, h, pixels) = render(&gpu, &mut rt, size);
+            if let Err(miss) =
+                crate::rune_ui::offscreen::compare_golden(&file, &path, w, h, &pixels)
+            {
+                misses.push(miss);
+            }
+        }
+        assert!(misses.is_empty(), "{}", misses.join("\n"));
+    }
+    /// The recording pill with the research card in its working, failed,
+    /// long-answer/scroll, long-question clamp, streaming, sources,
+    /// no-question fallback, Saving…, Copied, Saved, and save-failed states,
+    /// plus the card-only and call-ended-with-card capsules, light and dark.
+    /// `HEX_UPDATE_GOLDENS=1` rewrites these goldens like other scenes.
+    #[test]
+    #[cfg_attr(not(target_os = "linux"), ignore = "goldens are checked on Linux")]
+    fn research_card_goldens() {
+        let Ok(gpu) = rune::render::Gpu::try_new(rune::render::Gpu::instance(), None) else {
+            eprintln!("skipping research card golden: no GPU adapter");
+            return;
+        };
+        let _lab = crate::meeting::research::LabGuard::enable();
+        let folder = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/golden");
+        let long_answer = format!(
+            "Read /srv/projects/hex/docs/meeting-research-guide.md and \
+             https://example.com/docs/meeting-research/answer-card/section/workspace-permissions?source=transcript#answer.\n\n{}",
+            "The answer continues with details. ".repeat(24)
+        );
+        let cases = [
+            (
+                "research",
+                Some("What did we decide about pricing?"),
+                crate::meeting::research::CardStatus::Complete {
+                    answer: "We chose the annual plan.\n\nThe billing team will confirm the renewal date."
+                        .into(),
+                    sources: Vec::new(),
+                    model: None,
+                },
+                crate::meeting::research::SaveState::Ready,
+            ),
+            (
+                "research-working",
+                Some("What did we decide about pricing?"),
+                crate::meeting::research::CardStatus::Working {
+                    progress: Default::default(),
+                    answer: String::new(),
+                },
+                crate::meeting::research::SaveState::Ready,
+            ),
+            (
+                "research-failed",
+                Some("What did we decide about pricing?"),
+                crate::meeting::research::CardStatus::Failed(
+                    crate::meeting::research::Failure::NotRunning,
+                ),
+                crate::meeting::research::SaveState::Ready,
+            ),
+            (
+                "research-long",
+                Some("What did we decide about pricing?"),
+                crate::meeting::research::CardStatus::Complete {
+                    answer: long_answer,
+                    sources: Vec::new(),
+                    model: None,
+                },
+                crate::meeting::research::SaveState::Ready,
+            ),
+            (
+                "research-no-question",
+                None,
+                crate::meeting::research::CardStatus::Working {
+                    progress: Default::default(),
+                    answer: String::new(),
+                },
+                crate::meeting::research::SaveState::Ready,
+            ),
+            (
+                "research-streaming",
+                Some("What did we decide about pricing?"),
+                crate::meeting::research::CardStatus::Working {
+                    progress: crate::meeting::research::Progress::SearchingWeb,
+                    answer: "We compared the two plans and".into(),
+                },
+                crate::meeting::research::SaveState::Ready,
+            ),
+            (
+                "research-sources",
+                Some("Where is the launch plan?"),
+                crate::meeting::research::CardStatus::Complete {
+                    answer: "The launch plan lives in Confluence and the rollout checklist is in the workspace.".into(),
+                    model: None,
+                    sources: vec![
+                        crate::meeting::research::ResearchSource {
+                            service: "Confluence".into(),
+                            title: "Launch plan".into(),
+                            link: Some("https://example.com/launch".into()),
+                        },
+                        crate::meeting::research::ResearchSource {
+                            service: "Workspace".into(),
+                            title: "docs/rollout.md".into(),
+                            link: None,
+                        },
+                    ],
+                },
+                crate::meeting::research::SaveState::Ready,
+            ),
+            (
+                "research-saved",
+                Some("What did we decide about pricing?"),
+                crate::meeting::research::CardStatus::Complete {
+                    answer: "We chose the annual plan.".into(),
+                    sources: Vec::new(),
+                    model: None,
+                },
+                crate::meeting::research::SaveState::Saved,
+            ),
+            (
+                "research-save-failed",
+                Some("What did we decide about pricing?"),
+                crate::meeting::research::CardStatus::Complete {
+                    answer: "We chose the annual plan.".into(),
+                    sources: Vec::new(),
+                    model: None,
+                },
+                crate::meeting::research::SaveState::Failed,
+            ),
+            (
+                "research-saving",
+                Some("What did we decide about pricing?"),
+                crate::meeting::research::CardStatus::Complete {
+                    answer: "We chose the annual plan.".into(),
+                    sources: Vec::new(),
+                    model: None,
+                },
+                crate::meeting::research::SaveState::Saving,
+            ),
+            (
+                "research-copied",
+                Some("What did we decide about pricing?"),
+                crate::meeting::research::CardStatus::Complete {
+                    answer: "We chose the annual plan.".into(),
+                    sources: Vec::new(),
+                    model: None,
+                },
+                crate::meeting::research::SaveState::Ready,
+            ),
+            (
+                "research-long-question",
+                Some("What did the /srv/projects/hex/docs/meeting-research-guide.md and https://example.com/docs/meeting-research say about the annual pricing plan, renewal dates, and billing team handoff?"),
+                crate::meeting::research::CardStatus::Complete {
+                    answer: "We chose the annual plan.".into(),
+                    sources: Vec::new(),
+                    model: None,
+                },
+                crate::meeting::research::SaveState::Ready,
+            ),
+        ];
+        let mut misses = Vec::new();
+        let size = recording_switches::fixed_window_with(
+            0.0,
+            WindowLabs {
+                radar: false,
+                research: true,
+            },
+        );
+        for dark in [false, true] {
+            let theme = if dark { "dark" } else { "light" };
+            for (name, question, status, save) in &cases {
+                let file = format!("meeting-capsule-{name}-{theme}");
+                let path = folder.join(format!("{file}.png"));
+                let (mut rt, _, _) = runtime(live_recording("fixture"), false, dark, size);
+                let question = (*question).map(str::to_owned);
+                let status = crate::meeting::research::CardStatus::clone(status);
+                let save = *save;
+                let copied = *name == "research-copied";
+                rt.update(move |c, _| {
+                    fixture_scope(c);
+                    c.research.set_meeting_id(Some("fixture"));
+                    c.research.set_card(Some(crate::meeting::research::Card {
+                        question,
+                        status,
+                        save,
+                    }));
+                    if copied {
+                        c.research.mark_copied();
+                    }
+                });
+                let (w, h, pixels) = render(&gpu, &mut rt, size);
+                if let Err(miss) =
+                    crate::rune_ui::offscreen::compare_golden(&file, &path, w, h, &pixels)
+                {
+                    misses.push(miss);
+                }
+            }
+
+            // Card-only capsule: Show recording indicator off.
+            let card_only_size = metrics::research_only_window_size();
+            let (mut rt, _, _) = runtime(live_recording("fixture"), false, dark, card_only_size);
+            rt.update(|c, _| {
+                fixture_scope(c);
+                c.card_only = true;
+                c.research.set_meeting_id(Some("fixture"));
+                c.research.set_card(Some(crate::meeting::research::Card {
+                    question: Some("What did we decide about pricing?".into()),
+                    status: crate::meeting::research::CardStatus::Complete {
+                        answer: "We chose the annual plan.".into(),
+                        sources: Vec::new(),
+                        model: None,
+                    },
+                    save: crate::meeting::research::SaveState::Ready,
+                }));
+            });
+            let file = format!("meeting-capsule-research-card-only-{theme}");
+            let path = folder.join(format!("{file}.png"));
+            let (w, h, pixels) = render(&gpu, &mut rt, card_only_size);
+            if let Err(miss) =
+                crate::rune_ui::offscreen::compare_golden(&file, &path, w, h, &pixels)
+            {
+                misses.push(miss);
+            }
+
+            // Call-ended notice with the still-open research card beneath it.
+            let call_size = call_ended_window_size();
+            let (mut rt, _, _) = runtime(call_ended(), false, dark, call_size);
+            rt.update(|c, _| {
+                fixture_scope(c);
+                c.research.set_meeting_id(Some("fixture"));
+                c.research.set_card(Some(crate::meeting::research::Card {
+                    question: Some("What did we decide about pricing?".into()),
+                    status: crate::meeting::research::CardStatus::Complete {
+                        answer: "We chose the annual plan.".into(),
+                        sources: Vec::new(),
+                        model: None,
+                    },
+                    save: crate::meeting::research::SaveState::Ready,
+                }));
+            });
+            let file = format!("meeting-capsule-research-call-ended-{theme}");
+            let path = folder.join(format!("{file}.png"));
+            let (w, h, pixels) = render(&gpu, &mut rt, call_size);
+            if let Err(miss) =
+                crate::rune_ui::offscreen::compare_golden(&file, &path, w, h, &pixels)
+            {
+                misses.push(miss);
+            }
+
+            // AutoStarted notice with the still-open research card beneath it.
+            let auto_size = metrics::auto_started_window_size();
+            let (mut rt, _, _) = runtime(auto_started(), false, dark, auto_size);
+            rt.update(|c, _| {
+                fixture_scope(c);
+                c.research.set_meeting_id(Some("fixture"));
+                c.research.set_card(Some(crate::meeting::research::Card {
+                    question: Some("What did we decide about pricing?".into()),
+                    status: crate::meeting::research::CardStatus::Complete {
+                        answer: "We chose the annual plan.".into(),
+                        sources: Vec::new(),
+                        model: None,
+                    },
+                    save: crate::meeting::research::SaveState::Ready,
+                }));
+            });
+            let file = format!("meeting-capsule-research-auto-started-{theme}");
+            let path = folder.join(format!("{file}.png"));
+            let (w, h, pixels) = render(&gpu, &mut rt, auto_size);
             if let Err(miss) =
                 crate::rune_ui::offscreen::compare_golden(&file, &path, w, h, &pixels)
             {

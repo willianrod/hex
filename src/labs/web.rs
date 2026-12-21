@@ -131,6 +131,7 @@ mod tests {
             Feature::VoiceFilter,
             Feature::VoiceRemote,
             Feature::MeetingRadar,
+            Feature::MeetingResearch,
             Feature::Translate,
             Feature::Screenshots,
             Feature::ScreenRecording,

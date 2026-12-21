@@ -805,7 +805,12 @@ impl DictationHotkey {
                 | HotkeyAction::CancelShortcut
                 | HotkeyAction::Discard(_),
             ) => self.cancel_confirm.ended(),
-            Some(HotkeyAction::PasteLast | HotkeyAction::ModelSwitch | HotkeyAction::Meeting)
+            Some(
+                HotkeyAction::PasteLast
+                | HotkeyAction::ModelSwitch
+                | HotkeyAction::Meeting
+                | HotkeyAction::MeetingResearch,
+            )
             | None => {}
         }
         action
@@ -936,6 +941,13 @@ impl DictationHotkey {
         }
         if fresh_key_down
             && let Some(action) = meeting_action(event, crate::app_settings::runtime_hotkeys())
+        {
+            self.state = State::Dirty;
+            return Some(action);
+        }
+        if fresh_key_down
+            && let Some(action) =
+                meeting_research_action(event, crate::app_settings::runtime_hotkeys())
         {
             self.state = State::Dirty;
             return Some(action);

@@ -5,11 +5,11 @@
 //! state is [`PlatformState`](super::platform::PlatformState)
 //! data and their actions are [`PlatformRequest`]s.
 
-use crate::rune_ui::lists::row_button;
+use crate::rune_ui::lists::{row_button, row_button_labeled};
 use rune::{El, Icon, row, text};
 
 use super::controls::{
-    ButtonKind, CardRow, Choice, DESCRIPTION, Paint, SELECT_WIDTH, SelectAction, card,
+    ButtonKind, CardRow, Choice, DESCRIPTION, METRICS, Paint, SELECT_WIDTH, SelectAction, card,
     folder_label, folding, icon_row, icon_toggle_row, nested, note, section, select_sized,
     setting_row,
 };
@@ -700,10 +700,102 @@ pub(super) fn meetings_settings(ui: &Ui, p: Paint, layer: &mut Vec<El>) -> Vec<E
     if meetings.enabled {
         sections.push(call_start_section(ui, p, layer));
         sections.push(section(p, "recording", tr("Recording"), recording));
+        if super::feature_shown(ui, Feature::MeetingResearch) {
+            let mut research = super::meetings::research_settings::rows(ui, p);
+            research.push(research_workspace_row(ui, p).into());
+            if let Some(error) = &ui.platform.research_workspace_error {
+                let copy = error.clone();
+                research.push(
+                    row()
+                        .key("meeting-research-workspace-error")
+                        .role("status")
+                        .label(copy.clone())
+                        .px(METRICS.row_px)
+                        .py(8.0)
+                        .child(
+                            text(copy)
+                                .key("copy")
+                                .font(DESCRIPTION)
+                                .color(p.danger())
+                                .wrap()
+                                .grow(1.0)
+                                .a11y_hidden(),
+                        )
+                        .into(),
+                );
+            }
+            if research_model_shown(ui) {
+                research.extend(
+                    super::models::rows(ui, p, super::models::Target::ResearchModel, layer)
+                        .into_iter()
+                        .map(|row| super::controls::nested(row).into()),
+                );
+                research.extend(
+                    super::models::unavailable(
+                        ui,
+                        p,
+                        crate::desktop::opencode_catalog::OpenCodeFeature::MeetingResearch,
+                    )
+                    .map(Into::into),
+                );
+            }
+            sections.push(section(p, "meeting-research", tr("Research"), research));
+        }
         sections.push(section(p, "after-meeting", tr("After a meeting"), after));
         sections.push(section(p, "meeting-export", tr("Export"), export));
     }
     sections
+}
+
+/// Meetings › Settings › Research › Research workspace: a folder picker
+/// showing the pinned folder or the follow-active state, with Clear once one
+/// is pinned.
+fn research_workspace_row(ui: &Ui, p: Paint) -> El {
+    let workspace = ui
+        .settings
+        .meetings
+        .research_workspace
+        .as_deref()
+        .filter(|folder| !folder.as_os_str().is_empty());
+    let label = workspace
+        .map(folder_label)
+        .unwrap_or_else(|| tr("Choose folder…").into());
+    let mut controls = row().key("controls").gap(8.0).center_y().child(row_button(
+        p,
+        "choose-research-workspace",
+        &label,
+        ButtonKind::Secondary,
+        |ui: &mut Ui, _| {
+            ui.ask(PlatformRequest::Meeting(
+                MeetingRequest::ChooseResearchWorkspace,
+            ));
+        },
+    ));
+    if workspace.is_some() {
+        controls = controls.child(row_button_labeled(
+            p,
+            "clear-research-workspace",
+            tr("Clear research workspace"),
+            tr("Clear"),
+            ButtonKind::Secondary,
+            |ui: &mut Ui, _| {
+                ui.platform.research_workspace_error = None;
+                ui.update(|settings| settings.meetings.research_workspace = None);
+            },
+        ));
+    }
+    icon_row(
+        p,
+        "meeting-research-workspace",
+        &icons::FOLDER,
+        tr("Research workspace"),
+        Some(if workspace.is_some() {
+            tr("Uses this folder instead of the active OpenCode workspace")
+        } else {
+            tr("Follows your most recently active OpenCode workspace when unset")
+        }),
+        controls,
+    )
 }
 
 /// How long finished meetings are kept before they move to the Trash.
@@ -867,22 +959,34 @@ fn audio_retention_row(ui: &Ui, p: Paint, layer: &mut Vec<El>) -> El {
     )
 }
 
-/// Whether the summary model picker shows: Meetings › Settings with
-/// Summaries set to OpenCode. The window reads the OpenCode catalog only
-/// while it does.
-pub(super) fn summary_model_shown(ui: &Ui) -> bool {
+/// Whether Meetings › Settings is visibly open on the Meetings pane.
+fn meeting_model_settings_shown(ui: &Ui) -> bool {
     ui.pane == Pane::Meetings
         && !ui.labs_open
         && super::meetings::available(ui)
         && ui.meetings.view == super::meetings::View::Settings
         && ui.settings.meetings.enabled
+}
+
+/// Whether the summary model picker shows: Meetings › Settings with
+/// Summaries set to OpenCode. The window reads the OpenCode catalog only
+/// while it does.
+pub(super) fn summary_model_shown(ui: &Ui) -> bool {
+    meeting_model_settings_shown(ui)
         && ui.settings.meetings.summaries == MeetingSummaries::OpenCode
         && !opencode_managed()
 }
 
-/// What the summary model row says about a saved `provider/model` it can't
-/// use, such as one typed with `hex settings`; `None` when it can.
-pub(super) fn summary_model_problem(saved: &str) -> Option<&'static str> {
+/// Whether the research model picker shows: Meetings › Settings › Research
+/// while Labs › Meeting research is on. The window reads the OpenCode catalog
+/// only while it does.
+pub(super) fn research_model_shown(ui: &Ui) -> bool {
+    meeting_model_settings_shown(ui) && super::feature_shown(ui, Feature::MeetingResearch)
+}
+
+/// What a meeting settings model row says about a saved `provider/model` it
+/// can't use, such as one typed with `hex settings`; `None` when it can.
+pub(super) fn meeting_model_problem(saved: &str) -> Option<&'static str> {
     (!saved.trim().is_empty() && crate::meeting::generator::parse_model(saved).is_none()).then(|| {
         tr("Write it as provider/model, such as openai/gpt-5.4-mini. Until then, Hex uses OpenCode's default model")
     })

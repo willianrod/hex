@@ -129,7 +129,7 @@ pub(in crate::rune_ui::meeting_capsules) fn ready(
         .child(link)
         .children(close);
     let live = &capsule.live;
-    let copied = |kind| live.copied(kind).then(|| copied_hint(p));
+    let copied = |kind| live.copied(kind).then(|| copied_hint(p, "hint"));
     let rows = col()
         .key("rows")
         .px(PANEL_PAD)
@@ -176,7 +176,7 @@ pub(in crate::rune_ui::meeting_capsules) fn ready(
             c.wake_for_stay(tx);
             c.stir(tx);
         });
-    in_corner(capsule, presence::anchored(capsule, body))
+    super::super::stack::in_corner(p, capsule, Some(presence::anchored(capsule, body)), false)
 }
 
 /// The ready panel's height: the title band and the two copies.

@@ -3,12 +3,11 @@
 //! own process (macOS's go through `macos_host`), and what the meeting
 //! capsules and controller tell the window.
 
-#[cfg(not(target_os = "macos"))]
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use super::Ui;
-use super::meetings::{Chapter, Meeting, Status, Transcript, Turn};
+use super::meetings::{Chapter, Meeting, SavedResearch, Status, Transcript, Turn};
 #[cfg(not(target_os = "macos"))]
 use super::platform::MeetingRequest;
 #[cfg(not(target_os = "macos"))]
@@ -24,6 +23,8 @@ pub(super) struct LocalMeetings {
     feed: MeetingFeed,
     /// The transcript folder panel, while it is open.
     folder_choice: Option<crate::desktop::file_dialog::Pending>,
+    /// The research workspace folder panel, while it is open.
+    research_folder_choice: Option<crate::desktop::file_dialog::Pending>,
 }
 
 #[cfg(not(target_os = "macos"))]
@@ -81,16 +82,22 @@ impl LocalMeetings {
                 Ok(())
             }
             MeetingRequest::ChooseFolder => {
-                use crate::desktop::file_dialog::{Dialog, Target};
                 if self.folder_choice.is_none() {
-                    self.folder_choice = Some(crate::desktop::file_dialog::open(
-                        Dialog {
-                            title: tr("Transcript folder").into(),
-                            target: Target::Folder,
-                            directory: Some(crate::app_settings::meeting_output_folder()),
-                        },
+                    self.folder_choice = Some(folder_panel(
+                        tr("Transcript folder"),
+                        Some(crate::app_settings::meeting_output_folder()),
                         wake,
                     ));
+                }
+                Ok(())
+            }
+            MeetingRequest::ChooseResearchWorkspace => {
+                if self.research_folder_choice.is_none() {
+                    let directory = crate::app_settings::meeting_research_workspace()
+                        .filter(|folder| folder.is_dir())
+                        .or_else(crate::app_paths::home_dir);
+                    self.research_folder_choice =
+                        Some(folder_panel(tr("Research workspace"), directory, wake));
                 }
                 Ok(())
             }
@@ -104,9 +111,74 @@ impl LocalMeetings {
         choice.transpose()
     }
 
+    /// The research workspace folder the panel answered with since the last
+    /// call.
+    pub(super) fn chosen_research_folder(&mut self) -> Option<Result<PathBuf, String>> {
+        let choice = self.research_folder_choice.as_ref()?.poll()?;
+        self.research_folder_choice = None;
+        choice.transpose()
+    }
+
     pub(super) fn meetings(&mut self) -> Option<Result<Vec<Meeting>, String>> {
         self.feed.poll()
     }
+}
+
+/// Opens a folder panel with a title and starting folder, waking the window
+/// once it answers.
+pub(super) fn folder_panel(
+    title: &str,
+    directory: Option<PathBuf>,
+    wake: impl Fn() + Send + 'static,
+) -> crate::desktop::file_dialog::Pending {
+    use crate::desktop::file_dialog::{Dialog, Target};
+    crate::desktop::file_dialog::open(
+        Dialog {
+            title: title.into(),
+            target: Target::Folder,
+            directory,
+        },
+        wake,
+    )
+}
+
+/// Linux and Windows: the listing and chosen meeting folders, from the
+/// meetings the window keeps itself.
+#[cfg(not(target_os = "macos"))]
+pub(super) fn local_meetings(ui: &mut Ui) -> bool {
+    let mut changed = false;
+    if ui.pane == super::Pane::Meetings
+        && super::meetings::available(ui)
+        && let Some(listed) = ui.meetings.local.meetings()
+    {
+        ui.meetings.adopt(listed);
+        changed = true;
+    }
+    match ui.meetings.local.chosen_folder() {
+        Some(Ok(folder)) => {
+            ui.platform.meeting_folder_error = None;
+            ui.update(|settings| settings.meetings.output_folder = Some(folder));
+            changed = true;
+        }
+        Some(Err(error)) => {
+            ui.platform.meeting_folder_error = Some(error);
+            changed = true;
+        }
+        None => {}
+    }
+    match ui.meetings.local.chosen_research_folder() {
+        Some(Ok(folder)) => {
+            ui.platform.research_workspace_error = None;
+            ui.update(|settings| settings.meetings.research_workspace = Some(folder));
+            changed = true;
+        }
+        Some(Err(error)) => {
+            ui.platform.research_workspace_error = Some(error);
+            changed = true;
+        }
+        None => {}
+    }
+    changed
 }
 
 /// The Meetings pane's listing from the read-only store query, rescanned at
@@ -287,6 +359,16 @@ fn pane_meeting_with(
     let again = crate::meeting::retranscribe::progress(&meeting.id);
     let start_ms = meeting.start_ms();
     Meeting {
+        saved_research: manifest
+            .saved_research
+            .iter()
+            .map(|entry| SavedResearch {
+                question: entry.question.clone(),
+                answer: entry.answer.clone(),
+                sources: entry.sources.clone(),
+                time: crate::meeting::clock(entry.created_at_ms),
+            })
+            .collect(),
         id: meeting.id.clone(),
         title: meeting.title(),
         title_source: manifest.title_source(),
@@ -516,6 +598,76 @@ mod tests {
             wait_for_poll(&mut feed).is_none(),
             "an unchanged listing is not sent again"
         );
+    }
+
+    #[test]
+    fn saved_research_appears_and_refreshes_after_a_live_save() {
+        let _lab = crate::meeting::research::LabGuard::enable();
+        let root = std::env::temp_dir().join(format!(
+            "hex-live-research-refresh-{}-{}",
+            std::process::id(),
+            crate::desktop::events::now_ms()
+        ));
+        let id = "1790009999000-4242";
+        let directory = root.join(id);
+        std::fs::create_dir_all(&directory).unwrap();
+        let manifest = crate::meeting::test_manifest(
+            id,
+            "Live research",
+            crate::meeting::MeetingStatus::Recording,
+            crate::desktop::events::now_ms(),
+        );
+        std::fs::write(
+            directory.join("manifest.json"),
+            serde_json::to_vec_pretty(&manifest).unwrap(),
+        )
+        .unwrap();
+        let lock = std::fs::OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .read(true)
+            .write(true)
+            .open(directory.join("active.lock"))
+            .unwrap();
+        fs2::FileExt::lock_exclusive(&lock).unwrap();
+        let mut scanner = MeetingScanner {
+            library: Some(crate::meeting::query::Library::new(&root)),
+            cached: std::collections::HashMap::new(),
+        };
+        let before = scanner.scan().unwrap();
+        assert!(before[0].saved_research.is_empty());
+
+        crate::meeting::research::save_research_in(
+            &root,
+            id,
+            crate::meeting::research::SavedResearch {
+                question: Some("What is live?".into()),
+                answer: "This was saved mid-recording.".into(),
+                sources: vec![crate::meeting::research::ResearchSource {
+                    service: "Workspace".into(),
+                    title: "docs/live.md".into(),
+                    link: Some("https://example.com/live".into()),
+                }],
+                created_at_ms: crate::desktop::events::now_ms(),
+                model: Some("anthropic/claude-sonnet-4-5".into()),
+                session_id: "ses_live".into(),
+            },
+        )
+        .unwrap();
+        let after = scanner.scan().unwrap();
+        assert_eq!(after.len(), 1);
+        assert_eq!(after[0].status, Status::Recording);
+        assert_eq!(after[0].saved_research.len(), 1);
+        assert_eq!(
+            after[0].saved_research[0].question.as_deref(),
+            Some("What is live?")
+        );
+        assert_eq!(
+            after[0].saved_research[0].sources[0].link.as_deref(),
+            Some("https://example.com/live")
+        );
+        drop(lock);
+        let _ = std::fs::remove_dir_all(root);
     }
 
     #[test]

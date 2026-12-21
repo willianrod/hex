@@ -113,6 +113,9 @@ pub(crate) enum ShortcutTarget {
     ModelSwitch,
     /// Labs › Meeting shortcut: starts or stops recording a meeting.
     Meeting,
+    /// Labs › Meeting research: starts research while a meeting records
+    /// (macOS-only; kept so the shared window compiles and previews it).
+    MeetingResearch,
     /// Labs › Screen recording shortcut: toggles the standalone recording.
     ScreenshotRecord,
     /// Toggle mode's cancel shortcut.
