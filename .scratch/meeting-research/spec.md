@@ -1,4 +1,4 @@
-Status: ready-for-agent
+Status: implemented
 
 ## Problem Statement
 
@@ -137,3 +137,14 @@ Good tests here exercise observable behavior at the agreed seams, not private im
 - OpenCode capability verification is part of the work, not an assumption: if read-only tool restriction cannot be enforced, that is a blocker to raise before shipping; per-session model selection is the only agreed fallback (to OpenCode's default).
 - Existing settings persistence rules apply: backward-compatible JSON, omit unset optional fields appropriately, invalid values default in memory and never block launch, and every persisted setting has a `hex settings` key. Existing Labs gating, design-system, accessibility, localization, and golden-update rules in the repo apply.
 - The workspace currently has the glossary, ADRs, and agent-skill setup docs uncommitted on `dev`; they should land on the feature branch alongside the implementation/spec work per the repo workflow.
+
+## Closure
+
+Implemented on `feature/meeting-research` (feature HEAD `76d4b232`): tickets 01–06 done, ticket 07 `wontfix`.
+
+Final local verification (Linux, 2026-12-20, `HEX_NO_AUDIO=1`, `--test-threads=1`, `VK_ICD_FILENAMES=/usr/share/vulkan/icd.d/lvp_icd.json`):
+
+- `cargo fmt --all --check`, `python3 scripts/code-shape.py --check`, and Nix pin checks passed.
+- `cargo clippy --locked --workspace --all-targets --features onnx-benchmark` passed with only the two pre-existing baseline lints allowed (`clippy::manual_range_contains`, `clippy::field_reassign_with_default`).
+- Workspace tests: 4861 passed, 2 failed, 32 ignored. Both failures are the pre-existing environment connection-reset failures in `local_api::text_processing::tests::{a_malformed_request_is_invalid,the_gates_match_transcriptions}` (their `src/local_api/processing.rs` and `text_processing.rs` blobs are identical to base `4f0d7bc5`). No feature-caused failures.
+- macOS and Windows builds/tests were not run in this Linux environment.
